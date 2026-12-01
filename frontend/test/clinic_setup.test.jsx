@@ -182,9 +182,11 @@ describe('DoctorManagement Component', () => {
     })
     api.post.mockResolvedValueOnce({ data: { id: 8, name: 'Dr. New' } })
 
+    const onDoctorsChanged = vi.fn()
+
     render(
       <PermissionProvider tenant="test-clinic">
-        <DoctorManagement tenant="test-clinic" />
+        <DoctorManagement tenant="test-clinic" onDoctorsChanged={onDoctorsChanged} />
       </PermissionProvider>
     )
 
@@ -200,6 +202,25 @@ describe('DoctorManagement Component', () => {
     expect(calInput.value).toBe('')
     expect(Number(feeInput.value)).toBe(0)
 
+    // Verify specialty dropdown, weekday toggles, and time inputs
+    const specialtySelect = screen.getByLabelText(/Specialty/i)
+    expect(specialtySelect.tagName).toBe('SELECT')
+    fireEvent.change(specialtySelect, { target: { value: '__other__' } })
+    const customSpecialtyInput = screen.getByPlaceholderText(/Enter custom specialty/i)
+    fireEvent.change(customSpecialtyInput, { target: { value: 'Nephrology' } })
+
+    const satBtn = screen.getByRole('button', { name: 'Sat' })
+    const friBtn = screen.getByRole('button', { name: 'Fri' })
+    fireEvent.click(friBtn)
+    fireEvent.click(satBtn)
+
+    const startInput = screen.getByLabelText(/Shift Start Time/i)
+    const endInput = screen.getByLabelText(/Shift End Time/i)
+    expect(startInput.type).toBe('time')
+    expect(endInput.type).toBe('time')
+    fireEvent.change(startInput, { target: { value: '08:30' } })
+    fireEvent.change(endInput, { target: { value: '16:30' } })
+
     // Add a new doctor
     fireEvent.change(screen.getByPlaceholderText(/Dr\. Jane Smith/i), { target: { value: 'Dr. New' } })
     fireEvent.click(screen.getByRole('button', { name: /^Add Doctor$/i }))
@@ -209,12 +230,17 @@ describe('DoctorManagement Component', () => {
         '/t/test-clinic/admin/doctors',
         expect.objectContaining({
           name: 'Dr. New',
+          specialty: 'Nephrology',
+          work_days: 'Mon,Tue,Wed,Thu,Sat',
+          work_start: '08:30',
+          work_end: '16:30',
           slot_minutes: 30,
           consultation_fee: 0,
           branch_id: null,
           google_calendar_id: '',
         })
       )
+      expect(onDoctorsChanged).toHaveBeenCalled()
     })
   })
 })

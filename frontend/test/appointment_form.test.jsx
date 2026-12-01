@@ -105,4 +105,38 @@ describe('Appointment Form (Conflict Handling and Date Validation)', () => {
 
     expect(screen.queryByText(/Selected slot is already taken/i)).not.toBeInTheDocument()
   })
+
+  it('refreshes active doctors dropdown when opening Create Appointment after a doctor is added', async () => {
+    let availableDoctors = []
+    api.get.mockImplementation((url) => {
+      if (url.includes('/me')) {
+        return Promise.resolve({
+          data: { id: 1, role: 'tenant_admin', permissions: [] },
+        })
+      }
+      if (url.endsWith('/doctors')) {
+        return Promise.resolve({ data: availableDoctors })
+      }
+      if (url.includes('/appointments')) {
+        return Promise.resolve({ data: [] })
+      }
+      return Promise.resolve({ data: [] })
+    })
+
+    render(
+      <PermissionProvider tenant="test-clinic">
+        <AdminDashboard tenant="test-clinic" />
+      </PermissionProvider>
+    )
+
+    const addBtn = await screen.findByText('+ New Appointment')
+
+    // Simulate a doctor added in the Doctors tab before clicking "+ New Appointment"
+    availableDoctors = [{ id: 9, name: 'Paul Oboth', specialty: 'Cardiology', active: true }]
+
+    fireEvent.click(addBtn)
+
+    await screen.findByRole('heading', { name: /Create Appointment/i })
+    await screen.findByRole('option', { name: 'Paul Oboth (Cardiology)' })
+  })
 })

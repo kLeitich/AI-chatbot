@@ -73,6 +73,12 @@ export default function AdminDashboard({ tenant = 'default' }) {
     loadDoctors()
   }, [loadDoctors])
 
+  useEffect(() => {
+    if (view === 'table' || view === 'list' || view === 'calendar') {
+      loadDoctors()
+    }
+  }, [view, loadDoctors])
+
   const editingDoctor = editing?.doctor
   const editingDate = editing?.date
 
@@ -302,11 +308,13 @@ export default function AdminDashboard({ tenant = 'default' }) {
   const onAddFromCalendar = (draft) => {
     setModalError('')
     setConflictAlternatives([])
+    loadDoctors()
     setEditing({ ...draft })
   }
   const onAddFromTable = () => {
     setModalError('')
     setConflictAlternatives([])
+    loadDoctors()
     setEditing({ patient_name: '', doctor: '', date: '', time: '', reason: '', status: 'pending' })
   }
 
@@ -410,16 +418,16 @@ export default function AdminDashboard({ tenant = 'default' }) {
         </div>
       )}
 
-      <div className="max-w-5xl mx-auto p-4 space-y-4">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-3">
+      <div className="max-w-7xl mx-auto p-4 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-3 w-full">
             {view !== 'team' && view !== 'setup' && view !== 'share' && view !== 'audit' && view !== 'doctors' && canCreateAppointments && (
-              <button className="px-3 py-1 rounded bg-blue-600 text-white font-medium text-sm" onClick={onAddFromTable}>
+              <button className="px-3 py-1.5 rounded bg-blue-600 text-white font-medium text-sm whitespace-nowrap shrink-0" onClick={onAddFromTable}>
                 + New Appointment
               </button>
             )}
 
-            <div className="inline-flex border rounded overflow-hidden shadow-sm">
+            <div className="flex flex-wrap items-center border rounded-lg bg-white shadow-sm overflow-hidden [&>button]:whitespace-nowrap">
               {canViewAppointments ? (
                 <>
                   <button className={`px-3 py-1 text-sm ${view === 'table' ? 'bg-blue-600 text-white' : 'bg-white text-slate-700'}`} onClick={() => setView('table')}>Table</button>
@@ -628,7 +636,7 @@ export default function AdminDashboard({ tenant = 'default' }) {
             </div>
           </div>
         ) : view === 'doctors' ? (
-          <DoctorManagement tenant={tenant} />
+          <DoctorManagement tenant={tenant} onDoctorsChanged={loadDoctors} />
         ) : view === 'team' ? (
           <TeamManagement tenant={tenant} />
         ) : view === 'setup' ? (
@@ -643,13 +651,13 @@ export default function AdminDashboard({ tenant = 'default' }) {
           <>
             {(view === 'table' || view === 'list') && (
               <div className="bg-white border rounded p-3 shadow-sm space-y-2">
-                <div className="grid grid-cols-6 gap-2">
-                  <input value={fPatient} onChange={(e)=>setFPatient(e.target.value)} className="border rounded p-2 text-sm" placeholder="Filter patient" />
-                  <input value={fDoctor} onChange={(e)=>setFDoctor(e.target.value)} className="border rounded p-2 text-sm" placeholder="Filter doctor" />
-                  <input value={fDate} onChange={(e)=>setFDate(e.target.value)} className="border rounded p-2 text-sm" placeholder="Filter date YYYY-MM-DD" />
-                  <input value={fTime} onChange={(e)=>setFTime(e.target.value)} className="border rounded p-2 text-sm" placeholder="Filter time HH:MM" />
-                  <input value={fReason} onChange={(e)=>setFReason(e.target.value)} className="border rounded p-2 text-sm" placeholder="Filter reason" />
-                  <select value={fStatus} onChange={(e)=>setFStatus(e.target.value)} className="border rounded p-2 text-sm bg-white">
+                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-2">
+                  <input value={fPatient} onChange={(e)=>setFPatient(e.target.value)} className="border rounded p-2 text-sm min-w-0 w-full" placeholder="Filter patient" />
+                  <input value={fDoctor} onChange={(e)=>setFDoctor(e.target.value)} className="border rounded p-2 text-sm min-w-0 w-full" placeholder="Filter doctor" />
+                  <input value={fDate} onChange={(e)=>setFDate(e.target.value)} className="border rounded p-2 text-sm min-w-0 w-full" placeholder="Filter date" title="Filter date (YYYY-MM-DD)" />
+                  <input value={fTime} onChange={(e)=>setFTime(e.target.value)} className="border rounded p-2 text-sm min-w-0 w-full" placeholder="Filter time" title="Filter time (HH:MM)" />
+                  <input value={fReason} onChange={(e)=>setFReason(e.target.value)} className="border rounded p-2 text-sm min-w-0 w-full" placeholder="Filter reason" />
+                  <select value={fStatus} onChange={(e)=>setFStatus(e.target.value)} className="border rounded p-2 text-sm bg-white min-w-0 w-full">
                     <option value="">All statuses</option>
                     <option value="pending">pending</option>
                     <option value="confirmed">confirmed</option>
@@ -803,9 +811,8 @@ export default function AdminDashboard({ tenant = 'default' }) {
                     </select>
                   ) : (
                     <input
-                      type="text"
+                      type="time"
                       required
-                      placeholder="HH:MM (e.g. 10:00)"
                       className="border rounded p-2 w-full text-sm focus:ring focus:outline-none"
                       value={editing.time || ''}
                       onChange={(e) => setEditing({ ...editing, time: e.target.value })}

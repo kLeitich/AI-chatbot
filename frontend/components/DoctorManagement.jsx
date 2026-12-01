@@ -3,6 +3,28 @@ import React, { useEffect, useState, useCallback } from 'react'
 import api from '../lib/api'
 import { usePermissions } from '../context/PermissionContext'
 
+const SPECIALTY_OPTIONS = [
+  'General Practice',
+  'Cardiology',
+  'Pediatrics',
+  'Dermatology',
+  'Obstetrics & Gynecology',
+  'Orthopedics',
+  'Neurology',
+  'ENT (Otolaryngology)',
+  'Ophthalmology',
+  'Psychiatry',
+  'Dentistry',
+  'Urology',
+  'Gastroenterology',
+  'Endocrinology',
+  'Pulmonology',
+  'Physiotherapy',
+  'Radiology',
+]
+
+const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
+
 const INITIAL_DOCTOR_FORM = {
   name: '',
   specialty: '',
@@ -17,7 +39,7 @@ const INITIAL_DOCTOR_FORM = {
   google_calendar_id: '',
 }
 
-export default function DoctorManagement({ tenant = 'default' }) {
+export default function DoctorManagement({ tenant = 'default', onDoctorsChanged = null }) {
   const { can } = usePermissions()
 
   const canManageDoctors = can('doctors.manage')
@@ -28,6 +50,7 @@ export default function DoctorManagement({ tenant = 'default' }) {
   const [loading, setLoading] = useState(false)
   const [editingDoctor, setEditingDoctor] = useState(null)
   const [doctorForm, setDoctorForm] = useState(INITIAL_DOCTOR_FORM)
+  const [customSpecialtyMode, setCustomSpecialtyMode] = useState(false)
   const [doctorMsg, setDoctorMsg] = useState({ error: '', success: '' })
 
   const fetchDoctors = useCallback(async () => {
@@ -78,7 +101,9 @@ export default function DoctorManagement({ tenant = 'default' }) {
 
       setEditingDoctor(null)
       setDoctorForm(INITIAL_DOCTOR_FORM)
-      fetchDoctors()
+      setCustomSpecialtyMode(false)
+      await fetchDoctors()
+      onDoctorsChanged?.()
     } catch (err) {
       setDoctorMsg({ error: err?.response?.data?.message || 'Failed to save doctor', success: '' })
     }
@@ -86,10 +111,12 @@ export default function DoctorManagement({ tenant = 'default' }) {
 
   const handleEditClick = (doc) => {
     if (!canManageDoctors) return
+    const docSpecialty = doc.specialty || ''
     setEditingDoctor(doc)
+    setCustomSpecialtyMode(Boolean(docSpecialty && !SPECIALTY_OPTIONS.includes(docSpecialty)))
     setDoctorForm({
       name: doc.name || '',
-      specialty: doc.specialty || '',
+      specialty: docSpecialty,
       bio: doc.bio || '',
       work_days: doc.work_days || 'Mon,Tue,Wed,Thu,Fri',
       work_start: doc.work_start || '09:00',
@@ -112,10 +139,29 @@ export default function DoctorManagement({ tenant = 'default' }) {
       await api.patch(`/t/${tenant}/admin/doctors/${doc.id}`, {
         active: !doc.active,
       })
-      fetchDoctors()
+      await fetchDoctors()
+      onDoctorsChanged?.()
     } catch (err) {
       alert(err?.response?.data?.message || 'Failed to update doctor status')
     }
+  }
+
+  const selectedWorkDays = new Set(
+    (doctorForm.work_days || '')
+      .split(',')
+      .map((d) => d.trim())
+      .filter(Boolean)
+  )
+
+  const toggleWorkDay = (day) => {
+    const next = new Set(selectedWorkDays)
+    if (next.has(day)) {
+      next.delete(day)
+    } else {
+      next.add(day)
+    }
+    const ordered = WEEKDAYS.filter((d) => next.has(d))
+    setDoctorForm({ ...doctorForm, work_days: ordered.join(',') })
   }
 
   if (!canViewDoctors) {
@@ -188,14 +234,42 @@ export default function DoctorManagement({ tenant = 'default' }) {
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Specialty</label>
-              <input
-                type="text"
-                placeholder="e.g. Cardiology"
+              <label htmlFor="doctor-specialty-select" className="block text-xs font-medium text-slate-700 mb-1">Specialty</label>
+              <select
+                id="doctor-specialty-select"
                 className="w-full border rounded-lg p-2 text-sm bg-white"
-                value={doctorForm.specialty}
-                onChange={(e) => setDoctorForm({ ...doctorForm, specialty: e.target.value })}
-              />
+                value={customSpecialtyMode ? '__other__' : doctorForm.specialty}
+                onChange={(e) => {
+                  const val = e.target.value
+                  if (val === '__other__') {
+                    setCustomSpecialtyMode(true)
+                    setDoctorForm({
+                      ...doctorForm,
+                      specialty: SPECIALTY_OPTIONS.includes(doctorForm.specialty) ? '' : doctorForm.specialty,
+                    })
+                  } else {
+                    setCustomSpecialtyMode(false)
+                    setDoctorForm({ ...doctorForm, specialty: val })
+                  }
+                }}
+              >
+                <option value="">Select specialty...</option>
+                {SPECIALTY_OPTIONS.map((spec) => (
+                  <option key={spec} value={spec}>
+                    {spec}
+                  </option>
+                ))}
+                <option value="__other__">Other (Custom)...</option>
+              </select>
+              {customSpecialtyMode && (
+                <input
+                  type="text"
+                  placeholder="Enter custom specialty"
+                  className="mt-2 w-full border rounded-lg p-2 text-sm bg-white"
+                  value={doctorForm.specialty}
+                  onChange={(e) => setDoctorForm({ ...doctorForm, specialty: e.target.value })}
+                />
+              )}
             </div>
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">Slot Length (Minutes)</label>
@@ -212,30 +286,43 @@ export default function DoctorManagement({ tenant = 'default' }) {
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Work Days (comma-separated)</label>
-              <input
-                type="text"
-                placeholder="Mon,Tue,Wed,Thu,Fri"
-                className="w-full border rounded-lg p-2 text-sm bg-white"
-                value={doctorForm.work_days}
-                onChange={(e) => setDoctorForm({ ...doctorForm, work_days: e.target.value })}
-              />
+              <span className="block text-xs font-medium text-slate-700 mb-1">Work Days</span>
+              <div className="flex flex-wrap gap-1.5" role="group" aria-label="Work Days">
+                {WEEKDAYS.map((day) => {
+                  const active = selectedWorkDays.has(day)
+                  return (
+                    <button
+                      key={day}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => toggleWorkDay(day)}
+                      className={`px-2 py-1.5 rounded-md text-xs font-medium border transition ${
+                        active
+                          ? 'bg-blue-600 text-white border-blue-600'
+                          : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      {day}
+                    </button>
+                  )
+                })}
+              </div>
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Shift Start Time (HH:MM)</label>
+              <label htmlFor="doctor-work-start" className="block text-xs font-medium text-slate-700 mb-1">Shift Start Time</label>
               <input
-                type="text"
-                placeholder="09:00"
+                id="doctor-work-start"
+                type="time"
                 className="w-full border rounded-lg p-2 text-sm bg-white"
                 value={doctorForm.work_start}
                 onChange={(e) => setDoctorForm({ ...doctorForm, work_start: e.target.value })}
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Shift End Time (HH:MM)</label>
+              <label htmlFor="doctor-work-end" className="block text-xs font-medium text-slate-700 mb-1">Shift End Time</label>
               <input
-                type="text"
-                placeholder="17:00"
+                id="doctor-work-end"
+                type="time"
                 className="w-full border rounded-lg p-2 text-sm bg-white"
                 value={doctorForm.work_end}
                 onChange={(e) => setDoctorForm({ ...doctorForm, work_end: e.target.value })}
@@ -323,6 +410,7 @@ export default function DoctorManagement({ tenant = 'default' }) {
                 onClick={() => {
                   setEditingDoctor(null)
                   setDoctorForm(INITIAL_DOCTOR_FORM)
+                  setCustomSpecialtyMode(false)
                 }}
                 className="px-3 py-1.5 border rounded-lg text-xs font-medium text-slate-600 hover:bg-slate-100 transition"
               >
