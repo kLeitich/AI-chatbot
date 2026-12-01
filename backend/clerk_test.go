@@ -294,6 +294,59 @@ func TestSignupAndClerkAutoProvisionPermissions(t *testing.T) {
 		t.Fatalf("Expected viewer permissions [appointments.view, doctors.view] for auto-provisioned staff, got %v",
 			staffSyncData.User.Permissions)
 	}
+
+	// 4. Existing registered email (case-insensitive) signing in with Google links Clerk ID without creating duplicate tenant
+	existingBody := []byte(`{"company_name":"Mombasa Dental","admin_email":"MixedCase.Owner@MombasaDental.test","admin_password":"SecurePassword123!"}`)
+	existingRegReq := httptest.NewRequest("POST", "/auth/register", bytes.NewReader(existingBody))
+	existingRegReq.Header.Set("Content-Type", "application/json")
+	if _, err := app.Test(existingRegReq, 10000); err != nil {
+		t.Fatalf("Failed to pre-register existing company: %v", err)
+	}
+
+	var tenantCountBefore int64
+	db.Model(&Tenant{}).Count(&tenantCountBefore)
+
+	existingGoogleJWT := signClerkJWT("user_clerk_existing_1", "mixedcase.owner@mombasadental.test", "Mombasa Owner")
+	existingSyncBody, _ := json.Marshal(map[string]string{
+		"token":        existingGoogleJWT,
+		"company_name": "Should Not Create Second Clinic",
+	})
+	existingSyncReq := httptest.NewRequest("POST", "/auth/clerk/sync", bytes.NewReader(existingSyncBody))
+	existingSyncReq.Header.Set("Content-Type", "application/json")
+	existingSyncResp, err := app.Test(existingSyncReq, 10000)
+	if err != nil || existingSyncResp.StatusCode != http.StatusOK {
+		t.Fatalf("Expected 200 when signing in with already-registered email via Google, got status=%d err=%v", existingSyncResp.StatusCode, err)
+	}
+
+	var existingSyncData struct {
+		IsNewAccount bool `json:"is_new_account"`
+		User         struct {
+			Role        string   `json:"role"`
+			ClerkUserID string   `json:"clerk_user_id"`
+			Permissions []string `json:"permissions"`
+		} `json:"user"`
+		Tenant struct {
+			Slug string `json:"slug"`
+		} `json:"tenant"`
+	}
+	_ = json.NewDecoder(existingSyncResp.Body).Decode(&existingSyncData)
+	if existingSyncData.IsNewAccount {
+		t.Fatalf("Expected is_new_account=false for already-registered email")
+	}
+	if existingSyncData.Tenant.Slug != "mombasa-dental" || existingSyncData.User.ClerkUserID != "user_clerk_existing_1" {
+		t.Fatalf("Expected existing tenant 'mombasa-dental' linked to Clerk ID, got tenant=%s clerkID=%s",
+			existingSyncData.Tenant.Slug, existingSyncData.User.ClerkUserID)
+	}
+	if existingSyncData.User.Role != RoleTenantAdmin || len(existingSyncData.User.Permissions) != len(AllPermissions) {
+		t.Fatalf("Expected existing tenant_admin to keep all %d permissions, got role=%s perms=%v",
+			len(AllPermissions), existingSyncData.User.Role, existingSyncData.User.Permissions)
+	}
+
+	var tenantCountAfter int64
+	db.Model(&Tenant{}).Count(&tenantCountAfter)
+	if tenantCountAfter != tenantCountBefore {
+		t.Fatalf("Expected no duplicate tenant created for already-registered email (before=%d after=%d)", tenantCountBefore, tenantCountAfter)
+	}
 }
 
 

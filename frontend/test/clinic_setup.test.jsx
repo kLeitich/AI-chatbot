@@ -2,6 +2,7 @@ import React from 'react'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import ClinicSetup from '../components/ClinicSetup'
+import DoctorManagement from '../components/DoctorManagement'
 import { PermissionProvider } from '../context/PermissionContext'
 import api from '../lib/api'
 
@@ -146,6 +147,74 @@ describe('ClinicSetup Component', () => {
 
     await waitFor(() => {
       expect(screen.getByText(/emergency_number contains invalid characters/i)).toBeInTheDocument()
+    })
+  })
+})
+
+describe('DoctorManagement Component', () => {
+  beforeEach(() => {
+    vi.resetAllMocks()
+    window.confirm = vi.fn(() => true)
+  })
+
+  it('adds a doctor and cleanly resets all controlled fields when switching from Edit to Add', async () => {
+    const existingDoc = {
+      id: 7,
+      name: 'Dr. Existing',
+      specialty: 'Pediatrics',
+      bio: 'Child care',
+      work_days: 'Mon,Wed,Fri',
+      work_start: '08:00',
+      work_end: '16:00',
+      slot_minutes: 20,
+      consultation_fee: 3000,
+      branch_id: 2,
+      branch_name: 'Westlands Wing',
+      google_calendar_id: 'dr@clinic.test',
+      active: true,
+    }
+
+    api.get.mockImplementation((url) => {
+      if (url.includes('/me')) return Promise.resolve({ data: { id: 1, role: 'tenant_admin', permissions: [] } })
+      if (url.includes('/admin/doctors')) return Promise.resolve({ data: [existingDoc] })
+      if (url.includes('/branches')) return Promise.resolve({ data: [{ id: 2, name: 'Westlands Wing' }] })
+      return Promise.resolve({ data: [] })
+    })
+    api.post.mockResolvedValueOnce({ data: { id: 8, name: 'Dr. New' } })
+
+    render(
+      <PermissionProvider tenant="test-clinic">
+        <DoctorManagement tenant="test-clinic" />
+      </PermissionProvider>
+    )
+
+    await screen.findByText('Dr. Existing')
+
+    // Click Edit then Cancel — optional fields must reset cleanly without becoming undefined
+    fireEvent.click(screen.getByRole('button', { name: /^Edit$/i }))
+    expect(screen.getByDisplayValue('dr@clinic.test')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /^Cancel$/i }))
+
+    const calInput = screen.getByPlaceholderText(/primary or doctor's specific Google Calendar email/i)
+    const feeInput = screen.getByPlaceholderText(/e\.g\. 2500/i)
+    expect(calInput.value).toBe('')
+    expect(Number(feeInput.value)).toBe(0)
+
+    // Add a new doctor
+    fireEvent.change(screen.getByPlaceholderText(/Dr\. Jane Smith/i), { target: { value: 'Dr. New' } })
+    fireEvent.click(screen.getByRole('button', { name: /^Add Doctor$/i }))
+
+    await waitFor(() => {
+      expect(api.post).toHaveBeenCalledWith(
+        '/t/test-clinic/admin/doctors',
+        expect.objectContaining({
+          name: 'Dr. New',
+          slot_minutes: 30,
+          consultation_fee: 0,
+          branch_id: null,
+          google_calendar_id: '',
+        })
+      )
     })
   })
 })

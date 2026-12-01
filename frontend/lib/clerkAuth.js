@@ -57,6 +57,10 @@ function describeIncompleteCallbackState(clerk) {
     return 'Additional security verification is required in Clerk Protect before signing in.'
   }
 
+  if (signIn?.status === 'needs_first_factor') {
+    return 'An account with this email already exists and requires password verification to link Google. Sign in with your email and password or enable automatic Google account linking in Clerk.'
+  }
+
   if (signIn?.status === 'needs_second_factor' || signIn?.status === 'needs_client_trust') {
     return 'Two-factor or new-device verification is enabled for this Clerk account. Please verify or sign in with your email and password.'
   }
@@ -272,6 +276,7 @@ export async function initiateClerkGoogleAuth({
         strategy: 'oauth_google',
         redirectUrl: callbackUrl,
         redirectUrlComplete: completeUrl,
+        oidcPrompt: 'select_account',
       })
       return { redirected: true }
     }
@@ -281,10 +286,36 @@ export async function initiateClerkGoogleAuth({
         strategy: 'oauth_google',
         redirectUrl: callbackUrl,
         redirectUrlComplete: completeUrl,
+        oidcPrompt: 'select_account',
       })
       return { redirected: true }
     }
   } catch (redirectErr) {
+    const errCode = redirectErr?.errors?.[0]?.code
+    if (errCode === 'session_exists' || errCode === 'identifier_already_signed_in') {
+      if (clerk.session) {
+        return exchangeClerkSessionWithBooka(clerk, {
+          tenant,
+          companyName,
+          onProgress,
+          onSuccess,
+          onError,
+        })
+      }
+      const existingSess = clerk.client?.sessions?.[0]
+      if (existingSess && typeof clerk.setActive === 'function') {
+        await clerk.setActive({ session: existingSess })
+        if (clerk.session) {
+          return exchangeClerkSessionWithBooka(clerk, {
+            tenant,
+            companyName,
+            onProgress,
+            onSuccess,
+            onError,
+          })
+        }
+      }
+    }
     const fapi =
       clerk.frontendApi ||
       getClerkFrontendApi(clerkPublishableKey || process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY) ||
@@ -482,6 +513,17 @@ export async function checkAndSyncClerkSession({
             callbackIssue = describeIncompleteCallbackState(clerk) || callbackIssue
           }
         )
+      }
+
+      if (!clerk.session && typeof clerk.setActive === 'function') {
+        const candidateSessionId = clerk.client?.lastActiveSessionId || clerk.client?.sessions?.[0]?.id
+        if (candidateSessionId) {
+          try {
+            await clerk.setActive({ session: candidateSessionId })
+          } catch (e) {
+            // ignore if session cannot be activated
+          }
+        }
       }
 
       if (!clerk.session) {

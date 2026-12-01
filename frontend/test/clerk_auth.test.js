@@ -102,6 +102,7 @@ describe('clerkAuth bundled Core 3 helper', () => {
       strategy: 'oauth_google',
       redirectUrl: 'http://localhost:3000/login?sso_callback=1',
       redirectUrlComplete: 'http://localhost:3000/login?sso_complete=1',
+      oidcPrompt: 'select_account',
     })
     expect(signInRes).toEqual({ redirected: true })
 
@@ -117,6 +118,7 @@ describe('clerkAuth bundled Core 3 helper', () => {
       strategy: 'oauth_google',
       redirectUrl: 'http://localhost:3000/signup?sso_callback=1',
       redirectUrlComplete: 'http://localhost:3000/signup?sso_complete=1',
+      oidcPrompt: 'select_account',
     })
     expect(signUpRes).toEqual({ redirected: true })
   })
@@ -256,5 +258,78 @@ describe('clerkAuth bundled Core 3 helper', () => {
     expect(res).toBeNull()
     expect(mockOpenSignIn).not.toHaveBeenCalled()
     expect(onError).toHaveBeenCalledWith(expect.stringMatching(/Two-factor or new-device verification/i))
+  })
+
+  it('recovers when Clerk reports session_exists during Google sign-in for already signed-in user', async () => {
+    mockGetToken.mockResolvedValue('clerk_jwt_existing')
+    mockLoad.mockImplementation(async () => {
+      mockClerkInstance.session = null
+    })
+    mockSignInRedirect.mockRejectedValueOnce({
+      errors: [{ code: 'session_exists', message: 'You are already signed in' }],
+    })
+    mockClerkInstance = null
+    const mockSetActive = vi.fn(async () => {
+      mockClerkInstance.session = { getToken: mockGetToken }
+    })
+
+    const origClerk = (await import('@clerk/clerk-js')).Clerk
+    origClerk.mockImplementationOnce(function (key) {
+      mockClerkInstance = {
+        publishableKey: key,
+        loaded: false,
+        session: null,
+        environment: {},
+        frontendApi: 'example.clerk.accounts.dev',
+        load: async (opts) => {
+          await mockLoad(key, opts)
+          mockClerkInstance.loaded = true
+        },
+        setActive: mockSetActive,
+        client: {
+          sessions: [{ id: 'sess_existing_1' }],
+          signIn: { authenticateWithRedirect: mockSignInRedirect },
+          signUp: { authenticateWithRedirect: mockSignUpRedirect },
+        },
+      }
+      return mockClerkInstance
+    })
+
+    api.post.mockResolvedValueOnce({
+      data: {
+        token: 'booka_jwt_existing',
+        is_new_account: false,
+        user: { role: 'tenant_admin', tenant_id: 22 },
+        tenant: { slug: 'mombasa-dental' },
+      },
+    })
+
+    const res = await initiateClerkGoogleAuth({
+      mode: 'signIn',
+      clerkPublishableKey: 'pk_test_ZXhpc3Rpbmctc2Vzc2lvbiQ=',
+    })
+
+    expect(mockSetActive).toHaveBeenCalledWith({ session: { id: 'sess_existing_1' } })
+    expect(res?.token).toBe('booka_jwt_existing')
+    expect(localStorage.getItem('tenant')).toBe('mombasa-dental')
+  })
+
+  it('surfaces helpful message if Clerk stops at needs_first_factor for an existing email account', async () => {
+    mockLoad.mockImplementation(async () => {
+      mockClerkInstance.client.signIn = { status: 'needs_first_factor' }
+    })
+    mockHandleRedirectCallback.mockImplementation(async (_params, customNavigate) => {
+      await customNavigate('http://localhost:3000/login#/factor-one')
+    })
+
+    window.history.replaceState({}, '', '/login?sso_callback=1')
+    const onError = vi.fn()
+    const res = await checkAndSyncClerkSession({
+      clerkPublishableKey: 'pk_test_Zmlyc3QtZmFjdG9yJA==',
+      onError,
+    })
+
+    expect(res).toBeNull()
+    expect(onError).toHaveBeenCalledWith(expect.stringMatching(/already exists/i))
   })
 })

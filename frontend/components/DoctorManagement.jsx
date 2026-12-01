@@ -3,6 +3,20 @@ import React, { useEffect, useState, useCallback } from 'react'
 import api from '../lib/api'
 import { usePermissions } from '../context/PermissionContext'
 
+const INITIAL_DOCTOR_FORM = {
+  name: '',
+  specialty: '',
+  bio: '',
+  work_days: 'Mon,Tue,Wed,Thu,Fri',
+  work_start: '09:00',
+  work_end: '17:00',
+  slot_minutes: 30,
+  consultation_fee: 0,
+  branch_id: '',
+  branch_name: '',
+  google_calendar_id: '',
+}
+
 export default function DoctorManagement({ tenant = 'default' }) {
   const { can } = usePermissions()
 
@@ -13,19 +27,7 @@ export default function DoctorManagement({ tenant = 'default' }) {
   const [branches, setBranches] = useState([])
   const [loading, setLoading] = useState(false)
   const [editingDoctor, setEditingDoctor] = useState(null)
-  const [doctorForm, setDoctorForm] = useState({
-    name: '',
-    specialty: '',
-    bio: '',
-    work_days: 'Mon,Tue,Wed,Thu,Fri',
-    work_start: '09:00',
-    work_end: '17:00',
-    slot_minutes: 30,
-    consultation_fee: 0,
-    branch_id: '',
-    branch_name: '',
-    google_calendar_id: '',
-  })
+  const [doctorForm, setDoctorForm] = useState(INITIAL_DOCTOR_FORM)
   const [doctorMsg, setDoctorMsg] = useState({ error: '', success: '' })
 
   const fetchDoctors = useCallback(async () => {
@@ -62,6 +64,7 @@ export default function DoctorManagement({ tenant = 'default' }) {
     try {
       const payload = {
         ...doctorForm,
+        slot_minutes: Number(doctorForm.slot_minutes) || 30,
         consultation_fee: Number(doctorForm.consultation_fee) || 0,
         branch_id: doctorForm.branch_id ? Number(doctorForm.branch_id) : null,
       }
@@ -74,19 +77,7 @@ export default function DoctorManagement({ tenant = 'default' }) {
       }
 
       setEditingDoctor(null)
-      setDoctorForm({
-        name: '',
-        specialty: '',
-        bio: '',
-        work_days: 'Mon,Tue,Wed,Thu,Fri',
-        work_start: '09:00',
-        work_end: '17:00',
-        slot_minutes: 30,
-        consultation_fee: 0,
-        branch_id: '',
-        branch_name: '',
-        google_calendar_id: '',
-      })
+      setDoctorForm(INITIAL_DOCTOR_FORM)
       fetchDoctors()
     } catch (err) {
       setDoctorMsg({ error: err?.response?.data?.message || 'Failed to save doctor', success: '' })
@@ -158,15 +149,7 @@ export default function DoctorManagement({ tenant = 'default' }) {
             type="button"
             onClick={() => {
               setEditingDoctor(null)
-              setDoctorForm({
-                name: '',
-                specialty: '',
-                bio: '',
-                work_days: 'Mon,Tue,Wed,Thu,Fri',
-                work_start: '09:00',
-                work_end: '17:00',
-                slot_minutes: 30,
-              })
+              setDoctorForm(INITIAL_DOCTOR_FORM)
             }}
             className="text-xs text-blue-600 hover:underline font-medium"
           >
@@ -218,7 +201,7 @@ export default function DoctorManagement({ tenant = 'default' }) {
               <label className="block text-xs font-medium text-slate-700 mb-1">Slot Length (Minutes)</label>
               <input
                 type="number"
-                min={5}
+                min={10}
                 max={120}
                 className="w-full border rounded-lg p-2 text-sm bg-white"
                 value={doctorForm.slot_minutes}
@@ -339,15 +322,7 @@ export default function DoctorManagement({ tenant = 'default' }) {
                 type="button"
                 onClick={() => {
                   setEditingDoctor(null)
-                  setDoctorForm({
-                    name: '',
-                    specialty: '',
-                    bio: '',
-                    work_days: 'Mon,Tue,Wed,Thu,Fri',
-                    work_start: '09:00',
-                    work_end: '17:00',
-                    slot_minutes: 30,
-                  })
+                  setDoctorForm(INITIAL_DOCTOR_FORM)
                 }}
                 className="px-3 py-1.5 border rounded-lg text-xs font-medium text-slate-600 hover:bg-slate-100 transition"
               >

@@ -211,10 +211,10 @@ func fetchClerkPublicKey(kid string, tenant Tenant) (*rsa.PublicKey, error) {
 var clerkAPIBaseURL = "https://api.clerk.com"
 
 func resolveClerkSecretKey(tenant Tenant) string {
-	if strings.TrimSpace(tenant.ClerkSecretKey) != "" {
-		return strings.TrimSpace(tenant.ClerkSecretKey)
+	if val := strings.Trim(strings.TrimSpace(tenant.ClerkSecretKey), "\"'"); val != "" {
+		return val
 	}
-	return strings.TrimSpace(os.Getenv("CLERK_SECRET_KEY"))
+	return strings.Trim(strings.TrimSpace(os.Getenv("CLERK_SECRET_KEY")), "\"'")
 }
 
 // fetchClerkUserProfile retrieves the verified primary email and name from Clerk Backend API
@@ -315,6 +315,8 @@ func validateClerkToken(tokStr string, tenantSlug string, companyName string) (*
 	if email == "" {
 		if primaryEmail, ok := claims["primary_email"].(string); ok {
 			email = primaryEmail
+		} else if emailAddr, ok := claims["email_address"].(string); ok {
+			email = emailAddr
 		}
 	}
 
@@ -359,7 +361,7 @@ func validateClerkToken(tokStr string, tenantSlug string, companyName string) (*
 		}
 		if email != "" {
 			cleanEmail := strings.ToLower(strings.TrimSpace(email))
-			if err := db.Where("email = ? AND tenant_id = ?", cleanEmail, targetTenant.ID).First(&user).Error; err == nil {
+			if err := db.Where("LOWER(TRIM(email)) = ? AND tenant_id = ?", cleanEmail, targetTenant.ID).First(&user).Error; err == nil {
 				user.ClerkUserID = sub
 				db.Model(&user).Update("clerk_user_id", sub)
 				return &user, false, nil
@@ -399,7 +401,7 @@ func validateClerkToken(tokStr string, tenantSlug string, companyName string) (*
 				return &user, false, nil
 			}
 			if cleanEmail != "" {
-				if err := db.Where("email = ? AND tenant_id = ?", cleanEmail, targetTenant.ID).First(&user).Error; err == nil {
+				if err := db.Where("LOWER(TRIM(email)) = ? AND tenant_id = ?", cleanEmail, targetTenant.ID).First(&user).Error; err == nil {
 					user.ClerkUserID = sub
 					db.Model(&user).Update("clerk_user_id", sub)
 					return &user, false, nil
@@ -424,13 +426,15 @@ func validateClerkToken(tokStr string, tenantSlug string, companyName string) (*
 			}
 		} else {
 			// 1. Match existing user by clerk_user_id across tenants
-			if err := db.Where("clerk_user_id = ?", sub).First(&user).Error; err == nil {
+			if err := db.Where("clerk_user_id = ?", sub).Order("CASE WHEN status = 'active' THEN 0 ELSE 1 END, id ASC").First(&user).Error; err == nil {
 				return &user, false, nil
 			}
-			// 2. Match existing user by email across tenants
+			// 2. Match existing user by normalized email across tenants (case-insensitive)
 			cleanEmail := strings.ToLower(strings.TrimSpace(email))
 			if cleanEmail != "" {
-				if err := db.Where("email = ?", cleanEmail).First(&user).Error; err == nil {
+				if err := db.Where("LOWER(TRIM(email)) = ?", cleanEmail).
+					Order("CASE WHEN status = 'active' THEN 0 ELSE 1 END, CASE WHEN role = 'tenant_admin' THEN 0 WHEN role = 'platform_admin' THEN 1 ELSE 2 END, id ASC").
+					First(&user).Error; err == nil {
 					user.ClerkUserID = sub
 					db.Model(&user).Update("clerk_user_id", sub)
 					return &user, false, nil
@@ -516,16 +520,32 @@ func clerkSyncHandler(c *fiber.Ctx) error {
 		return sendError(c, fiber.StatusUnauthorized, ErrCodeTokenExpired, fmt.Sprintf("clerk token verification failed: %v", err))
 	}
 
-	// Generate Booka native JWT token
-	bookaToken, err := createTenantJWTToken(user.ID, user.Email, user.TenantID, user.Role, user.TokenVersion)
+	if user.Status == "disabled" {
+		return sendError(c, fiber.StatusUnauthorized, ErrCodeAccountDisabled, "account is disabled; please contact your administrator")
+	}
+
+	// Generate appropriate Booka native JWT token
+	var bookaToken string
+	if user.Role == RolePlatformAdmin {
+		bookaToken, err = createPlatformAdminToken(user.ID, user.Email)
+	} else {
+		bookaToken, err = createTenantJWTToken(user.ID, user.Email, user.TenantID, user.Role, user.TokenVersion)
+	}
 	if err != nil {
 		return sendError(c, fiber.StatusInternalServerError, ErrCodeServerError, "failed to issue session token")
 	}
 
 	var tenant Tenant
-	_ = db.First(&tenant, user.TenantID).Error
+	if user.TenantID > 0 {
+		_ = db.First(&tenant, user.TenantID).Error
+	}
 
-	perms := resolveEffectivePermissions(*user)
+	var perms []string
+	if user.Role == RolePlatformAdmin {
+		perms = []string{}
+	} else {
+		perms = resolveEffectivePermissions(*user)
+	}
 
 	return c.JSON(fiber.Map{
 		"token":          bookaToken,
