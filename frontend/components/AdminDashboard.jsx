@@ -1,5 +1,5 @@
 "use client"
-import { useEffect, useMemo, useState, useCallback } from 'react'
+import { useEffect, useMemo, useState, useCallback, useRef } from 'react'
 import { useRouter } from 'next/navigation'
 import api from '../lib/api'
 import { usePermissions } from '../context/PermissionContext'
@@ -13,6 +13,7 @@ import ShareAndEmbed from './ShareAndEmbed'
 import IntegrationsSettings from './IntegrationsSettings'
 import AppointmentListView from './AppointmentListView'
 import DoctorManagement from './DoctorManagement'
+import ClinicOnboarding from './ClinicOnboarding'
 
 function extractErrorInfo(err) {
   if (!err) return null
@@ -40,6 +41,12 @@ export default function AdminDashboard({ tenant = 'default' }) {
     }
   }, [])
 
+  // Onboarding state (for all clinics)
+  const [onboardingStatus, setOnboardingStatus] = useState(null)
+  const onboardingDismissedRef = useRef(false)
+  const hasAutoOpenedOnboardingRef = useRef(false)
+  const recentlySyncedDoctorsRef = useRef(false)
+
   // Modal helpers for doctors, availability, and conflict alternatives
   const [activeDoctors, setActiveDoctors] = useState([])
   const [availableSlots, setAvailableSlots] = useState([])
@@ -59,25 +66,6 @@ export default function AdminDashboard({ tenant = 'default' }) {
       return new Date().toISOString().slice(0, 10)
     }
   }, [])
-
-  const loadDoctors = useCallback(async () => {
-    try {
-      const res = await api.get(`/t/${tenant}/doctors`)
-      setActiveDoctors(res.data || [])
-    } catch (e) {
-      console.error('Failed to load doctors:', e)
-    }
-  }, [tenant])
-
-  useEffect(() => {
-    loadDoctors()
-  }, [loadDoctors])
-
-  useEffect(() => {
-    if (view === 'table' || view === 'list' || view === 'calendar') {
-      loadDoctors()
-    }
-  }, [view, loadDoctors])
 
   const editingDoctor = editing?.doctor
   const editingDate = editing?.date
@@ -233,6 +221,77 @@ export default function AdminDashboard({ tenant = 'default' }) {
   const canAccessSetup = can('reasons.manage') || can('settings.manage')
   const canManageSettings = can('settings.manage')
   const canAccessAudit = isTenantAdmin
+  const canAccessOnboarding = isTenantAdmin || canManageSettings || can('doctors.manage')
+
+  const loadDoctors = useCallback(async () => {
+    try {
+      const [publicRes, adminRes] = await Promise.all([
+        api.get(`/t/${tenant}/doctors`).catch(() => null),
+        canAccessDoctors ? api.get(`/t/${tenant}/admin/doctors`).catch(() => null) : Promise.resolve(null),
+      ])
+      const adminList = Array.isArray(adminRes?.data)
+        ? adminRes.data.filter((d) => d.active !== false)
+        : null
+      const publicList = Array.isArray(publicRes?.data)
+        ? publicRes.data.filter((d) => d.active !== false)
+        : []
+      const nextList = adminList && adminList.length > 0 ? adminList : publicList
+      if (nextList.length > 0 || !recentlySyncedDoctorsRef.current) {
+        setActiveDoctors(nextList)
+      }
+    } catch (e) {
+      console.error('Failed to load doctors:', e)
+    }
+  }, [tenant, canAccessDoctors])
+
+  const handleDoctorsChanged = useCallback(
+    (updatedList) => {
+      if (Array.isArray(updatedList)) {
+        recentlySyncedDoctorsRef.current = true
+        setActiveDoctors(updatedList.filter((d) => d.active !== false))
+      }
+      loadDoctors()
+    },
+    [loadDoctors]
+  )
+
+  useEffect(() => {
+    loadDoctors()
+  }, [loadDoctors])
+
+  useEffect(() => {
+    if (view === 'table' || view === 'list' || view === 'calendar') {
+      loadDoctors()
+    }
+  }, [view, loadDoctors])
+
+  const loadOnboardingStatus = useCallback(async () => {
+    if (!canAccessOnboarding) return
+    try {
+      const res = await api.get(`/t/${tenant}/admin/onboarding`)
+      const data = res?.data
+      if (data && typeof data === 'object' && !Array.isArray(data) && typeof data.onboarding_completed === 'boolean') {
+        setOnboardingStatus(data)
+        const forceParam =
+          typeof window !== 'undefined' &&
+          new URLSearchParams(window.location.search).get('onboarding') === '1'
+        if (
+          (forceParam || data.onboarding_completed === false) &&
+          !onboardingDismissedRef.current &&
+          !hasAutoOpenedOnboardingRef.current
+        ) {
+          hasAutoOpenedOnboardingRef.current = true
+          setView('onboarding')
+        }
+      }
+    } catch {
+      // ignore if onboarding status endpoint is unavailable in stripped test mocks
+    }
+  }, [tenant, canAccessOnboarding])
+
+  useEffect(() => {
+    loadOnboardingStatus()
+  }, [loadOnboardingStatus])
 
   const filtered = useMemo(() => {
     const match = (val, q) => String(val || '').toLowerCase().includes(String(q || '').toLowerCase())
@@ -316,6 +375,12 @@ export default function AdminDashboard({ tenant = 'default' }) {
     setConflictAlternatives([])
     loadDoctors()
     setEditing({ patient_name: '', doctor: '', date: '', time: '', reason: '', status: 'pending' })
+  }
+  const onEditAppointment = (appt) => {
+    setModalError('')
+    setConflictAlternatives([])
+    loadDoctors()
+    setEditing(appt)
   }
 
   const handleForcedPasswordSubmit = async (e) => {
@@ -421,7 +486,7 @@ export default function AdminDashboard({ tenant = 'default' }) {
       <div className="max-w-7xl mx-auto p-4 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-3 w-full">
-            {view !== 'team' && view !== 'setup' && view !== 'share' && view !== 'audit' && view !== 'doctors' && canCreateAppointments && (
+            {view !== 'team' && view !== 'setup' && view !== 'share' && view !== 'audit' && view !== 'doctors' && view !== 'onboarding' && canCreateAppointments && (
               <button className="px-3 py-1.5 rounded bg-blue-600 text-white font-medium text-sm whitespace-nowrap shrink-0" onClick={onAddFromTable}>
                 + New Appointment
               </button>
@@ -584,6 +649,26 @@ export default function AdminDashboard({ tenant = 'default' }) {
           </div>
         </div>
 
+        {onboardingStatus && !onboardingStatus.onboarding_completed && view !== 'onboarding' && canAccessOnboarding && !loadError && (
+          <div className="bg-blue-50 border border-blue-200 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+            <div className="text-xs text-blue-900">
+              <span className="font-bold">Clinic Onboarding In Progress:</span>{' '}
+              Complete your clinic profile, doctors, visit reasons, and booking link setup (Step{' '}
+              {onboardingStatus.onboarding_step || 1} of 4).
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                onboardingDismissedRef.current = false
+                setView('onboarding')
+              }}
+              className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold transition"
+            >
+              Resume Onboarding
+            </button>
+          </div>
+        )}
+
         {loadError ? (
           <div
             role="alert"
@@ -635,12 +720,54 @@ export default function AdminDashboard({ tenant = 'default' }) {
               )}
             </div>
           </div>
+        ) : view === 'onboarding' ? (
+          <ClinicOnboarding
+            tenant={tenant}
+            initialData={onboardingStatus}
+            onDoctorsChanged={handleDoctorsChanged}
+            onSkip={() => {
+              onboardingDismissedRef.current = true
+              hasAutoOpenedOnboardingRef.current = true
+              setView(canViewAppointments ? 'table' : 'doctors')
+            }}
+            onCompleted={() => {
+              onboardingDismissedRef.current = true
+              hasAutoOpenedOnboardingRef.current = true
+              setOnboardingStatus((prev) =>
+                prev
+                  ? { ...prev, onboarding_completed: true, onboarding_step: 4 }
+                  : { onboarding_completed: true, onboarding_step: 4 }
+              )
+              loadDoctors()
+              loadOnboardingStatus()
+              setView(canViewAppointments ? 'table' : 'doctors')
+            }}
+          />
         ) : view === 'doctors' ? (
-          <DoctorManagement tenant={tenant} onDoctorsChanged={loadDoctors} />
+          <DoctorManagement tenant={tenant} onDoctorsChanged={handleDoctorsChanged} />
         ) : view === 'team' ? (
           <TeamManagement tenant={tenant} />
         ) : view === 'setup' ? (
-          <ClinicSetup tenant={tenant} includeDoctors={false} />
+          <div className="space-y-4">
+            {canAccessOnboarding && (
+              <div className="bg-slate-100 border border-slate-200 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs text-slate-700">
+                  Want a guided walkthrough of profile, doctors, visit reasons, and booking launch?
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onboardingDismissedRef.current = false
+                    setView('onboarding')
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold transition"
+                >
+                  Open Clinic Onboarding Wizard
+                </button>
+              </div>
+            )}
+            <ClinicSetup tenant={tenant} includeDoctors={false} />
+          </div>
         ) : view === 'share' ? (
           <ShareAndEmbed tenant={tenant} />
         ) : view === 'integrations' ? (
@@ -677,7 +804,7 @@ export default function AdminDashboard({ tenant = 'default' }) {
             ) : view === 'table' ? (
               <AppointmentTable
                 appointments={filtered}
-                onEdit={canEditAppointments ? setEditing : undefined}
+                onEdit={canEditAppointments ? onEditAppointment : undefined}
                 onCancel={canCancelAppointments ? onCancel : undefined}
                 onDelete={canDeleteAppointments ? onDelete : undefined}
                 canEdit={canEditAppointments}
@@ -688,7 +815,7 @@ export default function AdminDashboard({ tenant = 'default' }) {
               <AppointmentListView
                 appointments={filtered}
                 rawCount={(appointments || []).length}
-                onEdit={canEditAppointments ? setEditing : undefined}
+                onEdit={canEditAppointments ? onEditAppointment : undefined}
                 onCancel={canCancelAppointments ? onCancel : undefined}
                 onDelete={canDeleteAppointments ? onDelete : undefined}
                 canEdit={canEditAppointments}
@@ -702,7 +829,7 @@ export default function AdminDashboard({ tenant = 'default' }) {
                 onChangeDate={setCurrentDate}
                 appointments={filtered}
                 onAdd={canCreateAppointments ? onAddFromCalendar : undefined}
-                onEdit={canEditAppointments ? setEditing : undefined}
+                onEdit={canEditAppointments ? onEditAppointment : undefined}
                 onCancel={canCancelAppointments ? onCancel : undefined}
                 onDelete={canDeleteAppointments ? onDelete : undefined}
                 canCreate={canCreateAppointments}

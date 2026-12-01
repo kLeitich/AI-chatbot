@@ -462,6 +462,8 @@ func validateClerkToken(tokStr string, tenantSlug string, companyName string) (*
 				Slug:                uniqueSlug,
 				BookingLinkEnabled:  true,
 				AllowedEmbedOrigins: "[]",
+				OnboardingCompleted: false,
+				OnboardingStep:      1,
 			}
 			if err := db.Create(&newTenant).Error; err != nil {
 				return nil, false, fmt.Errorf("failed to create clinic tenant: %w", err)
@@ -561,9 +563,11 @@ func clerkSyncHandler(c *fiber.Ctx) error {
 			"permissions":          perms,
 		},
 		"tenant": fiber.Map{
-			"id":   tenant.ID,
-			"slug": tenant.Slug,
-			"name": tenant.Name,
+			"id":                   tenant.ID,
+			"slug":                 tenant.Slug,
+			"name":                 tenant.Name,
+			"onboarding_completed": tenant.OnboardingCompleted,
+			"onboarding_step":      tenant.OnboardingStep,
 		},
 	})
 }

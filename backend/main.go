@@ -278,6 +278,8 @@ func main() {
 	admin.Patch("/reasons/:id", requirePermission(PermReasonsManage), patchReason)
 	admin.Get("/settings", requirePermission(PermSettingsManage), getTenantSettingsHandler)
 	admin.Patch("/settings", requirePermission(PermSettingsManage), updateTenantSettingsHandler)
+	admin.Get("/onboarding", getClinicOnboardingHandler)
+	admin.Patch("/onboarding", requirePermission(PermSettingsManage), updateClinicOnboardingHandler)
 	admin.Post("/integrations/chatwoot/test", requirePermission(PermSettingsManage), testChatwootConnectionHandler)
 	admin.Get("/integrations/chatwoot/sessions", requirePermission(PermSettingsManage), listChatwootSessionsHandler)
 	admin.Post("/integrations/chatwoot/sessions/:sessionID/resume-ai", requirePermission(PermSettingsManage), resumeChatwootAISessionHandler)

@@ -82,9 +82,9 @@ export default function CompanySignup() {
         localStorage.setItem('tenant_id', tenant_id)
         localStorage.setItem('tenant', tenant_id)
         localStorage.setItem('role', role || 'tenant_admin')
-        setSuccessMessage('Registration successful! Redirecting to dashboard...')
+        setSuccessMessage('Registration successful! Redirecting to clinic onboarding...')
         setTimeout(() => {
-          router.replace(`/t/${tenant_id}/admin/dashboard`)
+          router.replace(`/t/${tenant_id}/admin/dashboard?onboarding=1`)
         }, 900)
         return
       }

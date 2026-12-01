@@ -289,6 +289,8 @@ func backfillTenantSettings() {
 	}
 	_ = db.Model(&Tenant{}).Where("allowed_embed_origins = '' OR allowed_embed_origins IS NULL").Update("allowed_embed_origins", "[]").Error
 	_ = db.Model(&Tenant{}).Where("booking_link_enabled IS NULL").Update("booking_link_enabled", true).Error
+	_ = db.Model(&Tenant{}).Where("onboarding_step IS NULL OR onboarding_step < 1").Update("onboarding_step", 1).Error
+	_ = db.Model(&Tenant{}).Where("onboarding_completed IS NULL").Update("onboarding_completed", false).Error
 }
 
 // migrateAppointmentReminderColumns ensures reminder_24h_sent and reminder_3h_sent columns exist

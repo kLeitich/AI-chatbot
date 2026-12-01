@@ -52,6 +52,10 @@ type Tenant struct {
 	ClerkPublishableKey string `gorm:"size:255" json:"clerk_publishable_key,omitempty"`
 	ClerkSecretKey      string `gorm:"size:255" json:"clerk_secret_key,omitempty"`
 
+	// Clinic Onboarding
+	OnboardingCompleted bool `gorm:"default:false" json:"onboarding_completed"`
+	OnboardingStep      int  `gorm:"default:1" json:"onboarding_step"`
+
 	CreatedAt           time.Time `json:"created_at"`
 	UpdatedAt           time.Time `json:"updated_at"`
 }

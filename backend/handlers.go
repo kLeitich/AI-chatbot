@@ -585,6 +585,7 @@ func listDoctors(c *fiber.Ctx) error {
 	if err := query.Order("name ASC").Find(&doctors).Error; err != nil {
 		return sendError(c, fiber.StatusInternalServerError, ErrCodeServerError, "failed to list doctors")
 	}
+	c.Set("Cache-Control", "no-store, no-cache, must-revalidate")
 	return c.JSON(doctors)
 }
 
@@ -956,11 +957,14 @@ func choose(a, b string) string {
 }
 
 type TenantSettingsRequest struct {
+	Name                *string   `json:"name"`
 	EmergencyNumber     *string   `json:"emergency_number"`
 	EmergencyMessage    *string   `json:"emergency_message"`
 	BookingLinkEnabled  *bool     `json:"booking_link_enabled"`
 	AllowedEmbedOrigins *[]string `json:"allowed_embed_origins"`
 	PrivacyURL          *string   `json:"privacy_url"`
+	OnboardingCompleted *bool     `json:"onboarding_completed"`
+	OnboardingStep      *int      `json:"onboarding_step"`
 
 	// Chatwoot & WhatsApp
 	ChatwootEnabled       *bool   `json:"chatwoot_enabled"`
@@ -999,11 +1003,15 @@ type TenantSettingsRequest struct {
 }
 
 type TenantSettingsResponse struct {
+	Name                string   `json:"name,omitempty"`
+	Slug                string   `json:"slug,omitempty"`
 	EmergencyNumber     string   `json:"emergency_number"`
 	EmergencyMessage    string   `json:"emergency_message"`
 	BookingLinkEnabled  bool     `json:"booking_link_enabled"`
 	AllowedEmbedOrigins []string `json:"allowed_embed_origins"`
 	PrivacyURL          string   `json:"privacy_url,omitempty"`
+	OnboardingCompleted bool     `json:"onboarding_completed"`
+	OnboardingStep      int      `json:"onboarding_step"`
 
 	// Chatwoot & WhatsApp
 	ChatwootEnabled       bool   `json:"chatwoot_enabled"`
@@ -1173,12 +1181,20 @@ func validateOrigin(raw string, isDev bool) (string, error) {
 }
 
 func buildTenantSettingsResponse(tenant Tenant) TenantSettingsResponse {
+	step := tenant.OnboardingStep
+	if step < 1 {
+		step = 1
+	}
 	return TenantSettingsResponse{
+		Name:                tenant.Name,
+		Slug:                tenant.Slug,
 		EmergencyNumber:     tenant.EmergencyNumber,
 		EmergencyMessage:    tenant.EmergencyMessage,
 		BookingLinkEnabled:  tenant.BookingLinkEnabled,
 		AllowedEmbedOrigins: tenant.GetAllowedEmbedOrigins(),
 		PrivacyURL:          tenant.PrivacyURL,
+		OnboardingCompleted: tenant.OnboardingCompleted,
+		OnboardingStep:      step,
 
 		ChatwootEnabled:       tenant.ChatwootEnabled,
 		ChatwootBaseURL:       tenant.ChatwootBaseURL,
@@ -1237,6 +1253,28 @@ func updateTenantSettingsHandler(c *fiber.Ctx) error {
 	var req TenantSettingsRequest
 	if err := dec.Decode(&req); err != nil {
 		return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, fmt.Sprintf("invalid settings request: %v", err))
+	}
+
+	if req.Name != nil {
+		cleanName := stripControlChars(strings.TrimSpace(*req.Name))
+		if len(cleanName) < 2 {
+			return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "clinic name must be at least 2 characters")
+		}
+		tenant.Name = cleanName
+	}
+
+	if req.OnboardingStep != nil {
+		if *req.OnboardingStep < 1 || *req.OnboardingStep > 4 {
+			return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "onboarding_step must be between 1 and 4")
+		}
+		tenant.OnboardingStep = *req.OnboardingStep
+	}
+
+	if req.OnboardingCompleted != nil {
+		tenant.OnboardingCompleted = *req.OnboardingCompleted
+		if *req.OnboardingCompleted && tenant.OnboardingStep < 4 {
+			tenant.OnboardingStep = 4
+		}
 	}
 
 	if req.EmergencyNumber != nil {
@@ -1524,4 +1562,91 @@ func getTenantPublicConfigHandler(c *fiber.Ctx) error {
 		ClerkEnabled:        tenant.ClerkEnabled,
 		ClerkPublishableKey: tenant.ClerkPublishableKey,
 	})
+}
+
+func buildOnboardingStatusPayload(tenant Tenant) fiber.Map {
+	var doctorCount int64
+	db.Model(&Doctor{}).Where("tenant_id = ? AND active = ?", tenant.ID, true).Count(&doctorCount)
+
+	var reasonCount int64
+	db.Model(&ReasonOption{}).Where("tenant_id = ? AND active = ?", tenant.ID, true).Count(&reasonCount)
+
+	profileReady := strings.TrimSpace(tenant.Name) != "" &&
+		(strings.TrimSpace(tenant.Phone) != "" ||
+			strings.TrimSpace(tenant.Address) != "" ||
+			strings.TrimSpace(tenant.BusinessHours) != "")
+	emergencyReady := strings.TrimSpace(tenant.EmergencyNumber) != "" ||
+		strings.TrimSpace(tenant.EmergencyMessage) != ""
+
+	step := tenant.OnboardingStep
+	if step < 1 {
+		step = 1
+	}
+
+	return fiber.Map{
+		"tenant_slug":          tenant.Slug,
+		"tenant_name":          tenant.Name,
+		"onboarding_completed": tenant.OnboardingCompleted,
+		"onboarding_step":      step,
+		"doctor_count":         doctorCount,
+		"reason_count":         reasonCount,
+		"checklist": fiber.Map{
+			"clinic_profile":       profileReady,
+			"has_doctor":           doctorCount > 0,
+			"has_reasons":          reasonCount > 0,
+			"emergency_configured": emergencyReady,
+		},
+		"settings": buildTenantSettingsResponse(tenant),
+	}
+}
+
+func getClinicOnboardingHandler(c *fiber.Ctx) error {
+	tenantSlug := strings.TrimSpace(c.Params("tenant"))
+	var tenant Tenant
+	if err := db.Where("slug = ?", tenantSlug).First(&tenant).Error; err != nil {
+		return sendError(c, fiber.StatusNotFound, ErrCodeNotFound, "tenant not found")
+	}
+
+	c.Set("Cache-Control", "no-store, no-cache, must-revalidate")
+	return c.JSON(buildOnboardingStatusPayload(tenant))
+}
+
+func updateClinicOnboardingHandler(c *fiber.Ctx) error {
+	tenantSlug := strings.TrimSpace(c.Params("tenant"))
+	var tenant Tenant
+	if err := db.Where("slug = ?", tenantSlug).First(&tenant).Error; err != nil {
+		return sendError(c, fiber.StatusNotFound, ErrCodeNotFound, "tenant not found")
+	}
+
+	var req struct {
+		OnboardingCompleted *bool `json:"onboarding_completed"`
+		OnboardingStep      *int  `json:"onboarding_step"`
+	}
+	if err := c.BodyParser(&req); err != nil {
+		return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "invalid request body")
+	}
+
+	if req.OnboardingStep != nil {
+		if *req.OnboardingStep < 1 || *req.OnboardingStep > 4 {
+			return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "onboarding_step must be between 1 and 4")
+		}
+		tenant.OnboardingStep = *req.OnboardingStep
+	}
+	if req.OnboardingCompleted != nil {
+		tenant.OnboardingCompleted = *req.OnboardingCompleted
+		if *req.OnboardingCompleted && tenant.OnboardingStep < 4 {
+			tenant.OnboardingStep = 4
+		}
+	}
+
+	if err := db.Save(&tenant).Error; err != nil {
+		return sendError(c, fiber.StatusInternalServerError, ErrCodeServerError, "failed to update onboarding state")
+	}
+
+	userID, _ := c.Locals("user_id").(uint)
+	role, _ := c.Locals("role").(string)
+	recordAuditLog(userID, role, tenant.ID, "update", "onboarding", tenant.ID, c.IP())
+
+	c.Set("Cache-Control", "no-store, no-cache, must-revalidate")
+	return c.JSON(buildOnboardingStatusPayload(tenant))
 }

@@ -43,11 +43,12 @@ type companyRegisterRequest struct {
 }
 
 type companyRegisterResponse struct {
-	TenantID    string   `json:"tenant_id"`
-	Token       string   `json:"token"`
-	Role        string   `json:"role,omitempty"`
-	Permissions []string `json:"permissions,omitempty"`
-	Message     string   `json:"message"`
+	TenantID            string   `json:"tenant_id"`
+	Token               string   `json:"token"`
+	Role                string   `json:"role,omitempty"`
+	Permissions         []string `json:"permissions,omitempty"`
+	OnboardingCompleted bool     `json:"onboarding_completed"`
+	Message             string   `json:"message"`
 }
 
 var commonPasswords = map[string]bool{
@@ -412,6 +413,8 @@ func companyRegisterHandler(c *fiber.Ctx) error {
 		Name:                req.CompanyName,
 		BookingLinkEnabled:  true,
 		AllowedEmbedOrigins: "[]",
+		OnboardingCompleted: false,
+		OnboardingStep:      1,
 	}
 	if err := db.Create(&tenant).Error; err != nil {
 		return fiber.NewError(fiber.StatusInternalServerError, "failed to create company")
@@ -447,11 +450,12 @@ func companyRegisterHandler(c *fiber.Ctx) error {
 	}
 
 	return c.Status(fiber.StatusCreated).JSON(companyRegisterResponse{
-		TenantID:    tenantSlug,
-		Token:       token,
-		Role:        adminUser.Role,
-		Permissions: append([]string(nil), AllPermissions...),
-		Message:     "company registered successfully",
+		TenantID:            tenantSlug,
+		Token:               token,
+		Role:                adminUser.Role,
+		Permissions:         append([]string(nil), AllPermissions...),
+		OnboardingCompleted: tenant.OnboardingCompleted,
+		Message:             "company registered successfully",
 	})
 }
 

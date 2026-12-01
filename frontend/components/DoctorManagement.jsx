@@ -2,42 +2,13 @@
 import React, { useEffect, useState, useCallback } from 'react'
 import api from '../lib/api'
 import { usePermissions } from '../context/PermissionContext'
-
-const SPECIALTY_OPTIONS = [
-  'General Practice',
-  'Cardiology',
-  'Pediatrics',
-  'Dermatology',
-  'Obstetrics & Gynecology',
-  'Orthopedics',
-  'Neurology',
-  'ENT (Otolaryngology)',
-  'Ophthalmology',
-  'Psychiatry',
-  'Dentistry',
-  'Urology',
-  'Gastroenterology',
-  'Endocrinology',
-  'Pulmonology',
-  'Physiotherapy',
-  'Radiology',
-]
-
-const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
-
-const INITIAL_DOCTOR_FORM = {
-  name: '',
-  specialty: '',
-  bio: '',
-  work_days: 'Mon,Tue,Wed,Thu,Fri',
-  work_start: '09:00',
-  work_end: '17:00',
-  slot_minutes: 30,
-  consultation_fee: 0,
-  branch_id: '',
-  branch_name: '',
-  google_calendar_id: '',
-}
+import {
+  SPECIALTY_OPTIONS,
+  WEEKDAYS,
+  INITIAL_DOCTOR_FORM,
+  parseWorkDaysSet,
+  toggleWorkDayInString,
+} from '../lib/doctorOptions'
 
 export default function DoctorManagement({ tenant = 'default', onDoctorsChanged = null }) {
   const { can } = usePermissions()
@@ -54,17 +25,20 @@ export default function DoctorManagement({ tenant = 'default', onDoctorsChanged 
   const [doctorMsg, setDoctorMsg] = useState({ error: '', success: '' })
 
   const fetchDoctors = useCallback(async () => {
-    if (!canViewDoctors) return
+    if (!canViewDoctors) return []
     setLoading(true)
     try {
       const [docRes, branchRes] = await Promise.all([
         api.get(`/t/${tenant}/admin/doctors`),
         api.get(`/t/${tenant}/branches`).catch(() => ({ data: [] })),
       ])
-      setDoctors(docRes.data || [])
+      const docList = Array.isArray(docRes.data) ? docRes.data : []
+      setDoctors(docList)
       setBranches(branchRes.data || [])
+      return docList
     } catch (err) {
       setDoctorMsg({ error: err?.response?.data?.message || 'Failed to load doctors', success: '' })
+      return []
     } finally {
       setLoading(false)
     }
@@ -91,19 +65,27 @@ export default function DoctorManagement({ tenant = 'default', onDoctorsChanged 
         consultation_fee: Number(doctorForm.consultation_fee) || 0,
         branch_id: doctorForm.branch_id ? Number(doctorForm.branch_id) : null,
       }
+      let savedDoc = null
       if (editingDoctor) {
-        await api.patch(`/t/${tenant}/admin/doctors/${editingDoctor.id}`, payload)
+        const res = await api.patch(`/t/${tenant}/admin/doctors/${editingDoctor.id}`, payload)
+        savedDoc = res?.data
         setDoctorMsg({ error: '', success: 'Doctor updated successfully!' })
       } else {
-        await api.post(`/t/${tenant}/admin/doctors`, payload)
+        const res = await api.post(`/t/${tenant}/admin/doctors`, payload)
+        savedDoc = res?.data
         setDoctorMsg({ error: '', success: 'Doctor added successfully!' })
       }
 
       setEditingDoctor(null)
       setDoctorForm(INITIAL_DOCTOR_FORM)
       setCustomSpecialtyMode(false)
-      await fetchDoctors()
-      onDoctorsChanged?.()
+      const freshList = await fetchDoctors()
+      const syncedList = freshList.length > 0
+        ? freshList
+        : savedDoc && savedDoc.name
+          ? [...doctors.filter((d) => d.id !== savedDoc.id), savedDoc]
+          : doctors
+      onDoctorsChanged?.(syncedList)
     } catch (err) {
       setDoctorMsg({ error: err?.response?.data?.message || 'Failed to save doctor', success: '' })
     }
@@ -139,29 +121,17 @@ export default function DoctorManagement({ tenant = 'default', onDoctorsChanged 
       await api.patch(`/t/${tenant}/admin/doctors/${doc.id}`, {
         active: !doc.active,
       })
-      await fetchDoctors()
-      onDoctorsChanged?.()
+      const freshList = await fetchDoctors()
+      onDoctorsChanged?.(freshList)
     } catch (err) {
       alert(err?.response?.data?.message || 'Failed to update doctor status')
     }
   }
 
-  const selectedWorkDays = new Set(
-    (doctorForm.work_days || '')
-      .split(',')
-      .map((d) => d.trim())
-      .filter(Boolean)
-  )
+  const selectedWorkDays = parseWorkDaysSet(doctorForm.work_days)
 
   const toggleWorkDay = (day) => {
-    const next = new Set(selectedWorkDays)
-    if (next.has(day)) {
-      next.delete(day)
-    } else {
-      next.add(day)
-    }
-    const ordered = WEEKDAYS.filter((d) => next.has(d))
-    setDoctorForm({ ...doctorForm, work_days: ordered.join(',') })
+    setDoctorForm({ ...doctorForm, work_days: toggleWorkDayInString(doctorForm.work_days, day) })
   }
 
   if (!canViewDoctors) {
