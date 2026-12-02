@@ -7,6 +7,7 @@ import (
 )
 
 const (
+	SubStatusTrialing  = "trialing"
 	SubStatusActive    = "active"
 	SubStatusPastDue   = "past_due"
 	SubStatusSuspended = "suspended"
@@ -42,9 +43,10 @@ type Subscription struct {
 	TenantID        uint       `gorm:"uniqueIndex;not null" json:"tenant_id"`
 	Plan            string     `gorm:"size:50;default:'free'" json:"plan"`
 	Status          string     `gorm:"size:30;default:'active';not null" json:"status"`
-	PeriodStart     time.Time  `json:"period_start"`
-	PeriodEnd       time.Time  `json:"period_end"`
-	PaidUntil       *time.Time `json:"paid_until,omitempty"`
+	PeriodStart          time.Time  `json:"period_start"`
+	PeriodEnd            time.Time  `json:"period_end"`
+	TrialEndsAt          *time.Time `json:"trial_ends_at,omitempty"`
+	PaidUntil            *time.Time `json:"paid_until,omitempty"`
 	GraceDebt            int        `gorm:"default:0" json:"grace_debt"`
 	PastDueSince         *time.Time `json:"past_due_since,omitempty"`
 	RenewalAttempts      int        `gorm:"default:0" json:"renewal_attempts"`

@@ -1353,8 +1353,8 @@ func updateTenantSettingsHandler(c *fiber.Ctx) error {
 	}
 
 	if req.OnboardingStep != nil {
-		if *req.OnboardingStep < 1 || *req.OnboardingStep > 4 {
-			return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "onboarding_step must be between 1 and 4")
+		if *req.OnboardingStep < 1 || *req.OnboardingStep > 6 {
+			return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "onboarding_step must be between 1 and 6")
 		}
 		tenant.OnboardingStep = *req.OnboardingStep
 	}
@@ -1362,7 +1362,7 @@ func updateTenantSettingsHandler(c *fiber.Ctx) error {
 	if req.OnboardingCompleted != nil {
 		tenant.OnboardingCompleted = *req.OnboardingCompleted
 		if *req.OnboardingCompleted && tenant.OnboardingStep < 4 {
-			tenant.OnboardingStep = 4
+			tenant.OnboardingStep = 6
 		}
 	}
 
@@ -1673,6 +1673,16 @@ func buildOnboardingStatusPayload(tenant Tenant) fiber.Map {
 			strings.TrimSpace(tenant.BusinessHours) != "")
 	emergencyReady := strings.TrimSpace(tenant.EmergencyNumber) != "" ||
 		strings.TrimSpace(tenant.EmergencyMessage) != ""
+	whatsappReady := tenant.ChatwootEnabled && strings.TrimSpace(tenant.ChatwootAPIToken) != "" && tenant.ChatwootInboxID > 0
+
+	now := time.Now().UTC()
+	sub, _ := EnsureTenantSubscriptionTx(db, tenant.ID)
+	trialDaysRemaining := 0
+	if sub.TrialEndsAt != nil && sub.TrialEndsAt.After(now) {
+		trialDaysRemaining = int(sub.TrialEndsAt.Sub(now).Hours()/24) + 1
+	}
+	subReady := sub.Status == SubStatusActive ||
+		(sub.Status == SubStatusTrialing && (sub.TrialEndsAt == nil || !now.After(*sub.TrialEndsAt)))
 
 	step := tenant.OnboardingStep
 	if step < 1 {
@@ -1686,11 +1696,18 @@ func buildOnboardingStatusPayload(tenant Tenant) fiber.Map {
 		"onboarding_step":      step,
 		"doctor_count":         doctorCount,
 		"reason_count":         reasonCount,
+		"whatsapp_connected":   whatsappReady,
+		"subscription_plan":    sub.Plan,
+		"subscription_status":  sub.Status,
+		"trial_ends_at":        sub.TrialEndsAt,
+		"trial_days_remaining": trialDaysRemaining,
 		"checklist": fiber.Map{
 			"clinic_profile":       profileReady,
 			"has_doctor":           doctorCount > 0,
 			"has_reasons":          reasonCount > 0,
 			"emergency_configured": emergencyReady,
+			"whatsapp_connected":   whatsappReady,
+			"subscription_active":  subReady,
 		},
 		"settings": buildTenantSettingsResponse(tenant),
 	}
@@ -1723,15 +1740,15 @@ func updateClinicOnboardingHandler(c *fiber.Ctx) error {
 	}
 
 	if req.OnboardingStep != nil {
-		if *req.OnboardingStep < 1 || *req.OnboardingStep > 4 {
-			return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "onboarding_step must be between 1 and 4")
+		if *req.OnboardingStep < 1 || *req.OnboardingStep > 6 {
+			return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "onboarding_step must be between 1 and 6")
 		}
 		tenant.OnboardingStep = *req.OnboardingStep
 	}
 	if req.OnboardingCompleted != nil {
 		tenant.OnboardingCompleted = *req.OnboardingCompleted
 		if *req.OnboardingCompleted && tenant.OnboardingStep < 4 {
-			tenant.OnboardingStep = 4
+			tenant.OnboardingStep = 6
 		}
 	}
 

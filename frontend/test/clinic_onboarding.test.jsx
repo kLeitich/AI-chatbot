@@ -61,6 +61,29 @@ describe('Clinic Onboarding Process & Live Doctor Sync', () => {
       if (url.includes('/admin/reasons')) {
         return Promise.resolve({ data: [...reasonsList] })
       }
+      if (url.endsWith('/billing')) {
+        return Promise.resolve({
+          data: {
+            billing_enabled: true,
+            plan: 'free',
+            status: 'trialing',
+            trial_days_remaining: 7,
+            balance: 10,
+          },
+        })
+      }
+      if (url.includes('/billing/catalog')) {
+        return Promise.resolve({
+          data: {
+            daraja_enabled: true,
+            paystack_enabled: true,
+            plans: [
+              { id: 'starter', name: 'Starter', monthly_credits: 50, price_kes: 1000, manual_only: false },
+              { id: 'growth', name: 'Growth', monthly_credits: 150, price_kes: 2500, manual_only: false },
+            ],
+          },
+        })
+      }
       return Promise.resolve({ data: [] })
     })
 
@@ -146,8 +169,32 @@ describe('Clinic Onboarding Process & Live Doctor Sync', () => {
     })
     fireEvent.click(screen.getByRole('button', { name: /Save & Continue/i }))
 
-    // Step 4: Launch
-    await screen.findByText(/4\. Review & Launch Clinic Booking/i)
+    // Step 4: WhatsApp Integration
+    await screen.findByText(/4\. WhatsApp & Omnichannel Integration/i)
+    fireEvent.change(screen.getByLabelText(/WhatsApp Business Number/i), {
+      target: { value: '+254711000999' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: /Save & Continue/i }))
+
+    await waitFor(() => {
+      expect(api.patch).toHaveBeenCalledWith(
+        '/t/test-clinic/admin/settings',
+        expect.objectContaining({
+          whatsapp_number: '+254711000999',
+          onboarding_step: 5,
+        })
+      )
+    })
+
+    // Step 5: Subscription & 7-Day Free Trial
+    await screen.findByText(/5\. Subscription Plan & 7-Day Free Trial/i)
+    expect(screen.getByText(/7-Day Free Trial Active/i)).toBeInTheDocument()
+    expect(screen.getByText('Starter')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /Continue with 7-Day Free Trial/i }))
+
+    // Step 6: Launch
+    await screen.findByText(/6\. Review & Launch Clinic Booking/i)
+    expect(screen.getByText(/WhatsApp Integration/i)).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: /Complete Clinic Onboarding/i }))
 
     await waitFor(() => {
@@ -155,7 +202,7 @@ describe('Clinic Onboarding Process & Live Doctor Sync', () => {
         '/t/test-clinic/admin/settings',
         expect.objectContaining({
           onboarding_completed: true,
-          onboarding_step: 4,
+          onboarding_step: 6,
         })
       )
       expect(onCompleted).toHaveBeenCalled()

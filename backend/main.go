@@ -355,6 +355,7 @@ func registerPlatformRoutes(app *fiber.App) {
 	platform.Get("/appointments", listPlatformAppointments)
 	platform.Get("/audit", listPlatformAuditLogs)
 	platform.Get("/billing/tenants", listPlatformBillingTenantsHandler)
+	platform.Get("/billing/plans", listPlatformBillingPlansHandler)
 	platform.Get("/billing/payments", listPlatformBillingPaymentsHandler)
 	platform.Get("/billing/unallocated", listPlatformUnallocatedPaymentsHandler)
 	platform.Post("/billing/tenants/:id/adjust", platformBillingAdjustHandler)

@@ -225,7 +225,11 @@ export default function AdminDashboard({ tenant = 'default' }) {
   const canAccessAudit = isTenantAdmin
   const canViewBilling = isTenantAdmin || can('billing.view')
   const canAccessOnboarding = isTenantAdmin || canManageSettings || can('doctors.manage')
-  const isAccountSuspended = Boolean(billingSummary?.billing_enabled && billingSummary?.status === 'suspended')
+  const isAccountSuspended = Boolean(
+    billingSummary?.billing_enabled &&
+      (billingSummary?.status === 'suspended' ||
+        (billingSummary?.status === 'trialing' && billingSummary?.trial_expired))
+  )
 
   const loadDoctors = useCallback(async () => {
     try {
@@ -695,7 +699,9 @@ export default function AdminDashboard({ tenant = 'default' }) {
           <div role="alert" className="bg-red-50 border border-red-200 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-red-900">
             <div>
               <span className="font-bold">Account Suspended (Read-Only):</span>{' '}
-              Your clinic subscription is suspended due to non-payment. Dashboard actions are read-only until settled.
+              {billingSummary?.trial_expired
+                ? 'Your 7-day free trial has expired. Subscribe to a plan under Billing to restore full access.'
+                : 'Your clinic subscription is suspended due to non-payment. Dashboard actions are read-only until settled.'}
             </div>
             {canViewBilling && (
               <button
@@ -706,6 +712,22 @@ export default function AdminDashboard({ tenant = 'default' }) {
                 View Billing
               </button>
             )}
+          </div>
+        )}
+
+        {!isAccountSuspended && billingSummary?.billing_enabled && billingSummary?.status === 'trialing' && !billingSummary?.trial_expired && view !== 'billing' && canViewBilling && !loadError && (
+          <div className="bg-blue-50 border border-blue-200 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-blue-900">
+            <div>
+              <span className="font-bold">7-Day Free Trial Active:</span>{' '}
+              {billingSummary?.trial_days_remaining ?? 7} day(s) remaining ({billingSummary?.balance ?? 0} booking credits available). Subscribe anytime to keep online booking uninterrupted.
+            </div>
+            <button
+              type="button"
+              onClick={() => setView('billing')}
+              className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold"
+            >
+              Choose Plan
+            </button>
           </div>
         )}
 
@@ -726,8 +748,8 @@ export default function AdminDashboard({ tenant = 'default' }) {
           <div className="bg-blue-50 border border-blue-200 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
             <div className="text-xs text-blue-900">
               <span className="font-bold">Clinic Onboarding In Progress:</span>{' '}
-              Complete your clinic profile, doctors, visit reasons, and booking link setup (Step{' '}
-              {onboardingStatus.onboarding_step || 1} of 4).
+              Complete your clinic profile, doctors, visit reasons, WhatsApp integration, and subscription setup (Step{' '}
+              {onboardingStatus.onboarding_step || 1} of 6).
             </div>
             <button
               type="button"

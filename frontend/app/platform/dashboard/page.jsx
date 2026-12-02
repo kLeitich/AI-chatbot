@@ -13,10 +13,13 @@ export default function PlatformDashboardPage() {
   const [appointmentsData, setAppointmentsData] = useState({ appointments: [], total: 0, page: 1, limit: 20 })
   const [auditData, setAuditData] = useState({ logs: [], total: 0, page: 1, limit: 50 })
   const [billingTenants, setBillingTenants] = useState([])
+  const [billingPlansData, setBillingPlansData] = useState({ plans: [], packs: [], trial_days: 7 })
+  const [billPlanFilter, setBillPlanFilter] = useState('')
+  const [billStatusFilter, setBillStatusFilter] = useState('')
   const [mismatchPayments, setMismatchPayments] = useState([])
   const [unallocatedPayments, setUnallocatedPayments] = useState([])
   const [adjustTarget, setAdjustTarget] = useState(null)
-  const [adjustForm, setAdjustForm] = useState({ type: 'grant_credits', quantity: 20, plan: 'starter', reason: '' })
+  const [adjustForm, setAdjustForm] = useState({ type: 'grant_credits', quantity: 20, plan: 'starter', status: 'active', reason: '' })
   const [adjustError, setAdjustError] = useState('')
   const [adjustSuccess, setAdjustSuccess] = useState('')
   const [adjustBusy, setAdjustBusy] = useState(false)
@@ -103,13 +106,21 @@ export default function PlatformDashboardPage() {
 
   const loadBillingTenants = useCallback(async () => {
     try {
-      const [tRes, mRes, uRes] = await Promise.all([
+      const [tRes, pRes, mRes, uRes] = await Promise.all([
         api.get('/platform/billing/tenants'),
+        api.get('/platform/billing/plans').catch(() => ({ data: { plans: [], packs: [], trial_days: 7 } })),
         api.get('/platform/billing/payments?status=amount_mismatch').catch(() => ({ data: [] })),
         api.get('/platform/billing/unallocated').catch(() => ({ data: [] })),
       ])
       const list = Array.isArray(tRes.data?.tenants) ? tRes.data.tenants : []
       setBillingTenants(list)
+      if (pRes?.data && typeof pRes.data === 'object' && !Array.isArray(pRes.data)) {
+        setBillingPlansData({
+          plans: Array.isArray(pRes.data.plans) ? pRes.data.plans : [],
+          packs: Array.isArray(pRes.data.packs) ? pRes.data.packs : [],
+          trial_days: pRes.data.trial_days || 7,
+        })
+      }
       setMismatchPayments(Array.isArray(mRes.data) ? mRes.data : [])
       setUnallocatedPayments(Array.isArray(uRes.data) ? uRes.data : [])
     } catch (err) {
@@ -135,6 +146,7 @@ export default function PlatformDashboardPage() {
         type: adjustForm.type,
         quantity: Number(adjustForm.quantity) || 0,
         plan: adjustForm.plan,
+        status: adjustForm.status,
         reason,
       })
       setAdjustSuccess('Billing adjustment applied and audited.')
@@ -579,9 +591,72 @@ export default function PlatformDashboardPage() {
               </div>
             )}
 
-            {/* Tab 5: Billing Overview & Single Adjust Action */}
+            {/* Tab 5: Billing, Subscriptions & Plans */}
             {tab === 'billing' && (
               <div className="space-y-4">
+                {billingPlansData.plans.length > 0 && (
+                  <div className="rounded-xl border bg-white p-4 shadow-sm space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h3 className="text-sm font-bold text-slate-900">Subscription Plans & 7-Day Trial Overview</h3>
+                        <p className="text-xs text-slate-500">
+                          Active plan distribution across all clinics ({billingPlansData.trial_days}-day default trial for new signups).
+                        </p>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+                      {billingPlansData.plans.map((pl) => (
+                        <div key={pl.id} className="border rounded-lg p-3 bg-slate-50 space-y-1">
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="text-xs font-bold text-slate-900">{pl.name}</span>
+                            <span className="px-2 py-0.5 rounded-full bg-white border text-[10px] font-bold text-slate-700">
+                              {pl.subscriber_count ?? 0} clinics
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-slate-600">
+                            {pl.manual_only ? 'Custom monthly credits' : `${pl.monthly_credits} credits`}
+                          </div>
+                          <div className="text-xs font-mono font-semibold text-slate-800">
+                            {pl.manual_only ? 'Custom KES' : pl.price_kes > 0 ? `KES ${pl.price_kes}/mo` : `${pl.trial_days || 7}-day trial`}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div className="rounded-xl border bg-white p-3 shadow-sm flex flex-wrap items-center gap-3">
+                  <label htmlFor="platform-bill-plan-filter" className="text-xs font-medium text-slate-600">Filter Plan:</label>
+                  <select
+                    id="platform-bill-plan-filter"
+                    value={billPlanFilter}
+                    onChange={(e) => setBillPlanFilter(e.target.value)}
+                    className="border rounded-lg p-1.5 text-xs bg-white text-slate-800"
+                  >
+                    <option value="">All Plans</option>
+                    <option value="free">Free / Trial</option>
+                    <option value="starter">Starter</option>
+                    <option value="growth">Growth</option>
+                    <option value="clinic">Clinic</option>
+                    <option value="group">Group</option>
+                  </select>
+
+                  <label htmlFor="platform-bill-status-filter" className="text-xs font-medium text-slate-600">Filter Status:</label>
+                  <select
+                    id="platform-bill-status-filter"
+                    value={billStatusFilter}
+                    onChange={(e) => setBillStatusFilter(e.target.value)}
+                    className="border rounded-lg p-1.5 text-xs bg-white text-slate-800"
+                  >
+                    <option value="">All Statuses</option>
+                    <option value="trialing">Trialing</option>
+                    <option value="active">Active</option>
+                    <option value="past_due">Past Due</option>
+                    <option value="suspended">Suspended</option>
+                    <option value="cancelled">Cancelled</option>
+                  </select>
+                </div>
+
                 <div className="overflow-x-auto rounded-xl border bg-white shadow-sm">
                   <table className="min-w-full text-xs">
                     <thead className="bg-slate-100 text-slate-700">
@@ -589,21 +664,30 @@ export default function PlatformDashboardPage() {
                         <th className="p-3 text-left">Clinic</th>
                         <th className="p-3 text-left">Plan</th>
                         <th className="p-3 text-left">Status</th>
+                        <th className="p-3 text-left">Trial / Period Ends</th>
                         <th className="p-3 text-left">Balance</th>
                         <th className="p-3 text-left">Grace Debt</th>
-                        <th className="p-3 text-left">Expiring (30d)</th>
+                        <th className="p-3 text-left">WhatsApp</th>
                         <th className="p-3 text-left">Actions</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-200">
-                      {billingTenants.length === 0 ? (
-                        <tr>
-                          <td colSpan={7} className="p-6 text-center text-slate-500">
-                            No clinic billing records found.
-                          </td>
-                        </tr>
-                      ) : (
-                        billingTenants.map((bt) => (
+                      {(() => {
+                        const visibleTenants = billingTenants.filter((bt) => {
+                          if (billPlanFilter && (bt.plan || 'free') !== billPlanFilter) return false
+                          if (billStatusFilter && bt.status !== billStatusFilter) return false
+                          return true
+                        })
+                        if (visibleTenants.length === 0) {
+                          return (
+                            <tr>
+                              <td colSpan={8} className="p-6 text-center text-slate-500">
+                                No clinic billing records found.
+                              </td>
+                            </tr>
+                          )
+                        }
+                        return visibleTenants.map((bt) => (
                           <tr key={bt.tenant_id} className="hover:bg-slate-50">
                             <td className="p-3">
                               <div className="font-semibold text-slate-900">{bt.name}</div>
@@ -615,24 +699,43 @@ export default function PlatformDashboardPage() {
                                 className={`px-2 py-0.5 rounded font-bold uppercase text-[10px] ${
                                   bt.status === 'active'
                                     ? 'bg-emerald-100 text-emerald-800'
-                                    : bt.status === 'past_due'
-                                      ? 'bg-amber-100 text-amber-800'
-                                      : 'bg-red-100 text-red-800'
+                                    : bt.status === 'trialing'
+                                      ? 'bg-blue-100 text-blue-800'
+                                      : bt.status === 'past_due'
+                                        ? 'bg-amber-100 text-amber-800'
+                                        : 'bg-red-100 text-red-800'
                                 }`}
                               >
                                 {bt.status}
                               </span>
                             </td>
+                            <td className="p-3 font-mono text-slate-600 whitespace-nowrap">
+                              {bt.status === 'trialing' && bt.trial_ends_at
+                                ? new Date(bt.trial_ends_at).toLocaleDateString()
+                                : bt.period_end
+                                  ? new Date(bt.period_end).toLocaleDateString()
+                                  : '-'}
+                            </td>
                             <td className="p-3 font-mono font-bold text-slate-900">{bt.balance}</td>
                             <td className="p-3 font-mono text-slate-600">{bt.grace_debt}</td>
-                            <td className="p-3 font-mono text-slate-600">{bt.expiring_soon_credits}</td>
+                            <td className="p-3">
+                              <span className={`px-2 py-0.5 rounded text-[10px] font-semibold ${bt.whatsapp_connected ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500'}`}>
+                                {bt.whatsapp_connected ? 'Connected' : 'Not set'}
+                              </span>
+                            </td>
                             <td className="p-3">
                               <button
                                 type="button"
                                 onClick={() => {
                                   setAdjustError('')
                                   setAdjustSuccess('')
-                                  setAdjustForm({ type: 'grant_credits', quantity: 20, plan: bt.plan || 'starter', reason: '' })
+                                  setAdjustForm({
+                                    type: 'grant_credits',
+                                    quantity: 20,
+                                    plan: bt.plan || 'starter',
+                                    status: bt.status || 'active',
+                                    reason: '',
+                                  })
                                   setAdjustTarget(bt)
                                 }}
                                 className="px-2.5 py-1 rounded bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold"
@@ -642,7 +745,7 @@ export default function PlatformDashboardPage() {
                             </td>
                           </tr>
                         ))
-                      )}
+                      })()}
                     </tbody>
                   </table>
                 </div>
@@ -673,11 +776,20 @@ export default function PlatformDashboardPage() {
                           id="platform-adjust-type"
                           className="w-full border rounded-lg p-2 text-sm bg-white"
                           value={adjustForm.type}
-                          onChange={(e) => setAdjustForm({ ...adjustForm, type: e.target.value })}
+                          onChange={(e) => {
+                            const nextType = e.target.value
+                            setAdjustForm({
+                              ...adjustForm,
+                              type: nextType,
+                              quantity: nextType === 'set_trial' ? 7 : nextType === 'extend_period' ? 14 : adjustForm.quantity,
+                            })
+                          }}
                         >
                           <option value="grant_credits">Grant Credits</option>
-                          <option value="set_plan">Set Plan</option>
-                          <option value="extend_period">Extend Period (Days)</option>
+                          <option value="set_plan">Set Subscription Plan</option>
+                          <option value="set_trial">Start / Reset 7-Day Trial</option>
+                          <option value="set_status">Set Subscription Status</option>
+                          <option value="extend_period">Extend Period / Trial (Days)</option>
                         </select>
                       </div>
 
@@ -700,10 +812,37 @@ export default function PlatformDashboardPage() {
                         </div>
                       )}
 
-                      {(adjustForm.type === 'grant_credits' || adjustForm.type === 'extend_period' || adjustForm.plan === 'group') && (
+                      {adjustForm.type === 'set_status' && (
+                        <div>
+                          <label htmlFor="platform-adjust-status" className="block text-xs font-medium text-slate-700 mb-1">
+                            Subscription Status
+                          </label>
+                          <select
+                            id="platform-adjust-status"
+                            className="w-full border rounded-lg p-2 text-sm bg-white"
+                            value={adjustForm.status}
+                            onChange={(e) => setAdjustForm({ ...adjustForm, status: e.target.value })}
+                          >
+                            <option value="trialing">Trialing</option>
+                            <option value="active">Active</option>
+                            <option value="past_due">Past Due</option>
+                            <option value="suspended">Suspended (Read-Only)</option>
+                            <option value="cancelled">Cancelled</option>
+                          </select>
+                        </div>
+                      )}
+
+                      {(adjustForm.type === 'grant_credits' ||
+                        adjustForm.type === 'extend_period' ||
+                        adjustForm.type === 'set_trial' ||
+                        (adjustForm.type === 'set_plan' && adjustForm.plan === 'group')) && (
                         <div>
                           <label htmlFor="platform-adjust-qty" className="block text-xs font-medium text-slate-700 mb-1">
-                            {adjustForm.type === 'extend_period' ? 'Days to Extend' : 'Credits Quantity'}
+                            {adjustForm.type === 'extend_period'
+                              ? 'Days to Extend'
+                              : adjustForm.type === 'set_trial'
+                                ? 'Trial Length (Days)'
+                                : 'Credits Quantity'}
                           </label>
                           <input
                             id="platform-adjust-qty"

@@ -127,10 +127,15 @@ func EnsureTenantSubscriptionTx(tx *gorm.DB, tenantID uint) (Subscription, error
 		return Subscription{}, err
 	}
 
+	nowUTC := time.Now().UTC()
+	trialEnd := nowUTC.AddDate(0, 0, TrialPeriodDays)
 	sub = Subscription{
-		TenantID: tenantID,
-		Plan:     "free",
-		Status:   SubStatusActive,
+		TenantID:    tenantID,
+		Plan:        "free",
+		Status:      SubStatusTrialing,
+		PeriodStart: nowUTC,
+		PeriodEnd:   trialEnd,
+		TrialEndsAt: &trialEnd,
 	}
 	if err := tx.Create(&sub).Error; err != nil {
 		if err2 := tx.Where("tenant_id = ?", tenantID).First(&sub).Error; err2 == nil {
@@ -269,6 +274,12 @@ func SpendCreditForBookingTx(tx *gorm.DB, tenantID uint, app *Appointment, actor
 	}
 
 	if sub.Status == SubStatusSuspended || sub.Status == SubStatusCancelled {
+		return &InsufficientCreditsError{
+			Code:    ErrCodeTenantSuspended,
+			Message: "Online booking is unavailable, please call the clinic.",
+		}
+	}
+	if sub.Status == SubStatusTrialing && sub.TrialEndsAt != nil && nowUTC.After(*sub.TrialEndsAt) {
 		return &InsufficientCreditsError{
 			Code:    ErrCodeTenantSuspended,
 			Message: "Online booking is unavailable, please call the clinic.",
@@ -467,6 +478,9 @@ func CanTenantBookOnline(tenantID uint, now time.Time) (allowed bool, code strin
 	if sub.Status == SubStatusSuspended || sub.Status == SubStatusCancelled {
 		return false, ErrCodeTenantSuspended, nil
 	}
+	if sub.Status == SubStatusTrialing && sub.TrialEndsAt != nil && now.UTC().After(*sub.TrialEndsAt) {
+		return false, ErrCodeTenantSuspended, nil
+	}
 	lotRem := 0
 	var total int64
 	_ = db.Model(&CreditLot{}).
@@ -487,6 +501,9 @@ func IsTenantDashboardReadOnly(tenantID uint) bool {
 	var sub Subscription
 	if err := db.Where("tenant_id = ?", tenantID).First(&sub).Error; err != nil {
 		return false
+	}
+	if sub.Status == SubStatusTrialing && sub.TrialEndsAt != nil && time.Now().UTC().After(*sub.TrialEndsAt) {
+		return true
 	}
 	return sub.Status == SubStatusSuspended || sub.Status == SubStatusCancelled
 }
@@ -712,7 +729,41 @@ func RunDailyBillingJob(now time.Time) error {
 		unlock()
 	}
 
-	// 4. Move past_due to suspended after 7 days past due (never delete any data)
+	// 4. Move past_due to suspended after 7 days past due, and suspend expired 7-day trials without paid subscription
+	var expiredTrials []Subscription
+	if err := db.Where("status = ? AND trial_ends_at IS NOT NULL AND trial_ends_at <= ?", SubStatusTrialing, nowUTC).
+		Find(&expiredTrials).Error; err == nil {
+		for _, sub := range expiredTrials {
+			if sub.Plan != "" && sub.Plan != "free" {
+				continue
+			}
+			unlock := acquireTenantBillingLock(sub.TenantID)
+			_ = db.Transaction(func(tx *gorm.DB) error {
+				var cur Subscription
+				if err := tx.First(&cur, sub.ID).Error; err != nil || cur.Status != SubStatusTrialing {
+					return nil
+				}
+				pdAt := nowUTC
+				if cur.TrialEndsAt != nil {
+					pdAt = *cur.TrialEndsAt
+				}
+				if err := tx.Model(&Subscription{}).Where("id = ?", cur.ID).Updates(map[string]interface{}{
+					"status":         SubStatusSuspended,
+					"past_due_since": &pdAt,
+				}).Error; err != nil {
+					return err
+				}
+				if billingNotifier != nil {
+					key := fmt.Sprintf("trial_expired:%d:%s", cur.TenantID, dayStr)
+					_ = billingNotifier.Notify(tx, cur.TenantID, "trial_expired", key,
+						"Your 7-day free trial has ended. Subscribe to a plan or purchase credits to reactivate online booking.")
+				}
+				return nil
+			})
+			unlock()
+		}
+	}
+
 	var pastDueSubs []Subscription
 	if err := db.Where("status = ? AND past_due_since IS NOT NULL", SubStatusPastDue).Find(&pastDueSubs).Error; err != nil {
 		return err
@@ -867,6 +918,14 @@ func FulfillSucceededPaymentTx(tx *gorm.DB, paymentID uint, receiptNumber string
 		}
 		if _, err := GrantCreditsTx(tx, payment.TenantID, LotSourcePack, pack.Credits, nowUTC.AddDate(0, pack.ExpiryMonths, 0), idemKey, actor, fmt.Sprintf("Purchased %s", pack.Name)); err != nil {
 			return payment, Invoice{}, err
+		}
+		if curSub, sErr := EnsureTenantSubscriptionTx(tx, payment.TenantID); sErr == nil {
+			if (curSub.Status == SubStatusTrialing || curSub.Status == SubStatusSuspended) && (curSub.Plan == "" || curSub.Plan == "free") {
+				_ = tx.Model(&Subscription{}).Where("id = ?", curSub.ID).Updates(map[string]interface{}{
+					"status":         SubStatusActive,
+					"past_due_since": nil,
+				}).Error
+			}
 		}
 		lines = []InvoiceLine{{
 			Description: pack.Name,

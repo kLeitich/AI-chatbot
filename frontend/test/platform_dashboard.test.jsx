@@ -68,6 +68,7 @@ describe('Platform Dashboard (Strictly Read-Only)', () => {
         return Promise.resolve({
           data: {
             billing_enabled: true,
+            trial_days: 7,
             tenants: [
               {
                 tenant_id: 1,
@@ -78,7 +79,20 @@ describe('Platform Dashboard (Strictly Read-Only)', () => {
                 balance: 0,
                 grace_debt: 3,
                 expiring_soon_credits: 0,
+                whatsapp_connected: true,
               },
+            ],
+          },
+        })
+      }
+      if (url.includes('/platform/billing/plans')) {
+        return Promise.resolve({
+          data: {
+            billing_enabled: true,
+            trial_days: 7,
+            plans: [
+              { id: 'free', name: '7-Day Free Trial', monthly_credits: 10, price_kes: 0, subscriber_count: 0 },
+              { id: 'starter', name: 'Starter', monthly_credits: 50, price_kes: 1000, subscriber_count: 1 },
             ],
           },
         })
@@ -135,9 +149,12 @@ describe('Platform Dashboard (Strictly Read-Only)', () => {
     fireEvent.click(screen.getByRole('button', { name: /Billing/i }))
 
     await screen.findByText('City Health Clinic')
+    expect(screen.getByText(/Subscription Plans & 7-Day Trial Overview/i)).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: /^Adjust$/i }))
 
     await screen.findByText(/Adjust Billing: City Health Clinic/i)
+    expect(screen.getByRole('option', { name: /Start \/ Reset 7-Day Trial/i })).toBeInTheDocument()
+    expect(screen.getByRole('option', { name: /Set Subscription Status/i })).toBeInTheDocument()
     const reasonInput = screen.getByLabelText(/Reason \*/i)
     fireEvent.change(reasonInput, { target: { value: 'short' } })
     fireEvent.click(screen.getByRole('button', { name: /Apply Adjustment/i }))

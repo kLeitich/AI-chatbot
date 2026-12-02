@@ -15,11 +15,20 @@ import {
 
 const QUICK_REASONS = SUGGESTED_VISIT_REASONS
 
+const DEFAULT_ONBOARDING_PLANS = [
+  { id: 'starter', name: 'Starter', monthly_credits: 50, price_kes: 1000, manual_only: false },
+  { id: 'growth', name: 'Growth', monthly_credits: 150, price_kes: 2500, manual_only: false },
+  { id: 'clinic', name: 'Clinic', monthly_credits: 400, price_kes: 6000, manual_only: false },
+  { id: 'group', name: 'Group', monthly_credits: 0, price_kes: 0, manual_only: true },
+]
+
 const STEPS = [
   { id: 1, title: 'Clinic Profile', subtitle: 'Details & hours' },
   { id: 2, title: 'Doctors', subtitle: 'Practitioners & shifts' },
   { id: 3, title: 'Visit Reasons & Safety', subtitle: 'Booking types & emergency' },
-  { id: 4, title: 'Launch Booking', subtitle: 'Share link & AI settings' },
+  { id: 4, title: 'WhatsApp Setup', subtitle: 'Omnichannel reception' },
+  { id: 5, title: 'Subscription & Trial', subtitle: '7-day free trial & plans' },
+  { id: 6, title: 'Launch Booking', subtitle: 'Review & go live' },
 ]
 
 export default function ClinicOnboarding({
@@ -56,6 +65,12 @@ export default function ClinicOnboarding({
     booking_link_enabled: initialData?.settings?.booking_link_enabled ?? true,
     ai_receptionist_enabled: initialData?.settings?.ai_receptionist_enabled ?? true,
     privacy_url: initialData?.settings?.privacy_url || '',
+    chatwoot_enabled: Boolean(initialData?.settings?.chatwoot_enabled),
+    chatwoot_base_url: initialData?.settings?.chatwoot_base_url || 'https://app.chatwoot.com',
+    chatwoot_api_token: initialData?.settings?.chatwoot_api_token || '',
+    chatwoot_account_id: initialData?.settings?.chatwoot_account_id ? String(initialData.settings.chatwoot_account_id) : '',
+    chatwoot_inbox_id: initialData?.settings?.chatwoot_inbox_id ? String(initialData.settings.chatwoot_inbox_id) : '',
+    chatwoot_webhook_secret: initialData?.settings?.chatwoot_webhook_secret || '',
   })
 
   const [doctors, setDoctors] = useState([])
@@ -67,13 +82,24 @@ export default function ClinicOnboarding({
   const [newReason, setNewReason] = useState('')
   const [reasonBusy, setReasonBusy] = useState(false)
 
+  const [whatsappTestResult, setWhatsappTestResult] = useState(null)
+  const [testingWhatsapp, setTestingWhatsapp] = useState(false)
+
+  const [billingInfo, setBillingInfo] = useState(null)
+  const [billingCatalog, setBillingCatalog] = useState(null)
+  const [subscribingPlan, setSubscribingPlan] = useState('')
+  const [subscribePhone, setSubscribePhone] = useState('')
+  const [selectedMpesaPlan, setSelectedMpesaPlan] = useState(null)
+
   const loadOnboardingResources = useCallback(async () => {
     setError('')
     try {
-      const [onboardRes, docRes, reasonRes] = await Promise.all([
+      const [onboardRes, docRes, reasonRes, billRes, catRes] = await Promise.all([
         api.get(`/t/${tenant}/admin/onboarding`).catch(() => ({ data: null })),
         api.get(`/t/${tenant}/admin/doctors`).catch(() => ({ data: [] })),
         api.get(`/t/${tenant}/admin/reasons`).catch(() => ({ data: [] })),
+        api.get(`/t/${tenant}/admin/billing`).catch(() => ({ data: null })),
+        api.get(`/t/${tenant}/admin/billing/catalog`).catch(() => ({ data: null })),
       ])
 
       const ob = onboardRes?.data
@@ -93,14 +119,26 @@ export default function ClinicOnboarding({
           booking_link_enabled: s.booking_link_enabled ?? true,
           ai_receptionist_enabled: s.ai_receptionist_enabled ?? true,
           privacy_url: s.privacy_url || '',
+          chatwoot_enabled: Boolean(s.chatwoot_enabled),
+          chatwoot_base_url: s.chatwoot_base_url || 'https://app.chatwoot.com',
+          chatwoot_api_token: s.chatwoot_api_token || '',
+          chatwoot_account_id: s.chatwoot_account_id ? String(s.chatwoot_account_id) : '',
+          chatwoot_inbox_id: s.chatwoot_inbox_id ? String(s.chatwoot_inbox_id) : '',
+          chatwoot_webhook_secret: s.chatwoot_webhook_secret || '',
         })
-        if (ob.onboarding_step && ob.onboarding_step >= 1 && ob.onboarding_step <= 4) {
+        if (ob.onboarding_step && ob.onboarding_step >= 1 && ob.onboarding_step <= 6) {
           setStep(ob.onboarding_step)
         }
       }
 
       setDoctors(Array.isArray(docRes?.data) ? docRes.data : [])
       setReasons(Array.isArray(reasonRes?.data) ? reasonRes.data : [])
+      if (billRes?.data && !Array.isArray(billRes.data) && typeof billRes.data === 'object') {
+        setBillingInfo(billRes.data)
+      }
+      if (catRes?.data && !Array.isArray(catRes.data) && typeof catRes.data === 'object') {
+        setBillingCatalog(catRes.data)
+      }
     } catch (err) {
       setError(err?.response?.data?.message || 'Failed to load onboarding data')
     } finally {
@@ -275,6 +313,122 @@ export default function ClinicOnboarding({
     }
   }
 
+  const handleSaveStep4WhatsApp = async (e) => {
+    e.preventDefault()
+    setError('')
+    setSuccess('')
+    setSaving(true)
+    try {
+      if (canManageSettings) {
+        await api.patch(`/t/${tenant}/admin/settings`, {
+          whatsapp_number: profile.whatsapp_number.trim(),
+          ai_receptionist_enabled: profile.ai_receptionist_enabled,
+          chatwoot_enabled: profile.chatwoot_enabled,
+          chatwoot_base_url: profile.chatwoot_base_url.trim(),
+          chatwoot_api_token: profile.chatwoot_api_token.trim(),
+          chatwoot_account_id: profile.chatwoot_account_id ? parseInt(profile.chatwoot_account_id, 10) : 0,
+          chatwoot_inbox_id: profile.chatwoot_inbox_id ? parseInt(profile.chatwoot_inbox_id, 10) : 0,
+          chatwoot_webhook_secret: profile.chatwoot_webhook_secret.trim(),
+          onboarding_step: 5,
+        })
+      }
+      setStep(5)
+      setSuccess('WhatsApp integration settings saved.')
+    } catch (err) {
+      setError(err?.response?.data?.message || 'Failed to save WhatsApp integration settings')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const handleTestWhatsapp = async () => {
+    setWhatsappTestResult(null)
+    setTestingWhatsapp(true)
+    try {
+      const res = await api.post(`/t/${tenant}/admin/integrations/chatwoot/test`, {
+        base_url: profile.chatwoot_base_url.trim(),
+        api_token: profile.chatwoot_api_token.trim(),
+        account_id: profile.chatwoot_account_id ? parseInt(profile.chatwoot_account_id, 10) : 0,
+      })
+      setWhatsappTestResult({ ok: true, message: res.data?.message || 'WhatsApp / Chatwoot connection succeeded!' })
+    } catch (err) {
+      setWhatsappTestResult({
+        ok: false,
+        message: err?.response?.data?.message || 'Connection test failed; verify Base URL, API Token, and Account ID.',
+      })
+    } finally {
+      setTestingWhatsapp(false)
+    }
+  }
+
+  const handleContinueSubscriptionStep = async () => {
+    setError('')
+    setSuccess('')
+    setSaving(true)
+    try {
+      if (canManageSettings) {
+        await api.patch(`/t/${tenant}/admin/onboarding`, { onboarding_step: 6 }).catch(() => {})
+      }
+      setStep(6)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const handleStartPlanCheckout = async (plan, channel) => {
+    setError('')
+    setSuccess('')
+    setSubscribingPlan(`${plan.id}:${channel}`)
+    try {
+      if (channel === 'card') {
+        const res = await api.post(`/t/${tenant}/admin/billing/checkout/paystack`, {
+          kind: 'plan',
+          item: plan.id,
+          channel: 'card',
+        })
+        const url = res?.data?.authorization_url
+        if (url && typeof window !== 'undefined' && window.open) {
+          window.open(url, '_blank', 'noopener,noreferrer')
+        }
+        setSuccess(
+          url
+            ? `Paystack checkout ready for ${plan.name} Plan. Complete payment in the opened window or proceed with your 7-day trial.`
+            : `Checkout initiated for ${plan.name} Plan.`
+        )
+      } else {
+        setSelectedMpesaPlan(plan)
+      }
+    } catch (err) {
+      setError(err?.response?.data?.message || 'Failed to initiate subscription checkout')
+    } finally {
+      setSubscribingPlan('')
+    }
+  }
+
+  const handleSendMpesaPlanStk = async (e) => {
+    e.preventDefault()
+    if (!selectedMpesaPlan || !subscribePhone.trim()) return
+    setError('')
+    setSuccess('')
+    setSubscribingPlan(`${selectedMpesaPlan.id}:mpesa_submit`)
+    try {
+      const res = await api.post(`/t/${tenant}/admin/billing/checkout/mpesa`, {
+        kind: 'plan',
+        item: selectedMpesaPlan.id,
+        phone: subscribePhone.trim(),
+      })
+      setSuccess(
+        `M-Pesa prompt sent to ${res?.data?.masked_phone || 'your phone'} for ${selectedMpesaPlan.name} Plan. Enter your M-Pesa PIN to activate.`
+      )
+      setSelectedMpesaPlan(null)
+      setSubscribePhone('')
+    } catch (err) {
+      setError(err?.response?.data?.message || 'Failed to send M-Pesa prompt')
+    } finally {
+      setSubscribingPlan('')
+    }
+  }
+
   const handleCompleteOnboarding = async () => {
     setError('')
     setSuccess('')
@@ -286,7 +440,7 @@ export default function ClinicOnboarding({
           ai_receptionist_enabled: profile.ai_receptionist_enabled,
           privacy_url: profile.privacy_url.trim(),
           onboarding_completed: true,
-          onboarding_step: 4,
+          onboarding_step: 6,
         })
       }
       onDoctorsChanged?.(doctors)
@@ -334,7 +488,7 @@ export default function ClinicOnboarding({
             Set up {profile.name || tenant} for Patient Bookings
           </h2>
           <p className="text-xs text-blue-100 mt-0.5">
-            Complete these 4 quick steps so your doctors, appointment slots, and AI booking link work smoothly.
+            Complete these 6 quick steps so your doctors, WhatsApp booking, subscription trial, and patient portal are ready.
           </p>
         </div>
         {onSkip && (
@@ -349,7 +503,7 @@ export default function ClinicOnboarding({
       </div>
 
       {/* Stepper */}
-      <div className="grid grid-cols-2 md:grid-cols-4 border-b bg-slate-50">
+      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 border-b bg-slate-50">
         {STEPS.map((s) => {
           const isCurrent = step === s.id
           const isDone = step > s.id
@@ -895,11 +1049,294 @@ export default function ClinicOnboarding({
           </form>
         )}
 
-        {/* STEP 4: BOOKING LINK & LAUNCH */}
+        {/* STEP 4: WHATSAPP INTEGRATION */}
         {step === 4 && (
+          <form onSubmit={handleSaveStep4WhatsApp} className="space-y-4">
+            <div>
+              <h3 className="text-base font-bold text-slate-900">4. WhatsApp & Omnichannel Integration</h3>
+              <p className="text-xs text-slate-500">
+                Connect your clinic WhatsApp Business inbox (via Chatwoot) so patients can book appointments directly over WhatsApp, or skip if using web chat only.
+              </p>
+            </div>
+
+            <div className="bg-slate-50 border rounded-xl p-4 space-y-3">
+              <label className="flex items-center gap-2.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={profile.chatwoot_enabled}
+                  onChange={(e) => setProfile({ ...profile, chatwoot_enabled: e.target.checked })}
+                  className="rounded border-slate-300"
+                />
+                <span className="text-xs font-semibold text-slate-800">
+                  Enable WhatsApp / Chatwoot Receptionist Integration
+                </span>
+              </label>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div>
+                  <label htmlFor="onboard-wa-number" className="block text-xs font-medium text-slate-700 mb-1">
+                    WhatsApp Business Number
+                  </label>
+                  <input
+                    id="onboard-wa-number"
+                    type="text"
+                    placeholder="e.g. +254712345678"
+                    className="w-full border rounded-lg p-2 text-sm bg-white"
+                    value={profile.whatsapp_number}
+                    onChange={(e) => setProfile({ ...profile, whatsapp_number: e.target.value })}
+                  />
+                </div>
+                <div>
+                  <label htmlFor="onboard-cw-url" className="block text-xs font-medium text-slate-700 mb-1">
+                    Chatwoot Base URL
+                  </label>
+                  <input
+                    id="onboard-cw-url"
+                    type="url"
+                    placeholder="https://app.chatwoot.com"
+                    className="w-full border rounded-lg p-2 text-sm bg-white"
+                    value={profile.chatwoot_base_url}
+                    onChange={(e) => setProfile({ ...profile, chatwoot_base_url: e.target.value })}
+                  />
+                </div>
+                <div>
+                  <label htmlFor="onboard-cw-token" className="block text-xs font-medium text-slate-700 mb-1">
+                    Chatwoot API Access Token
+                  </label>
+                  <input
+                    id="onboard-cw-token"
+                    type="password"
+                    placeholder="API token"
+                    className="w-full border rounded-lg p-2 text-sm bg-white"
+                    value={profile.chatwoot_api_token}
+                    onChange={(e) => setProfile({ ...profile, chatwoot_api_token: e.target.value })}
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label htmlFor="onboard-cw-acc" className="block text-xs font-medium text-slate-700 mb-1">
+                      Account ID
+                    </label>
+                    <input
+                      id="onboard-cw-acc"
+                      type="number"
+                      placeholder="1"
+                      className="w-full border rounded-lg p-2 text-sm bg-white"
+                      value={profile.chatwoot_account_id}
+                      onChange={(e) => setProfile({ ...profile, chatwoot_account_id: e.target.value })}
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="onboard-cw-inbox" className="block text-xs font-medium text-slate-700 mb-1">
+                      Inbox ID
+                    </label>
+                    <input
+                      id="onboard-cw-inbox"
+                      type="number"
+                      placeholder="2"
+                      className="w-full border rounded-lg p-2 text-sm bg-white"
+                      value={profile.chatwoot_inbox_id}
+                      onChange={(e) => setProfile({ ...profile, chatwoot_inbox_id: e.target.value })}
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <span className="text-[11px] text-slate-500">
+                  Webhook URL: <code className="bg-white px-1.5 py-0.5 border rounded font-mono">/t/{tenant}/webhooks/chatwoot</code>
+                </span>
+                <button
+                  type="button"
+                  disabled={testingWhatsapp}
+                  onClick={handleTestWhatsapp}
+                  className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 disabled:opacity-50"
+                >
+                  {testingWhatsapp ? 'Testing...' : 'Test WhatsApp Connection'}
+                </button>
+              </div>
+
+              {whatsappTestResult && (
+                <div
+                  className={`p-2.5 rounded-lg text-xs border ${
+                    whatsappTestResult.ok
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                      : 'bg-amber-50 border-amber-200 text-amber-900'
+                  }`}
+                >
+                  {whatsappTestResult.message}
+                </div>
+              )}
+            </div>
+
+            <div className="flex flex-wrap justify-between gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setStep(3)}
+                className="px-4 py-2 rounded-lg border text-xs font-medium text-slate-700 hover:bg-slate-50"
+              >
+                Back
+              </button>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setStep(5)}
+                  className="px-4 py-2 rounded-lg border text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  Skip WhatsApp for now
+                </button>
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="px-5 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold shadow-sm"
+                >
+                  {saving ? 'Saving...' : 'Save & Continue'}
+                </button>
+              </div>
+            </div>
+          </form>
+        )}
+
+        {/* STEP 5: SUBSCRIPTION & 7-DAY FREE TRIAL */}
+        {step === 5 && (
           <div className="space-y-5">
             <div>
-              <h3 className="text-base font-bold text-slate-900">4. Review & Launch Clinic Booking</h3>
+              <h3 className="text-base font-bold text-slate-900">5. Subscription Plan & 7-Day Free Trial</h3>
+              <p className="text-xs text-slate-500">
+                Every new clinic starts with a 7-day free trial and 10 trial booking credits. Select a monthly plan now or continue with your free trial.
+              </p>
+            </div>
+
+            <div className="p-4 rounded-xl border border-blue-200 bg-blue-50 flex flex-wrap items-center justify-between gap-3 text-xs">
+              <div>
+                <div className="font-bold text-blue-950 uppercase tracking-wide text-[11px]">
+                  Current Status: {billingInfo?.status || 'trialing'}
+                </div>
+                <div className="text-blue-900 mt-0.5">
+                  {billingInfo?.status === 'active' && billingInfo?.plan && billingInfo.plan !== 'free'
+                    ? `Active Plan: ${billingInfo.plan} (${billingInfo.balance ?? 0} credits remaining)`
+                    : `7-Day Free Trial Active (${billingInfo?.trial_days_remaining ?? 7} day(s) remaining · ${billingInfo?.balance ?? 10} credits available)`}
+                </div>
+              </div>
+              <span className="px-2.5 py-1 rounded-full bg-white border border-blue-200 text-blue-800 font-bold text-[11px]">
+                7-Day Trial Included
+              </span>
+            </div>
+
+            {selectedMpesaPlan && (
+              <form onSubmit={handleSendMpesaPlanStk} className="bg-emerald-50 border border-emerald-200 rounded-xl p-4 space-y-3">
+                <div className="text-xs font-bold text-emerald-900">
+                  M-Pesa STK Push for {selectedMpesaPlan.name} Plan (KES {selectedMpesaPlan.price_kes}/mo)
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <input
+                    type="tel"
+                    required
+                    placeholder="e.g. 0712345678"
+                    className="flex-1 min-w-[180px] border rounded-lg p-2 text-sm bg-white"
+                    value={subscribePhone}
+                    onChange={(e) => setSubscribePhone(e.target.value)}
+                  />
+                  <button
+                    type="submit"
+                    disabled={Boolean(subscribingPlan)}
+                    className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold"
+                  >
+                    Send Prompt
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedMpesaPlan(null)}
+                    className="px-3 py-2 rounded-lg border bg-white text-xs text-slate-600"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </form>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {(Array.isArray(billingCatalog?.plans) ? billingCatalog.plans : DEFAULT_ONBOARDING_PLANS).map((pl) => {
+                const mpesaReady = Boolean(billingCatalog?.daraja_enabled)
+                const cardReady = Boolean(billingCatalog?.paystack_enabled || billingCatalog?.payment_options?.card)
+                return (
+                  <div key={pl.id} className="border rounded-xl p-4 bg-white space-y-2 flex flex-col justify-between">
+                    <div>
+                      <div className="flex items-center justify-between">
+                        <span className="font-bold text-sm text-slate-900">{pl.name}</span>
+                        <span className="text-xs font-bold text-slate-900">
+                          {pl.manual_only ? 'Custom' : `KES ${pl.price_kes}/mo`}
+                        </span>
+                      </div>
+                      <div className="text-xs text-slate-500 mt-0.5">
+                        {pl.manual_only ? 'Multi-branch / custom volume' : `${pl.monthly_credits} booking credits / month`}
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap gap-2 pt-2 border-t">
+                      {pl.manual_only ? (
+                        <span className="text-[11px] text-slate-500">Contact platform team for custom Group onboarding</span>
+                      ) : (
+                        <>
+                          {mpesaReady && (
+                            <button
+                              type="button"
+                              disabled={Boolean(subscribingPlan)}
+                              onClick={() => handleStartPlanCheckout(pl, 'mpesa')}
+                              className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold"
+                            >
+                              Subscribe (M-Pesa)
+                            </button>
+                          )}
+                          {cardReady && (
+                            <button
+                              type="button"
+                              disabled={Boolean(subscribingPlan)}
+                              onClick={() => handleStartPlanCheckout(pl, 'card')}
+                              className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold"
+                            >
+                              Subscribe by card
+                            </button>
+                          )}
+                          {!mpesaReady && !cardReady && (
+                            <span className="text-[11px] text-slate-500">
+                              Available from Billing tab once payment gateways are active
+                            </span>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+
+            <div className="flex justify-between pt-2">
+              <button
+                type="button"
+                onClick={() => setStep(4)}
+                className="px-4 py-2 rounded-lg border text-xs font-medium text-slate-700 hover:bg-slate-50"
+              >
+                Back
+              </button>
+              <button
+                type="button"
+                onClick={handleContinueSubscriptionStep}
+                disabled={saving}
+                className="px-5 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold shadow-sm"
+              >
+                {billingInfo?.status === 'active' && billingInfo?.plan && billingInfo.plan !== 'free'
+                  ? 'Continue to Launch'
+                  : 'Continue with 7-Day Free Trial'}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* STEP 6: BOOKING LINK & LAUNCH */}
+        {step === 6 && (
+          <div className="space-y-5">
+            <div>
+              <h3 className="text-base font-bold text-slate-900">6. Review & Launch Clinic Booking</h3>
               <p className="text-xs text-slate-500">
                 Verify your clinic checklist and share your live booking page with patients.
               </p>
@@ -926,6 +1363,20 @@ export default function ClinicOnboarding({
                 <span className="font-medium text-slate-700">Emergency Contact</span>
                 <span className="font-bold text-emerald-700">
                   {profile.emergency_number || '999 (Default)'}
+                </span>
+              </div>
+              <div className="p-3 rounded-xl border bg-slate-50 flex items-center justify-between">
+                <span className="font-medium text-slate-700">WhatsApp Integration</span>
+                <span className={`font-bold ${profile.chatwoot_enabled ? 'text-emerald-700' : 'text-slate-600'}`}>
+                  {profile.chatwoot_enabled ? 'Enabled' : 'Web Chat Only (Optional)'}
+                </span>
+              </div>
+              <div className="p-3 rounded-xl border bg-slate-50 flex items-center justify-between">
+                <span className="font-medium text-slate-700">Subscription</span>
+                <span className="font-bold text-blue-700 capitalize">
+                  {billingInfo?.plan && billingInfo.plan !== 'free'
+                    ? `${billingInfo.plan} (${billingInfo.status})`
+                    : `7-Day Free Trial (${billingInfo?.trial_days_remaining ?? 7}d left)`}
                 </span>
               </div>
             </div>
@@ -978,7 +1429,7 @@ export default function ClinicOnboarding({
             <div className="flex justify-between pt-2">
               <button
                 type="button"
-                onClick={() => setStep(3)}
+                onClick={() => setStep(5)}
                 className="px-4 py-2 rounded-lg border text-xs font-medium text-slate-700 hover:bg-slate-50"
               >
                 Back
