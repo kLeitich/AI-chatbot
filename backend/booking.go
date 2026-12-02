@@ -330,9 +330,19 @@ func bookSlot(tx *gorm.DB, tenantID uint, app *Appointment) ([]string, error) {
 		app.Status = StatusPending
 	}
 
-	if app.ID == 0 {
+	wasNew := app.ID == 0
+	if wasNew {
 		if err := tx.Create(app).Error; err != nil {
 			return nil, fmt.Errorf("failed to insert appointment: %w", err)
+		}
+		if isBillingEnabled() && !app.StaffBooking && !IsStaffDashboardSource(app.Source) {
+			actor := "patient:online"
+			if app.Source != nil && strings.TrimSpace(*app.Source) != "" {
+				actor = "patient:" + strings.TrimSpace(*app.Source)
+			}
+			if err := SpendCreditForBookingTx(tx, tenantID, app, actor, time.Now().UTC()); err != nil {
+				return nil, err
+			}
 		}
 	} else {
 		if err := tx.Save(app).Error; err != nil {

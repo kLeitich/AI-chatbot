@@ -153,5 +153,28 @@ describe('Chatbot Component', () => {
     // User message is preserved in history
     expect(screen.getByText('Book with Dr. Jane')).toBeInTheDocument()
   })
+
+  it('displays NO_CREDITS friendly message with clinic emergency number', async () => {
+    api.post.mockRejectedValueOnce({
+      response: {
+        status: 403,
+        data: {
+          code: 'NO_CREDITS',
+          message: 'Online booking is unavailable, please call the clinic.',
+          emergency_number: '+254799111222',
+        },
+      },
+    })
+
+    render(<Chatbot tenant="test-clinic" publicConfig={{ name: 'City Clinic', emergency_number: '+254799111222' }} />)
+    const input = screen.getByPlaceholderText(/Book me with Dr./i)
+    fireEvent.change(input, { target: { value: 'Book me tomorrow' } })
+    fireEvent.click(screen.getByRole('button', { name: /Send/i }))
+
+    await waitFor(() => {
+      expect(screen.getByText(/Online booking is unavailable, please call the clinic/i)).toBeInTheDocument()
+      expect(screen.getByText(/\+254799111222/)).toBeInTheDocument()
+    })
+  })
 })
 

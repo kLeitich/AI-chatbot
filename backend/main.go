@@ -195,6 +195,17 @@ func main() {
 		},
 	})
 
+	darajaWebhookLimiter := limiter.New(limiter.Config{
+		Max:        120,
+		Expiration: 1 * time.Minute,
+		KeyGenerator: func(c *fiber.Ctx) string {
+			return c.IP()
+		},
+		LimitReached: func(c *fiber.Ctx) error {
+			return fiber.NewError(fiber.StatusTooManyRequests, "Too many webhook requests.")
+		},
+	})
+
 	// CORS Configuration: support comma-separated origins, localhost, *.booka.co.ke, and *.vercel.app
 	rawFrontendURL := getEnv("FRONTEND_URL", "http://localhost:3000")
 	rawAllowedOrigins := getEnv("ALLOWED_ORIGINS", "")
@@ -235,15 +246,13 @@ func main() {
 
 	// Webhooks
 	app.Post("/webhooks/chatwoot", chatwootWebhookHandler)
+	app.Post("/webhooks/mpesa/stk/:token", darajaWebhookLimiter, darajaSTKCallbackHandler)
+	app.Post("/webhooks/mpesa/c2b/validation/:token", darajaWebhookLimiter, darajaC2BValidationHandler)
+	app.Post("/webhooks/mpesa/c2b/confirmation/:token", darajaWebhookLimiter, darajaC2BConfirmationHandler)
+	app.Post("/webhooks/paystack", darajaWebhookLimiter, paystackWebhookHandler)
 
-	// Platform admin endpoints (strictly read-only views)
-	platform := app.Group("/platform", jwtMiddleware, platformAdminMiddleware)
-	platform.Get("/tenants", listPlatformTenants)
-	platform.Get("/companies", listPlatformTenants)
-	platform.Get("/users", listPlatformUsers)
-	platform.Get("/doctors", listPlatformDoctors)
-	platform.Get("/appointments", listPlatformAppointments)
-	platform.Get("/audit", listPlatformAuditLogs)
+	// Platform admin endpoints (strictly read-only views + single billing adjust route)
+	registerPlatformRoutes(app)
 
 	// Tenant-scoped API under /t/:tenant/...
 	tenant := app.Group("/t/:tenant")
@@ -260,7 +269,7 @@ func main() {
 	tenant.Post("/auth/clerk/sync", authLimiter, clerkSyncHandler)
 
 	// Admin and staff endpoints with granular permissions
-	admin := tenant.Group("/admin", jwtMiddleware, tenantUserMiddleware)
+	admin := tenant.Group("/admin", jwtMiddleware, tenantUserMiddleware, requireBillingActiveWrite)
 	admin.Get("/me", getTenantMeHandler)
 	admin.Get("/appointments", requirePermission(PermAppointmentsView), listAppointments)
 	admin.Post("/appointments", requirePermission(PermAppointmentsCreate), createAppointment)
@@ -284,8 +293,25 @@ func main() {
 	admin.Get("/integrations/chatwoot/sessions", requirePermission(PermSettingsManage), listChatwootSessionsHandler)
 	admin.Post("/integrations/chatwoot/sessions/:sessionID/resume-ai", requirePermission(PermSettingsManage), resumeChatwootAISessionHandler)
 
-	// Start background reminder scheduler
+	// Billing & booking credits endpoints
+	billing := admin.Group("/billing")
+	billing.Get("/", requirePermission(PermBillingView), getTenantBillingHandler)
+	billing.Get("/catalog", requirePermission(PermBillingView), getBillingCatalogHandler)
+	billing.Get("/payments", requirePermission(PermBillingView), listTenantPaymentsHandler)
+	billing.Get("/payments/:id", requirePermission(PermBillingView), getTenantPaymentStatusHandler)
+	billing.Get("/invoices", requirePermission(PermBillingView), listTenantInvoicesHandler)
+	billing.Post("/alerts/:id/dismiss", requirePermission(PermBillingView), dismissBillingAlertHandler)
+	billing.Post("/checkout/mpesa", requirePermission(PermBillingManage), initiateMpesaCheckoutHandler)
+	billing.Post("/checkout/paystack", requirePermission(PermBillingManage), initiatePaystackCheckoutHandler)
+	billing.Get("/paystack/verify", requirePermission(PermBillingView), verifyPaystackTransactionHandler)
+	billing.Post("/subscriptions/cancel", requirePermission(PermBillingManage), cancelTenantSubscriptionHandler)
+	billing.Get("/subscriptions/manage-link", requirePermission(PermBillingManage), getPaystackManageLinkHandler)
+	billing.Post("/ratiba", requirePermission(PermBillingManage), initiateDarajaRatibaHandler)
+	billing.Post("/c2b/register", requirePermission(PermBillingManage), registerDarajaC2BHandler)
+
+	// Start background reminder & daily billing schedulers
 	startAppointmentReminderWorker()
+	startDailyBillingWorker()
 
 	// Tenant admin user management endpoints (tenant_admin role strictly required)
 	admin.Get("/permissions", tenantAdminMiddleware, listPermissionsHandler)
@@ -316,6 +342,21 @@ func main() {
 		log.Printf("[error] Shutdown failed: %v", err)
 	}
 	log.Println("[shutdown] Server stopped.")
+}
+
+// registerPlatformRoutes mounts the platform admin group (read-only views + single billing adjust route).
+func registerPlatformRoutes(app *fiber.App) {
+	platform := app.Group("/platform", jwtMiddleware, platformAdminMiddleware)
+	platform.Get("/tenants", listPlatformTenants)
+	platform.Get("/companies", listPlatformTenants)
+	platform.Get("/users", listPlatformUsers)
+	platform.Get("/doctors", listPlatformDoctors)
+	platform.Get("/appointments", listPlatformAppointments)
+	platform.Get("/audit", listPlatformAuditLogs)
+	platform.Get("/billing/tenants", listPlatformBillingTenantsHandler)
+	platform.Get("/billing/payments", listPlatformBillingPaymentsHandler)
+	platform.Get("/billing/unallocated", listPlatformUnallocatedPaymentsHandler)
+	platform.Post("/billing/tenants/:id/adjust", platformBillingAdjustHandler)
 }
 
 // getEnv returns env variable or fallback

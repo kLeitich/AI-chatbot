@@ -2,6 +2,7 @@ import React from 'react'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import UserLogin from '../components/UserLogin'
+import AccountLinkPrompt from '../components/AccountLinkPrompt'
 import api from '../lib/api'
 
 const mockReplace = vi.fn()
@@ -114,5 +115,29 @@ describe('UserLogin Component', () => {
     await waitFor(() => {
       expect(screen.getByText('Invalid credentials')).toBeDefined()
     })
+  })
+
+  it('renders AccountLinkPrompt with Continue and Cancel actions matching existing account flow', () => {
+    const onContinue = vi.fn()
+    const onCancel = vi.fn()
+
+    render(
+      <AccountLinkPrompt
+        email="leitichdev@gmail.com"
+        tenantName="Nakuru Care"
+        onContinue={onContinue}
+        onCancel={onCancel}
+      />
+    )
+
+    expect(screen.getByRole('heading', { name: /Account already exists/i })).toBeDefined()
+    expect(screen.getByText(/leitichdev@gmail.com/i)).toBeDefined()
+    expect(screen.getByText(/do you want to link your/i)).toBeDefined()
+
+    fireEvent.click(screen.getByRole('button', { name: /^Continue$/i }))
+    expect(onContinue).toHaveBeenCalledWith({ password: '' })
+
+    fireEvent.click(screen.getByRole('button', { name: /^Cancel$/i }))
+    expect(onCancel).toHaveBeenCalled()
   })
 })

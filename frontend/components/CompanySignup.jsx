@@ -2,7 +2,14 @@
 import { useState, useEffect } from 'react'
 import { useRouter } from 'next/navigation'
 import api from '../lib/api'
-import { initiateClerkGoogleAuth, checkAndSyncClerkSession, getPostAuthRedirectPath } from '../lib/clerkAuth'
+import AccountLinkPrompt from './AccountLinkPrompt'
+import {
+  initiateClerkGoogleAuth,
+  checkAndSyncClerkSession,
+  confirmClerkAccountLink,
+  cancelClerkAccountLink,
+  getPostAuthRedirectPath,
+} from '../lib/clerkAuth'
 
 export default function CompanySignup() {
   const [formData, setFormData] = useState({
@@ -14,6 +21,7 @@ export default function CompanySignup() {
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
   const [successMessage, setSuccessMessage] = useState('')
+  const [linkPrompt, setLinkPrompt] = useState(null)
   const router = useRouter()
 
   useEffect(() => {
@@ -23,11 +31,18 @@ export default function CompanySignup() {
         setSuccessMessage(status)
       },
       onSuccess: (data) => {
+        setLinkPrompt(null)
         setSuccessMessage('Account and clinic practice ready! Redirecting to dashboard...')
         const target = getPostAuthRedirectPath(data)
         setTimeout(() => {
           router.replace(target)
         }, 700)
+      },
+      onLinkRequired: (info) => {
+        setSuccessMessage('')
+        setError('')
+        setLoading(false)
+        setLinkPrompt(info)
       },
       onError: (errMsg) => {
         setSuccessMessage('')
@@ -107,11 +122,18 @@ export default function CompanySignup() {
         companyName: formData.company_name,
         onProgress: (status) => setSuccessMessage(status),
         onSuccess: (data) => {
+          setLinkPrompt(null)
           setSuccessMessage('Account and clinic practice ready! Redirecting to dashboard...')
           const target = getPostAuthRedirectPath(data)
           setTimeout(() => {
             router.replace(target)
           }, 700)
+        },
+        onLinkRequired: (info) => {
+          setSuccessMessage('')
+          setError('')
+          setLoading(false)
+          setLinkPrompt(info)
         },
         onError: (errMsg) => {
           setSuccessMessage('')
@@ -128,6 +150,53 @@ export default function CompanySignup() {
       setError(err?.message || 'Google sign-up failed')
       setLoading(false)
     }
+  }
+
+  const handleConfirmLink = async ({ password: linkPassword = '' } = {}) => {
+    setError('')
+    setLoading(true)
+    try {
+      await confirmClerkAccountLink({
+        password: linkPassword,
+        onProgress: (status) => setSuccessMessage(status),
+        onSuccess: (data) => {
+          setLinkPrompt(null)
+          setSuccessMessage('Google account linked! Redirecting to dashboard...')
+          const target = getPostAuthRedirectPath(data)
+          setTimeout(() => {
+            router.replace(target)
+          }, 700)
+        },
+        onError: (errMsg) => {
+          setSuccessMessage('')
+          setError(errMsg)
+          setLoading(false)
+        },
+      })
+    } catch {
+      setLoading(false)
+    }
+  }
+
+  const handleCancelLink = async () => {
+    setError('')
+    setSuccessMessage('')
+    setLinkPrompt(null)
+    await cancelClerkAccountLink()
+  }
+
+  if (linkPrompt) {
+    return (
+      <AccountLinkPrompt
+        email={linkPrompt.email}
+        tenantName={linkPrompt.tenant?.name || ''}
+        requiresPassword={Boolean(linkPrompt.requires_password)}
+        loading={loading}
+        error={error}
+        onContinue={handleConfirmLink}
+        onCancel={handleCancelLink}
+      />
+    )
   }
 
   return (

@@ -19,14 +19,17 @@ const (
 	ErrCodeServerError      = "SERVER_ERROR"
 	ErrCodeExternalError    = "EXTERNAL_ERROR"
 	ErrCodeBookingDisabled  = "BOOKING_DISABLED"
+	ErrCodeNoCredits        = "NO_CREDITS"
+	ErrCodeTenantSuspended  = "TENANT_SUSPENDED"
 )
 
 // AppError is a structured error carrying an HTTP status code, message, and machine-readable error code
 type AppError struct {
-	StatusCode   int      `json:"-"`
-	Message      string   `json:"message"`
-	Code         string   `json:"code"`
-	Alternatives []string `json:"alternatives,omitempty"`
+	StatusCode      int      `json:"-"`
+	Message         string   `json:"message"`
+	Code            string   `json:"code"`
+	Alternatives    []string `json:"alternatives,omitempty"`
+	EmergencyNumber string   `json:"emergency_number,omitempty"`
 }
 
 func (e *AppError) Error() string {
@@ -60,6 +63,9 @@ func customErrorHandler(c *fiber.Ctx, err error) error {
 		}
 		if len(appErr.Alternatives) > 0 {
 			res["alternatives"] = appErr.Alternatives
+		}
+		if appErr.EmergencyNumber != "" {
+			res["emergency_number"] = appErr.EmergencyNumber
 		}
 		return c.Status(appErr.StatusCode).JSON(res)
 	}

@@ -80,6 +80,8 @@ func TestPublicConfigEndpoint(t *testing.T) {
 		expectedKeys := []string{
 			"allowed_embed_origins",
 			"booking_enabled",
+			"chatwoot_enabled",
+			"clerk_enabled",
 			"emergency_number",
 			"name",
 			"privacy_url",

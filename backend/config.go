@@ -4,10 +4,15 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"strconv"
 	"strings"
+	"sync"
 )
 
-var jwtSecretKey []byte
+var (
+	jwtSecretKey []byte
+	jwtSecretMu  sync.RWMutex
+)
 
 var knownDefaultSecrets = map[string]bool{
 	"supersecret":                                           true,
@@ -56,13 +61,15 @@ func validateConfig(rawAppEnv, jwtSecret string) error {
 	}
 
 	if appEnv == "development" {
+		jwtSecretMu.Lock()
 		if strings.TrimSpace(jwtSecret) == "" {
 			log.Println("[CONFIG] APP_ENV=development: JWT_SECRET unset, using local development fallback key")
 			jwtSecretKey = []byte("dev_local_jwt_secret_min_32_characters_for_testing_only!")
-			return nil
+		} else {
+			jwtSecretKey = []byte(jwtSecret)
 		}
-		jwtSecretKey = []byte(jwtSecret)
-		return nil
+		jwtSecretMu.Unlock()
+		return validateBillingConfig(appEnv)
 	}
 
 	// Outside development (staging, production)
@@ -76,17 +83,115 @@ func validateConfig(rawAppEnv, jwtSecret string) error {
 		return fmt.Errorf("JWT_SECRET is set to an insecure known default in %s environment", appEnv)
 	}
 
+	jwtSecretMu.Lock()
 	jwtSecretKey = []byte(jwtSecret)
+	jwtSecretMu.Unlock()
+	return validateBillingConfig(appEnv)
+}
+
+func envBool(key string, defaultVal bool) bool {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return defaultVal
+	}
+	return strings.EqualFold(raw, "true") || raw == "1"
+}
+
+func isBillingEnabled() bool {
+	return envBool("BILLING_ENABLED", false)
+}
+
+func isDarajaEnabled() bool {
+	return envBool("DARAJA_ENABLED", false)
+}
+
+func isDarajaC2BEnabled() bool {
+	return envBool("DARAJA_C2B_ENABLED", false)
+}
+
+func isDarajaRatibaEnabled() bool {
+	return envBool("DARAJA_RATIBA_ENABLED", false)
+}
+
+func isPaystackEnabled() bool {
+	return envBool("PAYSTACK_ENABLED", false)
+}
+
+func isVATRegistered() bool {
+	return envBool("VAT_REGISTERED", false)
+}
+
+func getVATRate() int {
+	raw := strings.TrimSpace(os.Getenv("VAT_RATE"))
+	if raw == "" {
+		return 16
+	}
+	v, err := strconv.Atoi(raw)
+	if err != nil || v < 0 || v > 100 {
+		return 16
+	}
+	return v
+}
+
+func validateBillingConfig(appEnv string) error {
+	if isDarajaEnabled() {
+		darajaEnv := strings.ToLower(strings.TrimSpace(os.Getenv("DARAJA_ENV")))
+		if darajaEnv != "sandbox" && darajaEnv != "production" {
+			return fmt.Errorf("DARAJA_ENV must be 'sandbox' or 'production' when DARAJA_ENABLED=true")
+		}
+		required := []string{
+			"DARAJA_CONSUMER_KEY",
+			"DARAJA_CONSUMER_SECRET",
+			"DARAJA_SHORTCODE",
+			"DARAJA_PASSKEY",
+			"DARAJA_CALLBACK_BASE_URL",
+			"DARAJA_CALLBACK_TOKEN",
+		}
+		for _, k := range required {
+			if strings.TrimSpace(os.Getenv(k)) == "" {
+				return fmt.Errorf("%s is required when DARAJA_ENABLED=true", k)
+			}
+		}
+		shortcode := strings.TrimSpace(os.Getenv("DARAJA_SHORTCODE"))
+		if appEnv == "production" && (darajaEnv != "production" || shortcode == "174379") {
+			return fmt.Errorf("test/sandbox Daraja configuration is forbidden when APP_ENV=production")
+		}
+		if appEnv == "development" && darajaEnv == "production" {
+			return fmt.Errorf("live production Daraja configuration is forbidden when APP_ENV=development")
+		}
+	}
+
+	if isPaystackEnabled() {
+		secretKey := strings.TrimSpace(os.Getenv("PAYSTACK_SECRET_KEY"))
+		publicURL := strings.TrimSpace(os.Getenv("PAYSTACK_PUBLIC_URL"))
+		if secretKey == "" {
+			return fmt.Errorf("PAYSTACK_SECRET_KEY is required when PAYSTACK_ENABLED=true")
+		}
+		if publicURL == "" {
+			return fmt.Errorf("PAYSTACK_PUBLIC_URL is required when PAYSTACK_ENABLED=true")
+		}
+		if appEnv == "production" && strings.HasPrefix(secretKey, "sk_test_") {
+			return fmt.Errorf("test Paystack key (sk_test_) is forbidden when APP_ENV=production")
+		}
+		if appEnv == "development" && strings.HasPrefix(secretKey, "sk_live_") {
+			return fmt.Errorf("live Paystack key (sk_live_) is forbidden when APP_ENV=development")
+		}
+	}
 	return nil
 }
 
 // getJWTSecret returns the validated JWT secret
 func getJWTSecret() []byte {
-	if len(jwtSecretKey) == 0 {
-		sec := os.Getenv("JWT_SECRET")
-		if sec != "" {
-			return []byte(sec)
-		}
+	jwtSecretMu.RLock()
+	if len(jwtSecretKey) > 0 {
+		cp := append([]byte(nil), jwtSecretKey...)
+		jwtSecretMu.RUnlock()
+		return cp
 	}
-	return jwtSecretKey
+	jwtSecretMu.RUnlock()
+	sec := os.Getenv("JWT_SECRET")
+	if sec != "" {
+		return []byte(sec)
+	}
+	return nil
 }

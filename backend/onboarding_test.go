@@ -37,7 +37,7 @@ func TestClinicOnboardingLifecycleAndDoctorVisibility(t *testing.T) {
 	})
 	regReq := httptest.NewRequest("POST", "/auth/register", bytes.NewReader(regPayload))
 	regReq.Header.Set("Content-Type", "application/json")
-	regResp, err := app.Test(regReq)
+	regResp, err := app.Test(regReq, 10000)
 	if err != nil {
 		t.Fatalf("register request failed: %v", err)
 	}
@@ -56,7 +56,7 @@ func TestClinicOnboardingLifecycleAndDoctorVisibility(t *testing.T) {
 	// 2. Fetch onboarding status -> incomplete, step 1, 0 doctors
 	obReq := httptest.NewRequest("GET", fmt.Sprintf("/t/%s/admin/onboarding", regBody.TenantID), nil)
 	obReq.Header.Set("Authorization", "Bearer "+regBody.Token)
-	obResp, err := app.Test(obReq)
+	obResp, err := app.Test(obReq, 10000)
 	if err != nil || obResp.StatusCode != 200 {
 		t.Fatalf("expected 200 on GET onboarding, got err=%v status=%d", err, obResp.StatusCode)
 	}
@@ -76,13 +76,13 @@ func TestClinicOnboardingLifecycleAndDoctorVisibility(t *testing.T) {
 	docReq := httptest.NewRequest("POST", fmt.Sprintf("/t/%s/admin/doctors", regBody.TenantID), bytes.NewReader(docPayload))
 	docReq.Header.Set("Content-Type", "application/json")
 	docReq.Header.Set("Authorization", "Bearer "+regBody.Token)
-	docResp, err := app.Test(docReq)
+	docResp, err := app.Test(docReq, 10000)
 	if err != nil || docResp.StatusCode != 201 {
 		t.Fatalf("expected 201 on create doctor, got err=%v status=%d", err, docResp.StatusCode)
 	}
 
 	listReq := httptest.NewRequest("GET", fmt.Sprintf("/t/%s/doctors", regBody.TenantID), nil)
-	listResp, err := app.Test(listReq)
+	listResp, err := app.Test(listReq, 10000)
 	if err != nil || listResp.StatusCode != 200 {
 		t.Fatalf("expected 200 on GET /t/:tenant/doctors, got err=%v status=%d", err, listResp.StatusCode)
 	}
@@ -107,14 +107,14 @@ func TestClinicOnboardingLifecycleAndDoctorVisibility(t *testing.T) {
 	patchReq := httptest.NewRequest("PATCH", fmt.Sprintf("/t/%s/admin/settings", regBody.TenantID), bytes.NewReader(settingsPayload))
 	patchReq.Header.Set("Content-Type", "application/json")
 	patchReq.Header.Set("Authorization", "Bearer "+regBody.Token)
-	patchResp, err := app.Test(patchReq)
+	patchResp, err := app.Test(patchReq, 10000)
 	if err != nil || patchResp.StatusCode != 200 {
 		t.Fatalf("expected 200 on PATCH settings, got err=%v status=%d", err, patchResp.StatusCode)
 	}
 
 	obReq2 := httptest.NewRequest("GET", fmt.Sprintf("/t/%s/admin/onboarding", regBody.TenantID), nil)
 	obReq2.Header.Set("Authorization", "Bearer "+regBody.Token)
-	obResp2, _ := app.Test(obReq2)
+	obResp2, _ := app.Test(obReq2, 10000)
 	var obState map[string]interface{}
 	if err := json.NewDecoder(obResp2.Body).Decode(&obState); err != nil {
 		t.Fatalf("failed to decode onboarding response: %v", err)

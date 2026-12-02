@@ -4,7 +4,7 @@ import DashboardNav from '../../../components/DashboardNav'
 import api from '../../../lib/api'
 
 export default function PlatformDashboardPage() {
-  const [tab, setTab] = useState('tenants') // 'tenants' | 'users' | 'doctors' | 'appointments' | 'audit'
+  const [tab, setTab] = useState('tenants') // 'tenants' | 'users' | 'doctors' | 'appointments' | 'audit' | 'billing'
 
   // Data states
   const [tenants, setTenants] = useState([])
@@ -12,6 +12,14 @@ export default function PlatformDashboardPage() {
   const [doctors, setDoctors] = useState([])
   const [appointmentsData, setAppointmentsData] = useState({ appointments: [], total: 0, page: 1, limit: 20 })
   const [auditData, setAuditData] = useState({ logs: [], total: 0, page: 1, limit: 50 })
+  const [billingTenants, setBillingTenants] = useState([])
+  const [mismatchPayments, setMismatchPayments] = useState([])
+  const [unallocatedPayments, setUnallocatedPayments] = useState([])
+  const [adjustTarget, setAdjustTarget] = useState(null)
+  const [adjustForm, setAdjustForm] = useState({ type: 'grant_credits', quantity: 20, plan: 'starter', reason: '' })
+  const [adjustError, setAdjustError] = useState('')
+  const [adjustSuccess, setAdjustSuccess] = useState('')
+  const [adjustBusy, setAdjustBusy] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
 
@@ -93,6 +101,55 @@ export default function PlatformDashboardPage() {
     }
   }, [auditActionFilter, auditEntityFilter, auditPage])
 
+  const loadBillingTenants = useCallback(async () => {
+    try {
+      const [tRes, mRes, uRes] = await Promise.all([
+        api.get('/platform/billing/tenants'),
+        api.get('/platform/billing/payments?status=amount_mismatch').catch(() => ({ data: [] })),
+        api.get('/platform/billing/unallocated').catch(() => ({ data: [] })),
+      ])
+      const list = Array.isArray(tRes.data?.tenants) ? tRes.data.tenants : []
+      setBillingTenants(list)
+      setMismatchPayments(Array.isArray(mRes.data) ? mRes.data : [])
+      setUnallocatedPayments(Array.isArray(uRes.data) ? uRes.data : [])
+    } catch (err) {
+      console.error(err)
+    }
+  }, [])
+
+  const submitBillingAdjust = async (e) => {
+    e.preventDefault()
+    if (!adjustTarget) return
+    setAdjustError('')
+    setAdjustSuccess('')
+
+    const reason = String(adjustForm.reason || '').trim()
+    if (reason.length < 10) {
+      setAdjustError('Reason is required and must be at least 10 characters.')
+      return
+    }
+
+    setAdjustBusy(true)
+    try {
+      await api.post(`/platform/billing/tenants/${adjustTarget.tenant_id}/adjust`, {
+        type: adjustForm.type,
+        quantity: Number(adjustForm.quantity) || 0,
+        plan: adjustForm.plan,
+        reason,
+      })
+      setAdjustSuccess('Billing adjustment applied and audited.')
+      await Promise.all([loadBillingTenants(), loadAuditLogs()])
+      setTimeout(() => {
+        setAdjustTarget(null)
+        setAdjustSuccess('')
+      }, 600)
+    } catch (err) {
+      setAdjustError(err?.response?.data?.message || 'Failed to apply billing adjustment')
+    } finally {
+      setAdjustBusy(false)
+    }
+  }
+
   useEffect(() => {
     const init = async () => {
       setLoading(true)
@@ -119,6 +176,10 @@ export default function PlatformDashboardPage() {
   useEffect(() => {
     if (tab === 'audit') loadAuditLogs()
   }, [loadAuditLogs, tab])
+
+  useEffect(() => {
+    if (tab === 'billing') loadBillingTenants()
+  }, [loadBillingTenants, tab])
 
   return (
     <div className="min-h-screen bg-slate-50">
@@ -184,6 +245,14 @@ export default function PlatformDashboardPage() {
             }`}
           >
             Audit Logs ({auditData.total || 0})
+          </button>
+          <button
+            onClick={() => setTab('billing')}
+            className={`pb-3 border-b-2 transition ${
+              tab === 'billing' ? 'border-blue-600 text-blue-600 font-semibold' : 'border-transparent text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            Billing ({billingTenants.length})
           </button>
         </div>
 
@@ -507,6 +576,240 @@ export default function PlatformDashboardPage() {
                     </tbody>
                   </table>
                 </div>
+              </div>
+            )}
+
+            {/* Tab 5: Billing Overview & Single Adjust Action */}
+            {tab === 'billing' && (
+              <div className="space-y-4">
+                <div className="overflow-x-auto rounded-xl border bg-white shadow-sm">
+                  <table className="min-w-full text-xs">
+                    <thead className="bg-slate-100 text-slate-700">
+                      <tr>
+                        <th className="p-3 text-left">Clinic</th>
+                        <th className="p-3 text-left">Plan</th>
+                        <th className="p-3 text-left">Status</th>
+                        <th className="p-3 text-left">Balance</th>
+                        <th className="p-3 text-left">Grace Debt</th>
+                        <th className="p-3 text-left">Expiring (30d)</th>
+                        <th className="p-3 text-left">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200">
+                      {billingTenants.length === 0 ? (
+                        <tr>
+                          <td colSpan={7} className="p-6 text-center text-slate-500">
+                            No clinic billing records found.
+                          </td>
+                        </tr>
+                      ) : (
+                        billingTenants.map((bt) => (
+                          <tr key={bt.tenant_id} className="hover:bg-slate-50">
+                            <td className="p-3">
+                              <div className="font-semibold text-slate-900">{bt.name}</div>
+                              <div className="text-[11px] font-mono text-slate-500">{bt.slug}</div>
+                            </td>
+                            <td className="p-3 capitalize font-medium">{bt.plan || 'free'}</td>
+                            <td className="p-3">
+                              <span
+                                className={`px-2 py-0.5 rounded font-bold uppercase text-[10px] ${
+                                  bt.status === 'active'
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : bt.status === 'past_due'
+                                      ? 'bg-amber-100 text-amber-800'
+                                      : 'bg-red-100 text-red-800'
+                                }`}
+                              >
+                                {bt.status}
+                              </span>
+                            </td>
+                            <td className="p-3 font-mono font-bold text-slate-900">{bt.balance}</td>
+                            <td className="p-3 font-mono text-slate-600">{bt.grace_debt}</td>
+                            <td className="p-3 font-mono text-slate-600">{bt.expiring_soon_credits}</td>
+                            <td className="p-3">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setAdjustError('')
+                                  setAdjustSuccess('')
+                                  setAdjustForm({ type: 'grant_credits', quantity: 20, plan: bt.plan || 'starter', reason: '' })
+                                  setAdjustTarget(bt)
+                                }}
+                                className="px-2.5 py-1 rounded bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold"
+                              >
+                                Adjust
+                              </button>
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+
+                {adjustTarget && (
+                  <div className="fixed inset-0 bg-black/40 grid place-items-center p-4 z-50">
+                    <form onSubmit={submitBillingAdjust} className="bg-white rounded-xl shadow-xl w-full max-w-md p-5 space-y-4">
+                      <h3 className="text-base font-bold text-slate-900">
+                        Adjust Billing: {adjustTarget.name}
+                      </h3>
+
+                      {adjustError && (
+                        <div className="p-2.5 rounded bg-red-50 border border-red-200 text-xs text-red-700">
+                          {adjustError}
+                        </div>
+                      )}
+                      {adjustSuccess && (
+                        <div className="p-2.5 rounded bg-emerald-50 border border-emerald-200 text-xs text-emerald-700">
+                          {adjustSuccess}
+                        </div>
+                      )}
+
+                      <div>
+                        <label htmlFor="platform-adjust-type" className="block text-xs font-medium text-slate-700 mb-1">
+                          Adjustment Type
+                        </label>
+                        <select
+                          id="platform-adjust-type"
+                          className="w-full border rounded-lg p-2 text-sm bg-white"
+                          value={adjustForm.type}
+                          onChange={(e) => setAdjustForm({ ...adjustForm, type: e.target.value })}
+                        >
+                          <option value="grant_credits">Grant Credits</option>
+                          <option value="set_plan">Set Plan</option>
+                          <option value="extend_period">Extend Period (Days)</option>
+                        </select>
+                      </div>
+
+                      {adjustForm.type === 'set_plan' && (
+                        <div>
+                          <label htmlFor="platform-adjust-plan" className="block text-xs font-medium text-slate-700 mb-1">
+                            Plan
+                          </label>
+                          <select
+                            id="platform-adjust-plan"
+                            className="w-full border rounded-lg p-2 text-sm bg-white"
+                            value={adjustForm.plan}
+                            onChange={(e) => setAdjustForm({ ...adjustForm, plan: e.target.value })}
+                          >
+                            <option value="starter">Starter (50 credits)</option>
+                            <option value="growth">Growth (150 credits)</option>
+                            <option value="clinic">Clinic (400 credits)</option>
+                            <option value="group">Group (Custom)</option>
+                          </select>
+                        </div>
+                      )}
+
+                      {(adjustForm.type === 'grant_credits' || adjustForm.type === 'extend_period' || adjustForm.plan === 'group') && (
+                        <div>
+                          <label htmlFor="platform-adjust-qty" className="block text-xs font-medium text-slate-700 mb-1">
+                            {adjustForm.type === 'extend_period' ? 'Days to Extend' : 'Credits Quantity'}
+                          </label>
+                          <input
+                            id="platform-adjust-qty"
+                            type="number"
+                            min={1}
+                            required
+                            className="w-full border rounded-lg p-2 text-sm"
+                            value={adjustForm.quantity}
+                            onChange={(e) => setAdjustForm({ ...adjustForm, quantity: e.target.value })}
+                          />
+                        </div>
+                      )}
+
+                      <div>
+                        <label htmlFor="platform-adjust-reason" className="block text-xs font-medium text-slate-700 mb-1">
+                          Reason * (min 10 characters)
+                        </label>
+                        <textarea
+                          id="platform-adjust-reason"
+                          rows={2}
+                          required
+                          minLength={10}
+                          placeholder="e.g. Goodwill credit adjustment for pilot onboarding"
+                          className="w-full border rounded-lg p-2 text-sm"
+                          value={adjustForm.reason}
+                          onChange={(e) => setAdjustForm({ ...adjustForm, reason: e.target.value })}
+                        />
+                      </div>
+
+                      <div className="flex justify-end gap-2 pt-2 border-t">
+                        <button
+                          type="button"
+                          onClick={() => setAdjustTarget(null)}
+                          className="px-3 py-1.5 rounded-lg border text-xs font-medium text-slate-700 hover:bg-slate-50"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={adjustBusy}
+                          className="px-4 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold disabled:opacity-50"
+                        >
+                          {adjustBusy ? 'Applying...' : 'Apply Adjustment'}
+                        </button>
+                      </div>
+                    </form>
+                  </div>
+                )}
+
+                {mismatchPayments.length > 0 && (
+                  <div className="rounded-xl border border-red-200 bg-white p-4 shadow-sm space-y-2">
+                    <h3 className="text-sm font-bold text-red-900">Amount Mismatch Payments ({mismatchPayments.length})</h3>
+                    <div className="overflow-x-auto">
+                      <table className="min-w-full text-xs">
+                        <thead className="bg-red-50 text-red-900">
+                          <tr>
+                            <th className="p-2 text-left">Payment ID</th>
+                            <th className="p-2 text-left">Tenant ID</th>
+                            <th className="p-2 text-left">Item</th>
+                            <th className="p-2 text-left">Expected (KES)</th>
+                            <th className="p-2 text-left">Details</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y">
+                          {mismatchPayments.map((mp) => (
+                            <tr key={mp.id}>
+                              <td className="p-2 font-mono">{mp.id}</td>
+                              <td className="p-2 font-mono">{mp.tenant_id}</td>
+                              <td className="p-2">{mp.item}</td>
+                              <td className="p-2 font-mono">{mp.amount_kes}</td>
+                              <td className="p-2 text-red-700">{mp.result_desc}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+
+                {unallocatedPayments.length > 0 && (
+                  <div className="rounded-xl border border-amber-200 bg-white p-4 shadow-sm space-y-2">
+                    <h3 className="text-sm font-bold text-amber-900">Unallocated C2B Payments ({unallocatedPayments.length})</h3>
+                    <div className="overflow-x-auto">
+                      <table className="min-w-full text-xs">
+                        <thead className="bg-amber-50 text-amber-900">
+                          <tr>
+                            <th className="p-2 text-left">TransID</th>
+                            <th className="p-2 text-left">BillRef</th>
+                            <th className="p-2 text-left">Amount (KES)</th>
+                            <th className="p-2 text-left">Masked Phone</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y">
+                          {unallocatedPayments.map((up) => (
+                            <tr key={up.id}>
+                              <td className="p-2 font-mono">{up.trans_id}</td>
+                              <td className="p-2 font-mono">{up.bill_ref_number || '-'}</td>
+                              <td className="p-2 font-mono">{up.amount_kes}</td>
+                              <td className="p-2 font-mono">{up.masked_phone || '-'}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
           </div>

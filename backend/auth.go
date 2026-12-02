@@ -439,7 +439,10 @@ func companyRegisterHandler(c *fiber.Ctx) error {
 		if err := tx.Create(&adminUser).Error; err != nil {
 			return err
 		}
-		return assignUserPermissions(tx, adminUser.ID, AllPermissions)
+		if err := assignUserPermissions(tx, adminUser.ID, AllPermissions); err != nil {
+			return err
+		}
+		return GrantSignupCreditsIfEnabledTx(tx, tenant.ID, "system:signup")
 	}); err != nil {
 		return fiber.NewError(fiber.StatusConflict, "admin email already registered")
 	}
