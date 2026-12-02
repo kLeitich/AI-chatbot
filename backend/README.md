@@ -127,3 +127,18 @@ Billing and external payment providers default to disabled (`BILLING_ENABLED=fal
    - `DARAJA_C2B_ENABLED=true` for Paybill C2B validation/confirmation fallback (`/webhooks/mpesa/c2b/validation/:token`, `/webhooks/mpesa/c2b/confirmation/:token`).
    - `DARAJA_RATIBA_ENABLED=true` to attempt M-Pesa Ratiba standing orders on subscriptions (automatically falls back to STK Push renewal prompts if unsupported on the shortcode).
 4. Notice `validateConfig` forbids `DARAJA_ENV=sandbox` or shortcode `174379` when `APP_ENV=production`, and forbids `DARAJA_ENV=production` when `APP_ENV=development`.
+
+### Enabling Paystack (Cards & Mobile Money)
+1. Set in `.env` (never commit secrets):
+   - `BILLING_ENABLED=true`
+   - `PAYSTACK_ENABLED=true`
+   - `PAYSTACK_SECRET_KEY=sk_test_...` (use `sk_live_...` in production; `validateConfig` rejects `sk_test_` when `APP_ENV=production` and rejects `sk_live_` when `APP_ENV=development`)
+   - `PAYSTACK_PUBLIC_URL=https://app.yourdomain.com` (or `http://localhost:3000` locally, used for return and cancel redirect URLs)
+2. Configure your Paystack webhook endpoint in the Paystack dashboard to:
+   - `POST <backend-base-url>/webhooks/paystack`
+   - Verified via `x-paystack-signature` (HMAC-SHA512 of raw body with `PAYSTACK_SECRET_KEY`) and confirmed via Paystack Verify Transaction (`GET /transaction/verify/:reference`) before granting credits.
+3. Provider routing & recurring plans:
+   - Card payments always use Paystack; M-Pesa payments use Daraja when `DARAJA_ENABLED=true`, otherwise Paystack's `mobile_money` channel for prepaid packs.
+   - Recurring plans on Paystack use card-only Paystack Plans (`channels: ["card"]`); recurring M-Pesa subscriptions remain on the Daraja STK/Ratiba flow.
+4. Extensibility:
+   - Both `DarajaProvider` and `PaystackProvider` implement the shared `PaymentProvider` interface in `billing_provider.go`, allowing a future payment adapter (such as Stripe) to be added without altering credit ledger, invoice, or enforcement logic.

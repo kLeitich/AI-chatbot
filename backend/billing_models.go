@@ -52,8 +52,21 @@ type Subscription struct {
 	RatibaActive         bool       `gorm:"default:false" json:"ratiba_active"`
 	Provider             string     `gorm:"size:30" json:"provider,omitempty"`
 	ProviderRef          string     `gorm:"size:120" json:"provider_ref,omitempty"`
-	CreatedAt       time.Time  `json:"created_at"`
-	UpdatedAt       time.Time  `json:"updated_at"`
+	EmailToken           string     `gorm:"size:120" json:"-"`
+	CustomerCode         string     `gorm:"size:120" json:"customer_code,omitempty"`
+	CreatedAt            time.Time  `json:"created_at"`
+	UpdatedAt            time.Time  `json:"updated_at"`
+}
+
+// ProviderPlan caches idempotent external billing plan mappings (e.g., Paystack plan_code) created from BillingPlanCatalog.
+type ProviderPlan struct {
+	ID               uint      `gorm:"primaryKey" json:"id"`
+	Provider         string    `gorm:"uniqueIndex:idx_provider_plan;size:30;not null" json:"provider"`
+	PlanID           string    `gorm:"uniqueIndex:idx_provider_plan;size:50;not null" json:"plan_id"`
+	ProviderPlanCode string    `gorm:"size:120;not null" json:"provider_plan_code"`
+	AmountKES        int       `gorm:"not null" json:"amount_kes"`
+	CreatedAt        time.Time `json:"created_at"`
+	UpdatedAt        time.Time `json:"updated_at"`
 }
 
 type CreditLot struct {

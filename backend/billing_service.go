@@ -887,6 +887,10 @@ func FulfillSucceededPaymentTx(tx *gorm.DB, paymentID uint, receiptNumber string
 		expireRemainingPlanLotsTx(tx, payment.TenantID, nowUTC)
 
 		periodEnd := nowUTC.AddDate(0, 1, 0)
+		providerRef := sub.ProviderRef
+		if !(payment.Provider == PaymentProviderPaystack && strings.HasPrefix(providerRef, "SUB_")) {
+			providerRef = payment.ProviderRef
+		}
 		if err := tx.Model(&Subscription{}).Where("id = ?", sub.ID).Updates(map[string]interface{}{
 			"plan":             plan.ID,
 			"status":           SubStatusActive,
@@ -896,7 +900,7 @@ func FulfillSucceededPaymentTx(tx *gorm.DB, paymentID uint, receiptNumber string
 			"past_due_since":   nil,
 			"renewal_attempts": 0,
 			"provider":         payment.Provider,
-			"provider_ref":     payment.ProviderRef,
+			"provider_ref":     providerRef,
 		}).Error; err != nil {
 			return payment, Invoice{}, err
 		}
@@ -931,6 +935,36 @@ func FulfillSucceededPaymentTx(tx *gorm.DB, paymentID uint, receiptNumber string
 		EntityID:    payment.ID,
 	}).Error
 	return payment, inv, nil
+}
+
+// MoveSubscriptionPastDueTx transitions an active/unpaid subscription into past_due preserving the Part A 7-day suspension ladder.
+func MoveSubscriptionPastDueTx(tx *gorm.DB, tenantID uint, nowUTC time.Time, message string) error {
+	sub, err := EnsureTenantSubscriptionTx(tx, tenantID)
+	if err != nil {
+		return err
+	}
+	if sub.Status == SubStatusSuspended || sub.Status == SubStatusCancelled {
+		return nil
+	}
+	pdTime := nowUTC
+	if sub.PastDueSince != nil {
+		pdTime = *sub.PastDueSince
+	}
+	if err := tx.Model(&Subscription{}).Where("id = ?", sub.ID).Updates(map[string]interface{}{
+		"status":         SubStatusPastDue,
+		"past_due_since": &pdTime,
+	}).Error; err != nil {
+		return err
+	}
+	if billingNotifier != nil {
+		if strings.TrimSpace(message) == "" {
+			message = "Your clinic subscription renewal payment failed. Please update your payment method within 7 days to avoid suspension."
+		}
+		dayStr := nowUTC.In(getAppLocation()).Format("2006-01-02")
+		key := fmt.Sprintf("past_due:%d:%s", tenantID, dayStr)
+		_ = billingNotifier.Notify(tx, tenantID, "past_due", key, message)
+	}
+	return nil
 }
 
 // VerifyPendingDarajaPayments reconciles pending M-Pesa Daraja STK payments older than 3 minutes via STK Query and marks unknown ones expired.

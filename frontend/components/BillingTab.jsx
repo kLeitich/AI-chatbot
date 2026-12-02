@@ -25,9 +25,11 @@ export default function BillingTab({ tenant = 'default', pollIntervalMs = POLL_I
   const [payments, setPayments] = useState([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+  const [subActionMsg, setSubActionMsg] = useState('')
+  const [subActionBusy, setSubActionBusy] = useState(false)
 
-  // M-Pesa Checkout & Polling State
-  const [checkoutTarget, setCheckoutTarget] = useState(null) // { kind: 'pack'|'plan', item: object }
+  // Checkout & Polling State (Daraja M-Pesa STK Push + Paystack Card/Mobile Money)
+  const [checkoutTarget, setCheckoutTarget] = useState(null) // { kind: 'pack'|'plan', item: object, providerMode: 'mpesa_daraja'|'paystack', channel: 'card'|'mobile_money' }
   const [mpesaPhone, setMpesaPhone] = useState('')
   const [checkoutState, setCheckoutState] = useState('form') // 'form' | 'waiting' | 'succeeded' | 'failed' | 'timeout'
   const [checkoutError, setCheckoutError] = useState('')
@@ -84,36 +86,20 @@ export default function BillingTab({ tenant = 'default', pollIntervalMs = POLL_I
     }
   }
 
-  const openCheckout = (kind, itemObj) => {
-    clearPollTimer()
-    setCheckoutTarget({ kind, item: itemObj })
-    setCheckoutState('form')
-    setCheckoutError('')
-    setActivePayment(null)
-  }
-
-  const closeCheckout = () => {
-    clearPollTimer()
-    setCheckoutTarget(null)
-    setCheckoutState('form')
-    setCheckoutError('')
-    setActivePayment(null)
-  }
-
   const startPollingPayment = useCallback(
-    (paymentId, startedAt) => {
+    (paymentId, startedAt, label = 'payment') => {
       clearPollTimer()
       const pollOnce = async () => {
         if (Date.now() - startedAt >= pollTimeoutMs) {
           setCheckoutState('timeout')
-          setCheckoutError('Timed out waiting for M-Pesa confirmation (90 seconds). Please retry if you did not complete the prompt.')
+          setCheckoutError(`Timed out waiting for ${label} confirmation (90 seconds). Please retry if you did not complete the checkout.`)
           return
         }
         try {
           const res = await api.get(`/t/${tenant}/admin/billing/payments/${paymentId}`)
           const p = res?.data
           if (p) {
-            setActivePayment(p)
+            setActivePayment((prev) => ({ ...(prev || {}), ...p }))
             if (p.status === 'succeeded') {
               setCheckoutState('succeeded')
               loadBilling()
@@ -121,7 +107,7 @@ export default function BillingTab({ tenant = 'default', pollIntervalMs = POLL_I
             }
             if (p.status === 'failed' || p.status === 'amount_mismatch') {
               setCheckoutState('failed')
-              setCheckoutError(p.result_desc || 'M-Pesa payment failed.')
+              setCheckoutError(p.result_desc || `${label} failed.`)
               loadBilling()
               return
             }
@@ -141,6 +127,55 @@ export default function BillingTab({ tenant = 'default', pollIntervalMs = POLL_I
     },
     [tenant, clearPollTimer, loadBilling, pollIntervalMs, pollTimeoutMs]
   )
+
+  const openDarajaCheckout = (kind, itemObj) => {
+    clearPollTimer()
+    setCheckoutTarget({ kind, item: itemObj, providerMode: 'mpesa_daraja', channel: 'mpesa' })
+    setCheckoutState('form')
+    setCheckoutError('')
+    setActivePayment(null)
+  }
+
+  const startPaystackCheckout = async (kind, itemObj, channel) => {
+    clearPollTimer()
+    setCheckoutTarget({ kind, item: itemObj, providerMode: 'paystack', channel })
+    setCheckoutState('waiting')
+    setCheckoutError('')
+    setActivePayment(null)
+    try {
+      const res = await api.post(`/t/${tenant}/admin/billing/checkout/paystack`, {
+        kind,
+        item: itemObj.id,
+        channel,
+      })
+      const data = res?.data || {}
+      setActivePayment(data)
+      if (data.authorization_url && typeof window !== 'undefined' && window.open) {
+        try {
+          window.open(data.authorization_url, '_blank', 'noopener,noreferrer')
+        } catch {
+          // Popup blocked; link button remains visible in modal
+        }
+      }
+      if (data.payment_id) {
+        startPollingPayment(data.payment_id, Date.now(), 'Paystack')
+      } else {
+        setCheckoutState('failed')
+        setCheckoutError('No payment ID returned from Paystack checkout.')
+      }
+    } catch (err) {
+      setCheckoutState('failed')
+      setCheckoutError(err?.response?.data?.message || 'Failed to initiate Paystack checkout')
+    }
+  }
+
+  const closeCheckout = () => {
+    clearPollTimer()
+    setCheckoutTarget(null)
+    setCheckoutState('form')
+    setCheckoutError('')
+    setActivePayment(null)
+  }
 
   const handleMpesaSubmit = async (e) => {
     e.preventDefault()
@@ -163,7 +198,7 @@ export default function BillingTab({ tenant = 'default', pollIntervalMs = POLL_I
       const data = res?.data || {}
       setActivePayment(data)
       if (data.payment_id) {
-        startPollingPayment(data.payment_id, Date.now())
+        startPollingPayment(data.payment_id, Date.now(), 'M-Pesa')
       } else {
         setCheckoutState('failed')
         setCheckoutError('No payment ID returned from checkout.')
@@ -171,6 +206,37 @@ export default function BillingTab({ tenant = 'default', pollIntervalMs = POLL_I
     } catch (err) {
       setCheckoutState('failed')
       setCheckoutError(err?.response?.data?.message || 'Failed to initiate M-Pesa STK Push')
+    }
+  }
+
+  const handleManageCard = async () => {
+    setSubActionMsg('')
+    setSubActionBusy(true)
+    try {
+      const res = await api.get(`/t/${tenant}/admin/billing/subscriptions/manage-link`)
+      const url = res?.data?.url
+      if (url && typeof window !== 'undefined' && window.open) {
+        window.open(url, '_blank', 'noopener,noreferrer')
+      }
+      setSubActionMsg(url ? `Card management link ready: ${url}` : 'Card management link retrieved.')
+    } catch (err) {
+      setSubActionMsg(err?.response?.data?.message || 'Unable to generate card management link.')
+    } finally {
+      setSubActionBusy(false)
+    }
+  }
+
+  const handleCancelSubscription = async () => {
+    setSubActionMsg('')
+    setSubActionBusy(true)
+    try {
+      const res = await api.post(`/t/${tenant}/admin/billing/subscriptions/cancel`)
+      setSubActionMsg(res?.data?.message || 'Subscription cancelled.')
+      await loadBilling()
+    } catch (err) {
+      setSubActionMsg(err?.response?.data?.message || 'Failed to cancel subscription.')
+    } finally {
+      setSubActionBusy(false)
     }
   }
 
@@ -205,6 +271,7 @@ export default function BillingTab({ tenant = 'default', pollIntervalMs = POLL_I
   }
 
   const status = billing?.status || 'active'
+  const subObj = billing?.subscription || {}
   const planName = billing?.plan && billing.plan !== 'free' ? billing.plan : 'Pay-as-you-go'
   const balance = Number(billing?.balance ?? 0)
   const graceRemaining = Number(billing?.grace_remaining ?? 10)
@@ -212,9 +279,22 @@ export default function BillingTab({ tenant = 'default', pollIntervalMs = POLL_I
   const ledger = Array.isArray(billing?.ledger) ? billing.ledger : []
   const packs = Array.isArray(catalog?.packs) ? catalog.packs : []
   const plans = Array.isArray(catalog?.plans) ? catalog.plans : []
-  const mpesaEnabled = Boolean(catalog?.daraja_enabled || catalog?.payment_options?.mpesa)
-  const cardEnabled = Boolean(catalog?.paystack_enabled || catalog?.payment_options?.card)
-  const onlineCheckoutReady = mpesaEnabled || cardEnabled
+
+  const darajaEnabled = Boolean(catalog?.daraja_enabled)
+  const paystackEnabled = Boolean(catalog?.paystack_enabled)
+  const cardEnabled = Boolean(paystackEnabled || catalog?.payment_options?.card)
+  const mpesaEnabled = Boolean(darajaEnabled || paystackEnabled || catalog?.payment_options?.mpesa)
+  const mpesaProvider =
+    catalog?.payment_options?.mpesa_provider || (darajaEnabled ? 'mpesa_daraja' : paystackEnabled ? 'paystack' : '')
+  const onlineCheckoutReady = cardEnabled || mpesaEnabled
+
+  const hasPaystackSubscription =
+    subObj?.provider === 'paystack' &&
+    typeof subObj?.provider_ref === 'string' &&
+    subObj.provider_ref.startsWith('SUB_') &&
+    status !== 'cancelled'
+  const hasCancelableSubscription =
+    Boolean(billing?.plan && billing.plan !== 'free' && status !== 'cancelled')
 
   return (
     <div className="space-y-6">
@@ -268,10 +348,37 @@ export default function BillingTab({ tenant = 'default', pollIntervalMs = POLL_I
               {status}
             </span>
           </div>
-          {billing?.subscription?.period_end && new Date(billing.subscription.period_end).getFullYear() > 1970 && (
+          {subObj?.period_end && new Date(subObj.period_end).getFullYear() > 1970 && (
             <div className="text-xs text-slate-500">
-              Period ends: {new Date(billing.subscription.period_end).toLocaleDateString()}
+              Period ends: {new Date(subObj.period_end).toLocaleDateString()}
             </div>
+          )}
+          {canManageBilling && (hasPaystackSubscription || hasCancelableSubscription) && (
+            <div className="flex flex-wrap gap-2 pt-1">
+              {hasPaystackSubscription && (
+                <button
+                  type="button"
+                  disabled={subActionBusy}
+                  onClick={handleManageCard}
+                  className="px-2.5 py-1 rounded border text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  Update Card
+                </button>
+              )}
+              {hasCancelableSubscription && (
+                <button
+                  type="button"
+                  disabled={subActionBusy}
+                  onClick={handleCancelSubscription}
+                  className="px-2.5 py-1 rounded border border-red-200 text-[11px] font-semibold text-red-700 hover:bg-red-50"
+                >
+                  Cancel Subscription
+                </button>
+              )}
+            </div>
+          )}
+          {subActionMsg && (
+            <div className="text-[11px] text-slate-600 break-all">{subActionMsg}</div>
           )}
         </div>
 
@@ -302,30 +409,54 @@ export default function BillingTab({ tenant = 'default', pollIntervalMs = POLL_I
           </div>
           <div className="space-y-2">
             {packs.map((pack) => (
-              <div key={pack.id} className="border rounded-lg p-3 flex items-center justify-between gap-3">
+              <div key={pack.id} className="border rounded-lg p-3 flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <div className="text-sm font-semibold text-slate-900">{pack.name}</div>
                   <div className="text-xs text-slate-500">
                     {pack.credits} credits · Expires in {pack.expiry_months} months
                   </div>
                 </div>
-                <div className="flex items-center gap-3">
-                  <span className="text-sm font-bold text-slate-900">KES {pack.price_kes}</span>
-                  <button
-                    type="button"
-                    disabled={!onlineCheckoutReady || !canManageBilling}
-                    onClick={() => openCheckout('pack', pack)}
-                    title={
-                      !onlineCheckoutReady
-                        ? 'Payment providers will be enabled in Parts B and C'
-                        : !canManageBilling
-                          ? 'Requires billing.manage permission'
-                          : 'Pay with M-Pesa'
-                    }
-                    className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white disabled:bg-slate-200 disabled:text-slate-500 disabled:cursor-not-allowed"
-                  >
-                    {mpesaEnabled ? 'Pay with M-Pesa' : 'Buy Pack'}
-                  </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-sm font-bold text-slate-900 mr-1">KES {pack.price_kes}</span>
+                  {!onlineCheckoutReady ? (
+                    <button
+                      type="button"
+                      disabled
+                      title="Payment providers will be enabled in Parts B and C"
+                      className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-200 text-slate-500 cursor-not-allowed"
+                    >
+                      Buy Pack
+                    </button>
+                  ) : (
+                    <>
+                      {mpesaEnabled && (
+                        <button
+                          type="button"
+                          disabled={!canManageBilling}
+                          onClick={() =>
+                            mpesaProvider === 'mpesa_daraja'
+                              ? openDarajaCheckout('pack', pack)
+                              : startPaystackCheckout('pack', pack, 'mobile_money')
+                          }
+                          title={!canManageBilling ? 'Requires billing.manage permission' : 'Pay with M-Pesa'}
+                          className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white disabled:bg-slate-200 disabled:text-slate-500 disabled:cursor-not-allowed"
+                        >
+                          Pay with M-Pesa
+                        </button>
+                      )}
+                      {cardEnabled && (
+                        <button
+                          type="button"
+                          disabled={!canManageBilling}
+                          onClick={() => startPaystackCheckout('pack', pack, 'card')}
+                          title={!canManageBilling ? 'Requires billing.manage permission' : 'Pay by card'}
+                          className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white disabled:bg-slate-200 disabled:text-slate-500 disabled:cursor-not-allowed"
+                        >
+                          Pay by card
+                        </button>
+                      )}
+                    </>
+                  )}
                 </div>
               </div>
             ))}
@@ -341,34 +472,61 @@ export default function BillingTab({ tenant = 'default', pollIntervalMs = POLL_I
           </div>
           <div className="space-y-2">
             {plans.map((pl) => (
-              <div key={pl.id} className="border rounded-lg p-3 flex items-center justify-between gap-3">
+              <div key={pl.id} className="border rounded-lg p-3 flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <div className="text-sm font-semibold text-slate-900">{pl.name}</div>
                   <div className="text-xs text-slate-500">
                     {pl.manual_only ? 'Custom allocation (manual onboarding)' : `${pl.monthly_credits} booking credits / month`}
                   </div>
                 </div>
-                <div className="flex items-center gap-3">
-                  <span className="text-sm font-bold text-slate-900">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-sm font-bold text-slate-900 mr-1">
                     {pl.manual_only ? 'Custom' : `KES ${pl.price_kes}/mo`}
                   </span>
-                  <button
-                    type="button"
-                    disabled={pl.manual_only || !onlineCheckoutReady || !canManageBilling}
-                    onClick={() => openCheckout('plan', pl)}
-                    title={
-                      pl.manual_only
-                        ? 'Contact support for Group plan setup'
-                        : !onlineCheckoutReady
-                          ? 'Payment providers will be enabled in Parts B and C'
-                          : !canManageBilling
-                            ? 'Requires billing.manage permission'
-                            : 'Subscribe with M-Pesa'
-                    }
-                    className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-900 hover:bg-slate-800 text-white disabled:bg-slate-200 disabled:text-slate-500 disabled:cursor-not-allowed"
-                  >
-                    {pl.manual_only ? 'Contact Sales' : 'Subscribe'}
-                  </button>
+                  {pl.manual_only ? (
+                    <button
+                      type="button"
+                      disabled
+                      title="Contact support for Group plan setup"
+                      className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-200 text-slate-500 cursor-not-allowed"
+                    >
+                      Contact Sales
+                    </button>
+                  ) : !onlineCheckoutReady || (!cardEnabled && !darajaEnabled) ? (
+                    <button
+                      type="button"
+                      disabled
+                      title="Payment providers will be enabled in Parts B and C"
+                      className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-200 text-slate-500 cursor-not-allowed"
+                    >
+                      Subscribe
+                    </button>
+                  ) : (
+                    <>
+                      {darajaEnabled && (
+                        <button
+                          type="button"
+                          disabled={!canManageBilling}
+                          onClick={() => openDarajaCheckout('plan', pl)}
+                          title={!canManageBilling ? 'Requires billing.manage permission' : 'Subscribe with M-Pesa'}
+                          className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white disabled:bg-slate-200 disabled:text-slate-500 disabled:cursor-not-allowed"
+                        >
+                          Subscribe (M-Pesa)
+                        </button>
+                      )}
+                      {cardEnabled && (
+                        <button
+                          type="button"
+                          disabled={!canManageBilling}
+                          onClick={() => startPaystackCheckout('plan', pl, 'card')}
+                          title={!canManageBilling ? 'Requires billing.manage permission' : 'Subscribe by card (recurring)'}
+                          className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white disabled:bg-slate-200 disabled:text-slate-500 disabled:cursor-not-allowed"
+                        >
+                          Subscribe by card
+                        </button>
+                      )}
+                    </>
+                  )}
                 </div>
               </div>
             ))}
@@ -376,13 +534,15 @@ export default function BillingTab({ tenant = 'default', pollIntervalMs = POLL_I
         </div>
       </div>
 
-      {/* M-Pesa STK Push Checkout & Polling Modal */}
+      {/* Checkout & Polling Modal (M-Pesa Daraja + Paystack) */}
       {checkoutTarget && (
         <div className="fixed inset-0 bg-black/50 grid place-items-center p-4 z-50">
           <div className="bg-white rounded-2xl shadow-xl w-full max-w-md p-6 space-y-4">
             <div className="flex items-center justify-between border-b pb-3">
               <h3 className="text-base font-bold text-slate-900">
-                Pay with M-Pesa: {checkoutTarget.item.name}
+                {checkoutTarget.providerMode === 'paystack'
+                  ? `${checkoutTarget.channel === 'card' ? 'Pay by Card' : 'Pay with M-Pesa (Paystack)'}: ${checkoutTarget.item.name}`
+                  : `Pay with M-Pesa: ${checkoutTarget.item.name}`}
               </h3>
               <button
                 type="button"
@@ -393,7 +553,7 @@ export default function BillingTab({ tenant = 'default', pollIntervalMs = POLL_I
               </button>
             </div>
 
-            {checkoutState === 'form' && (
+            {checkoutState === 'form' && checkoutTarget.providerMode === 'mpesa_daraja' && (
               <form onSubmit={handleMpesaSubmit} className="space-y-4">
                 <div className="bg-slate-50 border rounded-lg p-3 text-xs space-y-1">
                   <div className="flex justify-between">
@@ -448,12 +608,34 @@ export default function BillingTab({ tenant = 'default', pollIntervalMs = POLL_I
             {checkoutState === 'waiting' && (
               <div className="py-4 text-center space-y-3">
                 <div className="w-10 h-10 rounded-full border-4 border-emerald-200 border-t-emerald-600 animate-spin mx-auto" />
-                <h4 className="text-sm font-bold text-slate-900">Check your phone</h4>
-                <p className="text-xs text-slate-600">
-                  An M-Pesa STK prompt for <strong>KES {checkoutTarget.item.price_kes}</strong> was sent to{' '}
-                  <span className="font-mono">{activePayment?.masked_phone || mpesaPhone}</span>. Enter your M-Pesa PIN to complete payment.
-                </p>
-                <p className="text-[11px] text-slate-400">Waiting for confirmation (up to 90 seconds)...</p>
+                {checkoutTarget.providerMode === 'paystack' ? (
+                  <>
+                    <h4 className="text-sm font-bold text-slate-900">Complete payment in Paystack</h4>
+                    <p className="text-xs text-slate-600">
+                      Complete your <strong>KES {checkoutTarget.item.price_kes}</strong> payment in the Paystack checkout window.
+                    </p>
+                    {activePayment?.authorization_url && (
+                      <a
+                        href={activePayment.authorization_url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-block px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold"
+                      >
+                        Open Paystack Checkout
+                      </a>
+                    )}
+                    <p className="text-[11px] text-slate-400">Waiting for confirmation (up to 90 seconds)...</p>
+                  </>
+                ) : (
+                  <>
+                    <h4 className="text-sm font-bold text-slate-900">Check your phone</h4>
+                    <p className="text-xs text-slate-600">
+                      An M-Pesa STK prompt for <strong>KES {checkoutTarget.item.price_kes}</strong> was sent to{' '}
+                      <span className="font-mono">{activePayment?.masked_phone || mpesaPhone}</span>. Enter your M-Pesa PIN to complete payment.
+                    </p>
+                    <p className="text-[11px] text-slate-400">Waiting for confirmation (up to 90 seconds)...</p>
+                  </>
+                )}
                 <button
                   type="button"
                   onClick={closeCheckout}
@@ -469,7 +651,7 @@ export default function BillingTab({ tenant = 'default', pollIntervalMs = POLL_I
                 <div className="text-3xl" aria-hidden="true">✅</div>
                 <h4 className="text-sm font-bold text-emerald-800">Payment Succeeded!</h4>
                 <p className="text-xs text-slate-600">
-                  Receipt: <strong className="font-mono">{activePayment?.receipt_number || 'Confirmed'}</strong>. Your booking credits have been credited.
+                  Receipt: <strong className="font-mono">{activePayment?.receipt_number || activePayment?.provider_ref || 'Confirmed'}</strong>. Your booking credits have been credited.
                 </p>
                 <button
                   type="button"
@@ -500,8 +682,12 @@ export default function BillingTab({ tenant = 'default', pollIntervalMs = POLL_I
                     type="button"
                     onClick={() => {
                       clearPollTimer()
-                      setCheckoutState('form')
-                      setCheckoutError('')
+                      if (checkoutTarget.providerMode === 'paystack') {
+                        startPaystackCheckout(checkoutTarget.kind, checkoutTarget.item, checkoutTarget.channel)
+                      } else {
+                        setCheckoutState('form')
+                        setCheckoutError('')
+                      }
                     }}
                     className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold"
                   >

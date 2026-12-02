@@ -35,6 +35,17 @@ func getBillingCatalogHandler(c *fiber.Ctx) error {
 	daraja := isDarajaEnabled()
 	paystack := isPaystackEnabled()
 
+	cardProvider := ""
+	if paystack {
+		cardProvider = PaymentProviderPaystack
+	}
+	mpesaProvider := ""
+	if daraja {
+		mpesaProvider = PaymentProviderDaraja
+	} else if paystack {
+		mpesaProvider = PaymentProviderPaystack
+	}
+
 	return c.JSON(fiber.Map{
 		"billing_enabled":  isBillingEnabled(),
 		"vat_registered":   isVATRegistered(),
@@ -42,8 +53,10 @@ func getBillingCatalogHandler(c *fiber.Ctx) error {
 		"daraja_enabled":   daraja,
 		"paystack_enabled": paystack,
 		"payment_options": fiber.Map{
-			"card":  paystack,
-			"mpesa": daraja || paystack,
+			"card":           paystack,
+			"mpesa":          daraja || paystack,
+			"card_provider":  cardProvider,
+			"mpesa_provider": mpesaProvider,
 		},
 		"signup_grant": fiber.Map{
 			"credits":       SignupGrantCredits,

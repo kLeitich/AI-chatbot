@@ -249,6 +249,7 @@ func main() {
 	app.Post("/webhooks/mpesa/stk/:token", darajaWebhookLimiter, darajaSTKCallbackHandler)
 	app.Post("/webhooks/mpesa/c2b/validation/:token", darajaWebhookLimiter, darajaC2BValidationHandler)
 	app.Post("/webhooks/mpesa/c2b/confirmation/:token", darajaWebhookLimiter, darajaC2BConfirmationHandler)
+	app.Post("/webhooks/paystack", darajaWebhookLimiter, paystackWebhookHandler)
 
 	// Platform admin endpoints (strictly read-only views + single billing adjust route)
 	registerPlatformRoutes(app)
@@ -301,6 +302,10 @@ func main() {
 	billing.Get("/invoices", requirePermission(PermBillingView), listTenantInvoicesHandler)
 	billing.Post("/alerts/:id/dismiss", requirePermission(PermBillingView), dismissBillingAlertHandler)
 	billing.Post("/checkout/mpesa", requirePermission(PermBillingManage), initiateMpesaCheckoutHandler)
+	billing.Post("/checkout/paystack", requirePermission(PermBillingManage), initiatePaystackCheckoutHandler)
+	billing.Get("/paystack/verify", requirePermission(PermBillingView), verifyPaystackTransactionHandler)
+	billing.Post("/subscriptions/cancel", requirePermission(PermBillingManage), cancelTenantSubscriptionHandler)
+	billing.Get("/subscriptions/manage-link", requirePermission(PermBillingManage), getPaystackManageLinkHandler)
 	billing.Post("/ratiba", requirePermission(PermBillingManage), initiateDarajaRatibaHandler)
 	billing.Post("/c2b/register", requirePermission(PermBillingManage), registerDarajaC2BHandler)
 
