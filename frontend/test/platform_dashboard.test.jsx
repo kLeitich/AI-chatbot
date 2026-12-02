@@ -64,11 +64,30 @@ describe('Platform Dashboard (Strictly Read-Only)', () => {
           data: { logs: [], total: 0, page: 1, limit: 50 },
         })
       }
+      if (url.includes('/platform/billing/tenants')) {
+        return Promise.resolve({
+          data: {
+            billing_enabled: true,
+            tenants: [
+              {
+                tenant_id: 1,
+                name: 'City Health Clinic',
+                slug: 'city-health',
+                plan: 'starter',
+                status: 'past_due',
+                balance: 0,
+                grace_debt: 3,
+                expiring_soon_credits: 0,
+              },
+            ],
+          },
+        })
+      }
       return Promise.resolve({ data: [] })
     })
   })
 
-  it('renders read-only views, executes ONLY GET calls, and provides zero mutation controls', async () => {
+  it('renders read-only views, executes ONLY GET calls, and provides zero mutation controls on non-billing tabs', async () => {
     render(<PlatformDashboardPage />)
 
     await screen.findByText('Platform Overview (Read-Only)')
@@ -100,12 +119,44 @@ describe('Platform Dashboard (Strictly Read-Only)', () => {
     // Confirm that only GET calls were made
     expect(api.get).toHaveBeenCalled()
 
-    // Verify no mutation buttons exist on any view (e.g. Save, Create, Add, Edit, Delete, Update)
+    // Verify no mutation buttons exist on any non-billing view (e.g. Save, Create, Add, Edit, Delete, Update)
     const allButtons = screen.getAllByRole('button')
     for (const btn of allButtons) {
       const text = btn.textContent.toLowerCase()
       expect(text).not.toMatch(/^(add|create|edit|delete|update|save|deactivate|remove)/i)
     }
+  })
+
+  it('supports Billing tab with Adjust modal requiring min 10-char reason and calling POST /platform/billing/tenants/:id/adjust', async () => {
+    api.post.mockResolvedValueOnce({ data: { tenant_id: 1, balance: 20 } })
+    render(<PlatformDashboardPage />)
+
+    await screen.findByText('Platform Overview (Read-Only)')
+    fireEvent.click(screen.getByRole('button', { name: /Billing/i }))
+
+    await screen.findByText('City Health Clinic')
+    fireEvent.click(screen.getByRole('button', { name: /^Adjust$/i }))
+
+    await screen.findByText(/Adjust Billing: City Health Clinic/i)
+    const reasonInput = screen.getByLabelText(/Reason \*/i)
+    fireEvent.change(reasonInput, { target: { value: 'short' } })
+    fireEvent.click(screen.getByRole('button', { name: /Apply Adjustment/i }))
+    await screen.findByText(/at least 10 characters/i)
+    expect(api.post).not.toHaveBeenCalled()
+
+    fireEvent.change(reasonInput, { target: { value: 'Goodwill onboarding grant for clinic' } })
+    fireEvent.click(screen.getByRole('button', { name: /Apply Adjustment/i }))
+
+    await waitFor(() => {
+      expect(api.post).toHaveBeenCalledWith(
+        '/platform/billing/tenants/1/adjust',
+        expect.objectContaining({
+          type: 'grant_credits',
+          quantity: 20,
+          reason: 'Goodwill onboarding grant for clinic',
+        })
+      )
+    })
   })
 })
 

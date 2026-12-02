@@ -94,10 +94,16 @@ func resolveTenantForChatwootWebhook(inboxID, accountID int, urlSlug string) (Te
 	if inboxID > 0 {
 		if accountID > 0 {
 			if err := db.Where("chatwoot_inbox_id = ? AND chatwoot_account_id = ?", inboxID, accountID).First(&tenant).Error; err == nil {
+				if urlSlug != "" && tenant.Slug != urlSlug {
+					return Tenant{}, fmt.Errorf("inbox mismatch: url tenant '%s' does not match inbox %d", urlSlug, inboxID)
+				}
 				return tenant, nil
 			}
 		}
 		if err := db.Where("chatwoot_inbox_id = ?", inboxID).First(&tenant).Error; err == nil {
+			if urlSlug != "" && tenant.Slug != urlSlug {
+				return Tenant{}, fmt.Errorf("inbox mismatch: url tenant '%s' does not match inbox %d", urlSlug, inboxID)
+			}
 			return tenant, nil
 		}
 	}

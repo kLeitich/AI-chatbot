@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"time"
 
 	"gorm.io/gorm"
 )
@@ -509,11 +510,23 @@ func ExecuteBookingTool(tenant Tenant, session *ChatSession, toolName string, ra
 			break
 		}
 
+		prevStatus := ap.Status
 		ap.Status = StatusCancelled
 		if reason != "" {
 			ap.CancellationReason = reason
 		}
-		if err := db.Save(&ap).Error; err != nil {
+		unlockBilling := acquireTenantBillingLock(tenant.ID)
+		saveErr := db.Transaction(func(tx *gorm.DB) error {
+			if err := tx.Save(&ap).Error; err != nil {
+				return err
+			}
+			if prevStatus != StatusCancelled {
+				return RefundCreditForCancellationTx(tx, &ap, "patient:whatsapp", time.Now().UTC())
+			}
+			return nil
+		})
+		unlockBilling()
+		if saveErr != nil {
 			res.Payload = toJSON(map[string]interface{}{"error": "Failed to cancel appointment"})
 			break
 		}

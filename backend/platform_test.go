@@ -20,14 +20,8 @@ func setupPlatformTestApp(t *testing.T) (*fiber.App, uint, string, string) {
 
 	app := fiber.New(fiber.Config{ErrorHandler: customErrorHandler})
 
-	// Platform admin endpoints (strictly read-only views)
-	platform := app.Group("/platform", jwtMiddleware, platformAdminMiddleware)
-	platform.Get("/tenants", listPlatformTenants)
-	platform.Get("/companies", listPlatformTenants)
-	platform.Get("/users", listPlatformUsers)
-	platform.Get("/doctors", listPlatformDoctors)
-	platform.Get("/appointments", listPlatformAppointments)
-	platform.Get("/audit", listPlatformAuditLogs)
+	// Platform admin endpoints (read-only views + single billing adjust route)
+	registerPlatformRoutes(app)
 
 	// Tenant admin endpoints
 	tenant := app.Group("/t/:tenant")
@@ -166,5 +160,30 @@ func TestPlatformAdminBlockedFromTenantAdminWrites(t *testing.T) {
 	resp2, _ := app.Test(req2, 10000)
 	if resp2.StatusCode != http.StatusForbidden {
 		t.Fatalf("Platform admin should be blocked from tenant admin doctor creation with 403, got %d", resp2.StatusCode)
+	}
+}
+
+func TestPlatformRoutesStrictReadOnlyExceptSingleBillingAdjust(t *testing.T) {
+	app, _, _, _ := setupPlatformTestApp(t)
+
+	mutatingAllowed := map[string]bool{
+		"POST /platform/billing/tenants/:id/adjust": true,
+	}
+
+	for _, r := range app.GetRoutes() {
+		if len(r.Path) > 10 && r.Path[:10] == "/platform/" {
+			if r.Method == http.MethodGet || r.Method == http.MethodHead {
+				continue
+			}
+			key := r.Method + " " + r.Path
+			if !mutatingAllowed[key] {
+				t.Fatalf("Unexpected mutating platform route found: %s (only POST /platform/billing/tenants/:id/adjust is allowed)", key)
+			}
+			delete(mutatingAllowed, key)
+		}
+	}
+
+	if len(mutatingAllowed) > 0 {
+		t.Fatalf("Expected POST /platform/billing/tenants/:id/adjust route to be registered, missing: %v", mutatingAllowed)
 	}
 }

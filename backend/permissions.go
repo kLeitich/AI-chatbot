@@ -24,6 +24,8 @@ const (
 	PermDoctorsManage      = "doctors.manage"
 	PermReasonsManage      = "reasons.manage"
 	PermSettingsManage     = "settings.manage"
+	PermBillingView        = "billing.view"
+	PermBillingManage      = "billing.manage"
 )
 
 var AllPermissions = []string{
@@ -36,6 +38,8 @@ var AllPermissions = []string{
 	PermDoctorsManage,
 	PermReasonsManage,
 	PermSettingsManage,
+	PermBillingView,
+	PermBillingManage,
 }
 
 var ValidPermissionsMap = map[string]bool{
@@ -48,6 +52,8 @@ var ValidPermissionsMap = map[string]bool{
 	PermDoctorsManage:      true,
 	PermReasonsManage:      true,
 	PermSettingsManage:     true,
+	PermBillingView:        true,
+	PermBillingManage:      true,
 }
 
 var PermissionPresets = map[string][]string{

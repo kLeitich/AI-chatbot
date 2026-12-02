@@ -220,12 +220,19 @@ export default function Chatbot({
       ])
       if (appointment) setToast('Appointment created!')
     } catch (e) {
-      if (e.response?.data?.code === 'BOOKING_DISABLED') {
+      const errCode = e.response?.data?.code
+      if (errCode === 'BOOKING_DISABLED' || errCode === 'NO_CREDITS' || errCode === 'TENANT_SUSPENDED') {
+        const emNum = e.response?.data?.emergency_number || publicConfig?.emergency_number
+        const baseText =
+          e.response?.data?.message ||
+          (errCode === 'BOOKING_DISABLED'
+            ? 'Online booking is currently disabled for this clinic.'
+            : 'Online booking is unavailable, please call the clinic.')
         setMessages((prev) => [
           ...prev,
           {
             role: 'ai',
-            text: e.response.data.message || 'Online booking is currently disabled for this clinic.',
+            text: emNum && !String(baseText).includes(emNum) ? `${baseText} Emergency line: ${emNum}.` : baseText,
           },
         ])
       } else {

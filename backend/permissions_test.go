@@ -79,8 +79,8 @@ func TestPermissionsCatalogueAndPresets(t *testing.T) {
 	}
 	json.NewDecoder(resp.Body).Decode(&data)
 
-	if len(data.Permissions) != 9 {
-		t.Errorf("Expected 9 permissions, got %d", len(data.Permissions))
+	if len(data.Permissions) != 11 {
+		t.Errorf("Expected 11 permissions, got %d", len(data.Permissions))
 	}
 	if len(data.Presets["viewer"]) != 2 {
 		t.Errorf("Expected 2 permissions in viewer preset, got %d", len(data.Presets["viewer"]))

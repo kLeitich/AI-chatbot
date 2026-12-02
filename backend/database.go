@@ -180,7 +180,7 @@ func initDatabase(dbPath string, appEnv string) uint {
 		}
 	}
 
-	if err := db.AutoMigrate(&Tenant{}, &Branch{}, &Patient{}, &User{}, &Doctor{}, &ReasonOption{}, &Appointment{}, &ChatSession{}, &ChatwootProcessedMessage{}, &AuditLog{}, &UserPermission{}, &PasswordResetToken{}); err != nil {
+	if err := db.AutoMigrate(&Tenant{}, &Branch{}, &Patient{}, &User{}, &Doctor{}, &ReasonOption{}, &Appointment{}, &ChatSession{}, &ChatwootProcessedMessage{}, &AuditLog{}, &UserPermission{}, &PasswordResetToken{}, &Subscription{}, &CreditLot{}, &CreditLedger{}, &Payment{}, &Invoice{}, &BillingEvent{}, &BillingAlert{}, &JobLock{}); err != nil {
 		log.Fatalf("failed to migrate database: %v", err)
 	}
 

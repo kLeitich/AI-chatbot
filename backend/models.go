@@ -122,6 +122,7 @@ type Appointment struct {
 	ChatwootMessageID      *int      `json:"chatwoot_message_id,omitempty"`
 	Reminder24hSent        bool      `gorm:"column:reminder_24h_sent;default:false" json:"reminder_24h_sent"`
 	Reminder3hSent         bool      `gorm:"column:reminder_3h_sent;default:false" json:"reminder_3h_sent"`
+	StaffBooking           bool      `gorm:"-" json:"-"`
 	CreatedAt              time.Time `json:"created_at"`
 	UpdatedAt              time.Time `json:"updated_at"`
 }

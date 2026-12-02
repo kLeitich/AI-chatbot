@@ -7,7 +7,7 @@ import (
 )
 
 func TestGoogleCalendarEventSerialization(t *testing.T) {
-	loc := appLocation()
+	loc := getAppLocation()
 	startTime, err := time.ParseInLocation("2006-01-02 15:04", "2026-12-01 14:00", loc)
 	if err != nil {
 		t.Fatalf("Failed to parse start time: %v", err)
@@ -80,7 +80,7 @@ func TestGoogleFreeBusyResponseParsing(t *testing.T) {
 	t1, _ := time.Parse(time.RFC3339, cal.Busy[0].Start)
 	t2, _ := time.Parse(time.RFC3339, cal.Busy[1].Start)
 
-	loc := appLocation()
+	loc := getAppLocation()
 	slot1 := t1.In(loc).Format("15:04")
 	slot2 := t2.In(loc).Format("15:04")
 

@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gofiber/fiber/v2"
 	"gorm.io/gorm"
@@ -52,8 +53,12 @@ func chatHandler(c *fiber.Ctx) error {
 		return sendError(c, fiber.StatusNotFound, ErrCodeNotFound, "tenant not found")
 	}
 
-	if !tenant.BookingLinkEnabled {
-		return sendError(c, fiber.StatusForbidden, ErrCodeBookingDisabled, "Online booking is currently disabled for this clinic.")
+	messageText := strings.TrimSpace(req.Message)
+	if messageText == "" {
+		return fiber.NewError(fiber.StatusBadRequest, "message cannot be empty")
+	}
+	if len(messageText) > 1000 {
+		messageText = messageText[:1000]
 	}
 
 	// Validate session ID or generate a cryptographically secure 128-bit ID
@@ -69,19 +74,45 @@ func chatHandler(c *fiber.Ctx) error {
 
 	convKey := fmt.Sprintf("%s:%s", tenantSlug, sessionID)
 
+	// Emergency safety path runs FIRST and must NEVER depend on billing state or booking status
+	if isEmergency, category := DetectEmergency(messageText); isEmergency {
+		LogEmergencyDetected(tenantSlug, sessionID, category)
+		setConversation(convKey, ConversationState{})
+		emergencyNum := tenant.EmergencyNumber
+		if strings.TrimSpace(emergencyNum) == "" {
+			emergencyNum = "999"
+		}
+		return c.JSON(ChatResponse{
+			Reply:             EmergencyResponse(tenant, category),
+			SessionID:         sessionID,
+			Emergency:         true,
+			EmergencyCategory: string(category),
+			EmergencyNumber:   emergencyNum,
+		})
+	}
+
+	if !tenant.BookingLinkEnabled {
+		return sendError(c, fiber.StatusForbidden, ErrCodeBookingDisabled, "Online booking is currently disabled for this clinic.")
+	}
+
+	emergencyNum := strings.TrimSpace(tenant.EmergencyNumber)
+	if emergencyNum == "" {
+		emergencyNum = "999"
+	}
+	if allowed, creditCode, _ := CanTenantBookOnline(tenant.ID, time.Now().UTC()); !allowed {
+		return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
+			"code":             creditCode,
+			"message":          fmt.Sprintf("Online booking is unavailable, please call the clinic (%s).", emergencyNum),
+			"emergency_number": emergencyNum,
+		})
+	}
+
 	// Serialise handling per convKey so read-modify-write cannot race
 	unlockSession := acquireSessionLock(convKey)
 	defer unlockSession()
 
 	// Get conversation history
 	conv := getConversation(convKey)
-	messageText := strings.TrimSpace(req.Message)
-	if messageText == "" {
-		return fiber.NewError(fiber.StatusBadRequest, "message cannot be empty")
-	}
-	if len(messageText) > 1000 {
-		messageText = messageText[:1000]
-	}
 
 	// Seed draft context deterministically on first message only
 	if conv.LastUserMessage == "" && req.Context != nil {
@@ -100,24 +131,6 @@ func chatHandler(c *fiber.Ctx) error {
 		if req.Context.Source != nil {
 			conv.Draft.Source = sanitizeSource(*req.Context.Source)
 		}
-	}
-
-	// Emergency detector runs deterministic checks BEFORE any LLM call or state modification
-	if isEmergency, category := DetectEmergency(messageText); isEmergency {
-		LogEmergencyDetected(tenantSlug, sessionID, category)
-		// Clear session state and do not save draft
-		setConversation(convKey, ConversationState{})
-		emergencyNum := tenant.EmergencyNumber
-		if strings.TrimSpace(emergencyNum) == "" {
-			emergencyNum = "999"
-		}
-		return c.JSON(ChatResponse{
-			Reply:             EmergencyResponse(tenant, category),
-			SessionID:         sessionID,
-			Emergency:         true,
-			EmergencyCategory: string(category),
-			EmergencyNumber:   emergencyNum,
-		})
 	}
 
 	lowerMessage := strings.ToLower(messageText)
@@ -189,12 +202,22 @@ func chatHandler(c *fiber.Ctx) error {
 			}
 
 			var alts []string
+			unlockBilling := acquireTenantBillingLock(tenant.ID)
 			bErr := db.Transaction(func(tx *gorm.DB) error {
 				var err error
 				alts, err = bookSlot(tx, tenant.ID, &finalApp)
 				return err
 			})
+			unlockBilling()
 			if bErr != nil {
+				var creditErr *InsufficientCreditsError
+				if errors.As(bErr, &creditErr) {
+					return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
+						"code":             creditErr.Code,
+						"message":          fmt.Sprintf("Online booking is unavailable, please call the clinic (%s).", emergencyNum),
+						"emergency_number": emergencyNum,
+					})
+				}
 				altMsg := ""
 				if len(alts) > 0 {
 					altMsg = fmt.Sprintf(" Available times on %s with %s are: %s.", finalApp.Date, finalApp.Doctor, strings.Join(alts, ", "))
@@ -374,6 +397,11 @@ func createAppointment(c *fiber.Ctx) error {
 		return fiber.NewError(fiber.StatusBadRequest, "invalid appointment status")
 	}
 	in.TenantID = tenantID
+	in.StaffBooking = true
+	if in.Source == nil || strings.TrimSpace(*in.Source) == "" {
+		dashSrc := "dashboard"
+		in.Source = &dashSrc
+	}
 	if in.PatientName == "" || in.Doctor == "" || !isValidDate(in.Date) || !isValidTime(in.Time) {
 		return fiber.NewError(fiber.StatusBadRequest, "patient, doctor, valid date and time required")
 	}
@@ -433,6 +461,7 @@ func updateAppointment(c *fiber.Ctx) error {
 		}
 	}
 
+	prevStatus := ap.Status
 	if in.Status != "" {
 		if !isValidStatus(in.Status) {
 			return fiber.NewError(fiber.StatusBadRequest, "invalid appointment status")
@@ -468,7 +497,17 @@ func updateAppointment(c *fiber.Ctx) error {
 		err := db.Transaction(func(tx *gorm.DB) error {
 			var bErr error
 			alts, bErr = bookSlot(tx, tenantID, &ap)
-			return bErr
+			if bErr != nil {
+				return bErr
+			}
+			if prevStatus != StatusCancelled && ap.Status == StatusCancelled {
+				actor, _ := c.Locals("email").(string)
+				if actor == "" {
+					actor = "staff:dashboard"
+				}
+				return RefundCreditForCancellationTx(tx, &ap, actor, time.Now().UTC())
+			}
+			return nil
 		})
 		if err != nil {
 			if len(alts) > 3 {
@@ -481,7 +520,22 @@ func updateAppointment(c *fiber.Ctx) error {
 			})
 		}
 	} else {
-		if err := db.Save(&ap).Error; err != nil {
+		unlockBilling := acquireTenantBillingLock(tenantID)
+		saveErr := db.Transaction(func(tx *gorm.DB) error {
+			if err := tx.Save(&ap).Error; err != nil {
+				return err
+			}
+			if prevStatus != StatusCancelled && ap.Status == StatusCancelled {
+				actor, _ := c.Locals("email").(string)
+				if actor == "" {
+					actor = "staff:dashboard"
+				}
+				return RefundCreditForCancellationTx(tx, &ap, actor, time.Now().UTC())
+			}
+			return nil
+		})
+		unlockBilling()
+		if saveErr != nil {
 			return fiber.NewError(fiber.StatusInternalServerError, "failed to update")
 		}
 	}
@@ -1549,10 +1603,17 @@ func getTenantPublicConfigHandler(c *fiber.Ctx) error {
 		emergNum = "999"
 	}
 
+	bookingEnabled := tenant.BookingLinkEnabled
+	if bookingEnabled {
+		if allowed, _, _ := CanTenantBookOnline(tenant.ID, time.Now().UTC()); !allowed {
+			bookingEnabled = false
+		}
+	}
+
 	return c.JSON(TenantPublicConfigResponse{
 		Name:                tenant.Name,
 		Slug:                tenant.Slug,
-		BookingEnabled:      tenant.BookingLinkEnabled,
+		BookingEnabled:      bookingEnabled,
 		EmergencyNumber:     emergNum,
 		PrivacyURL:          tenant.PrivacyURL,
 		AllowedEmbedOrigins: tenant.GetAllowedEmbedOrigins(),

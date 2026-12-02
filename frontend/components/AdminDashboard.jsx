@@ -14,6 +14,7 @@ import IntegrationsSettings from './IntegrationsSettings'
 import AppointmentListView from './AppointmentListView'
 import DoctorManagement from './DoctorManagement'
 import ClinicOnboarding from './ClinicOnboarding'
+import BillingTab from './BillingTab'
 
 function extractErrorInfo(err) {
   if (!err) return null
@@ -41,8 +42,9 @@ export default function AdminDashboard({ tenant = 'default' }) {
     }
   }, [])
 
-  // Onboarding state (for all clinics)
+  // Onboarding & billing summary state (for all clinics)
   const [onboardingStatus, setOnboardingStatus] = useState(null)
+  const [billingSummary, setBillingSummary] = useState(null)
   const onboardingDismissedRef = useRef(false)
   const hasAutoOpenedOnboardingRef = useRef(false)
   const recentlySyncedDoctorsRef = useRef(false)
@@ -221,7 +223,9 @@ export default function AdminDashboard({ tenant = 'default' }) {
   const canAccessSetup = can('reasons.manage') || can('settings.manage')
   const canManageSettings = can('settings.manage')
   const canAccessAudit = isTenantAdmin
+  const canViewBilling = isTenantAdmin || can('billing.view')
   const canAccessOnboarding = isTenantAdmin || canManageSettings || can('doctors.manage')
+  const isAccountSuspended = Boolean(billingSummary?.billing_enabled && billingSummary?.status === 'suspended')
 
   const loadDoctors = useCallback(async () => {
     try {
@@ -292,6 +296,23 @@ export default function AdminDashboard({ tenant = 'default' }) {
   useEffect(() => {
     loadOnboardingStatus()
   }, [loadOnboardingStatus])
+
+  const loadBillingSummary = useCallback(async () => {
+    if (!canViewBilling) return
+    try {
+      const res = await api.get(`/t/${tenant}/admin/billing`)
+      const data = res?.data
+      if (data && typeof data === 'object' && !Array.isArray(data) && typeof data.status === 'string') {
+        setBillingSummary(data)
+      }
+    } catch {
+      // ignore if billing endpoint is absent in unit test mocks
+    }
+  }, [tenant, canViewBilling])
+
+  useEffect(() => {
+    loadBillingSummary()
+  }, [loadBillingSummary])
 
   const filtered = useMemo(() => {
     const match = (val, q) => String(val || '').toLowerCase().includes(String(q || '').toLowerCase())
@@ -486,7 +507,7 @@ export default function AdminDashboard({ tenant = 'default' }) {
       <div className="max-w-7xl mx-auto p-4 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-3 w-full">
-            {view !== 'team' && view !== 'setup' && view !== 'share' && view !== 'audit' && view !== 'doctors' && view !== 'onboarding' && canCreateAppointments && (
+            {view !== 'team' && view !== 'setup' && view !== 'share' && view !== 'audit' && view !== 'doctors' && view !== 'onboarding' && view !== 'billing' && canCreateAppointments && !isAccountSuspended && (
               <button className="px-3 py-1.5 rounded bg-blue-600 text-white font-medium text-sm whitespace-nowrap shrink-0" onClick={onAddFromTable}>
                 + New Appointment
               </button>
@@ -637,6 +658,27 @@ export default function AdminDashboard({ tenant = 'default' }) {
                   </button>
                 </>
               )}
+
+              {canViewBilling ? (
+                <button
+                  type="button"
+                  className={`px-3 py-1 text-sm font-medium ${view === 'billing' ? 'bg-blue-600 text-white' : 'bg-white text-slate-700'}`}
+                  onClick={() => setView('billing')}
+                >
+                  Billing
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled
+                  title="Requires billing.view permission"
+                  aria-label="Billing (Locked - Requires billing.view permission)"
+                  data-testid="tab-billing-locked"
+                  className="px-3 py-1 text-sm font-medium bg-slate-100 text-slate-400 cursor-not-allowed inline-flex items-center gap-1 opacity-75"
+                >
+                  Billing 🔒
+                </button>
+              )}
             </div>
 
             {view === 'calendar' && (
@@ -648,6 +690,37 @@ export default function AdminDashboard({ tenant = 'default' }) {
             )}
           </div>
         </div>
+
+        {isAccountSuspended && !loadError && (
+          <div role="alert" className="bg-red-50 border border-red-200 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-red-900">
+            <div>
+              <span className="font-bold">Account Suspended (Read-Only):</span>{' '}
+              Your clinic subscription is suspended due to non-payment. Dashboard actions are read-only until settled.
+            </div>
+            {canViewBilling && (
+              <button
+                type="button"
+                onClick={() => setView('billing')}
+                className="px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white font-semibold"
+              >
+                View Billing
+              </button>
+            )}
+          </div>
+        )}
+
+        {!isAccountSuspended && billingSummary?.billing_enabled && Array.isArray(billingSummary.alerts) && billingSummary.alerts.length > 0 && view !== 'billing' && canViewBilling && !loadError && (
+          <div className="bg-amber-50 border border-amber-200 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-900">
+            <div className="font-medium">{billingSummary.alerts[0].message}</div>
+            <button
+              type="button"
+              onClick={() => setView('billing')}
+              className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold"
+            >
+              View Billing
+            </button>
+          </div>
+        )}
 
         {onboardingStatus && !onboardingStatus.onboarding_completed && view !== 'onboarding' && canAccessOnboarding && !loadError && (
           <div className="bg-blue-50 border border-blue-200 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
@@ -774,6 +847,8 @@ export default function AdminDashboard({ tenant = 'default' }) {
           <IntegrationsSettings tenant={tenant} />
         ) : view === 'audit' ? (
           <AuditLogTable tenant={tenant} />
+        ) : view === 'billing' ? (
+          <BillingTab tenant={tenant} />
         ) : (
           <>
             {(view === 'table' || view === 'list') && (

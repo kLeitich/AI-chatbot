@@ -484,7 +484,10 @@ func validateClerkToken(tokStr string, tenantSlug string, companyName string) (*
 				if err := tx.Create(&newUser).Error; err != nil {
 					return err
 				}
-				return assignUserPermissions(tx, newUser.ID, AllPermissions)
+				if err := assignUserPermissions(tx, newUser.ID, AllPermissions); err != nil {
+					return err
+				}
+				return GrantSignupCreditsIfEnabledTx(tx, newTenant.ID, "system:clerk_signup")
 			}); err != nil {
 				return nil, false, fmt.Errorf("failed to create admin user: %w", err)
 			}
