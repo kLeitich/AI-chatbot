@@ -195,6 +195,17 @@ func main() {
 		},
 	})
 
+	darajaWebhookLimiter := limiter.New(limiter.Config{
+		Max:        120,
+		Expiration: 1 * time.Minute,
+		KeyGenerator: func(c *fiber.Ctx) string {
+			return c.IP()
+		},
+		LimitReached: func(c *fiber.Ctx) error {
+			return fiber.NewError(fiber.StatusTooManyRequests, "Too many webhook requests.")
+		},
+	})
+
 	// CORS Configuration: support comma-separated origins, localhost, *.booka.co.ke, and *.vercel.app
 	rawFrontendURL := getEnv("FRONTEND_URL", "http://localhost:3000")
 	rawAllowedOrigins := getEnv("ALLOWED_ORIGINS", "")
@@ -235,6 +246,9 @@ func main() {
 
 	// Webhooks
 	app.Post("/webhooks/chatwoot", chatwootWebhookHandler)
+	app.Post("/webhooks/mpesa/stk/:token", darajaWebhookLimiter, darajaSTKCallbackHandler)
+	app.Post("/webhooks/mpesa/c2b/validation/:token", darajaWebhookLimiter, darajaC2BValidationHandler)
+	app.Post("/webhooks/mpesa/c2b/confirmation/:token", darajaWebhookLimiter, darajaC2BConfirmationHandler)
 
 	// Platform admin endpoints (strictly read-only views + single billing adjust route)
 	registerPlatformRoutes(app)
@@ -283,8 +297,12 @@ func main() {
 	billing.Get("/", requirePermission(PermBillingView), getTenantBillingHandler)
 	billing.Get("/catalog", requirePermission(PermBillingView), getBillingCatalogHandler)
 	billing.Get("/payments", requirePermission(PermBillingView), listTenantPaymentsHandler)
+	billing.Get("/payments/:id", requirePermission(PermBillingView), getTenantPaymentStatusHandler)
 	billing.Get("/invoices", requirePermission(PermBillingView), listTenantInvoicesHandler)
 	billing.Post("/alerts/:id/dismiss", requirePermission(PermBillingView), dismissBillingAlertHandler)
+	billing.Post("/checkout/mpesa", requirePermission(PermBillingManage), initiateMpesaCheckoutHandler)
+	billing.Post("/ratiba", requirePermission(PermBillingManage), initiateDarajaRatibaHandler)
+	billing.Post("/c2b/register", requirePermission(PermBillingManage), registerDarajaC2BHandler)
 
 	// Start background reminder & daily billing schedulers
 	startAppointmentReminderWorker()
@@ -331,6 +349,8 @@ func registerPlatformRoutes(app *fiber.App) {
 	platform.Get("/appointments", listPlatformAppointments)
 	platform.Get("/audit", listPlatformAuditLogs)
 	platform.Get("/billing/tenants", listPlatformBillingTenantsHandler)
+	platform.Get("/billing/payments", listPlatformBillingPaymentsHandler)
+	platform.Get("/billing/unallocated", listPlatformUnallocatedPaymentsHandler)
 	platform.Post("/billing/tenants/:id/adjust", platformBillingAdjustHandler)
 }
 

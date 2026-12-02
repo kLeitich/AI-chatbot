@@ -1,0 +1,535 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	DarajaSandboxBaseURL    = "https://sandbox.safaricom.co.ke"
+	DarajaProductionBaseURL = "https://api.safaricom.co.ke"
+)
+
+// DarajaProvider implements PaymentProvider for Safaricom M-Pesa Daraja (STK Push, STK Query, C2B, Ratiba).
+type DarajaProvider struct {
+	BaseURL         string
+	ConsumerKey     string
+	ConsumerSecret  string
+	ShortCode       string
+	Passkey         string
+	CallbackBaseURL string
+	CallbackToken   string
+	HTTPClient      *http.Client
+
+	tokenMu     sync.Mutex
+	accessToken string
+	expiresAt   time.Time
+}
+
+var (
+	defaultDarajaMu       sync.Mutex
+	defaultDarajaInstance *DarajaProvider
+)
+
+// getDarajaProvider returns a singleton DarajaProvider initialized from environment variables.
+// Note: if base env changes across tests, ResetDarajaProviderForTest resets the cached instance/token.
+func getDarajaProvider() *DarajaProvider {
+	defaultDarajaMu.Lock()
+	defer defaultDarajaMu.Unlock()
+
+	env := strings.ToLower(strings.TrimSpace(os.Getenv("DARAJA_ENV")))
+	base := DarajaSandboxBaseURL
+	if env == "production" {
+		base = DarajaProductionBaseURL
+	}
+	if override := strings.TrimSpace(os.Getenv("DARAJA_BASE_URL")); override != "" {
+		base = strings.TrimRight(override, "/")
+	}
+
+	if defaultDarajaInstance != nil && defaultDarajaInstance.BaseURL == base &&
+		defaultDarajaInstance.ShortCode == strings.TrimSpace(os.Getenv("DARAJA_SHORTCODE")) &&
+		defaultDarajaInstance.ConsumerKey == strings.TrimSpace(os.Getenv("DARAJA_CONSUMER_KEY")) {
+		return defaultDarajaInstance
+	}
+
+	defaultDarajaInstance = &DarajaProvider{
+		BaseURL:         base,
+		ConsumerKey:     strings.TrimSpace(os.Getenv("DARAJA_CONSUMER_KEY")),
+		ConsumerSecret:  strings.TrimSpace(os.Getenv("DARAJA_CONSUMER_SECRET")),
+		ShortCode:       strings.TrimSpace(os.Getenv("DARAJA_SHORTCODE")),
+		Passkey:         strings.TrimSpace(os.Getenv("DARAJA_PASSKEY")),
+		CallbackBaseURL: strings.TrimRight(strings.TrimSpace(os.Getenv("DARAJA_CALLBACK_BASE_URL")), "/"),
+		CallbackToken:   strings.TrimSpace(os.Getenv("DARAJA_CALLBACK_TOKEN")),
+		HTTPClient:      &http.Client{Timeout: 10 * time.Second},
+	}
+	return defaultDarajaInstance
+}
+
+func resetDarajaProviderCache() {
+	defaultDarajaMu.Lock()
+	defaultDarajaInstance = nil
+	defaultDarajaMu.Unlock()
+}
+
+func (d *DarajaProvider) Name() string {
+	return PaymentProviderDaraja
+}
+
+func (d *DarajaProvider) httpClient() *http.Client {
+	if d.HTTPClient != nil {
+		return d.HTTPClient
+	}
+	return &http.Client{Timeout: 10 * time.Second}
+}
+
+func (d *DarajaProvider) stkPassword(timestamp string) string {
+	raw := d.ShortCode + d.Passkey + timestamp
+	return base64.StdEncoding.EncodeToString([]byte(raw))
+}
+
+func (d *DarajaProvider) nairobiTimestamp() string {
+	return nowInAppLocation().Format("20060102150405")
+}
+
+// GetAccessToken returns a cached OAuth access token or fetches a fresh one until shortly before expiry.
+func (d *DarajaProvider) GetAccessToken(ctx context.Context) (string, error) {
+	d.tokenMu.Lock()
+	defer d.tokenMu.Unlock()
+
+	now := time.Now().UTC()
+	if d.accessToken != "" && now.Add(60*time.Second).Before(d.expiresAt) {
+		return d.accessToken, nil
+	}
+
+	if d.ConsumerKey == "" || d.ConsumerSecret == "" {
+		return "", fmt.Errorf("daraja consumer key/secret not configured")
+	}
+
+	endpoint := strings.TrimRight(d.BaseURL, "/") + "/oauth/v1/generate?grant_type=client_credentials"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return "", err
+	}
+	creds := base64.StdEncoding.EncodeToString([]byte(d.ConsumerKey + ":" + d.ConsumerSecret))
+	req.Header.Set("Authorization", "Basic "+creds)
+
+	resp, err := d.httpClient().Do(req)
+	if err != nil {
+		return "", fmt.Errorf("daraja oauth request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", fmt.Errorf("daraja oauth failed with HTTP %d", resp.StatusCode)
+	}
+
+	var parsed struct {
+		AccessToken string `json:"access_token"`
+		ExpiresIn   string `json:"expires_in"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil || strings.TrimSpace(parsed.AccessToken) == "" {
+		return "", fmt.Errorf("invalid daraja oauth token response")
+	}
+
+	ttlSec, err := strconv.Atoi(strings.TrimSpace(parsed.ExpiresIn))
+	if err != nil || ttlSec <= 0 {
+		ttlSec = 3599
+	}
+
+	d.accessToken = parsed.AccessToken
+	d.expiresAt = now.Add(time.Duration(ttlSec) * time.Second)
+	return d.accessToken, nil
+}
+
+// Initiate triggers an M-Pesa Express (STK Push) payment request.
+func (d *DarajaProvider) Initiate(ctx context.Context, input InitiateCheckoutInput) (InitiateCheckoutResult, error) {
+	normPhone, err := NormalizeKenyanPhone(input.Phone)
+	if err != nil {
+		return InitiateCheckoutResult{}, err
+	}
+	if input.Payment.AmountKES <= 0 {
+		return InitiateCheckoutResult{}, fmt.Errorf("amount must be positive integer KES")
+	}
+
+	token, err := d.GetAccessToken(ctx)
+	if err != nil {
+		return InitiateCheckoutResult{}, err
+	}
+
+	ts := d.nairobiTimestamp()
+	callbackURL := input.CallbackURL
+	if callbackURL == "" {
+		callbackURL = fmt.Sprintf("%s/webhooks/mpesa/stk/%s", d.CallbackBaseURL, d.CallbackToken)
+	}
+	accountRef := input.Tenant.Slug
+	if accountRef == "" {
+		accountRef = fmt.Sprintf("TENANT-%d", input.Tenant.ID)
+	}
+	if len(accountRef) > 12 {
+		accountRef = accountRef[:12]
+	}
+	desc := strings.TrimSpace(input.Description)
+	if desc == "" {
+		desc = "Booka Credits"
+	}
+	if len(desc) > 13 {
+		desc = desc[:13]
+	}
+
+	payload := map[string]interface{}{
+		"BusinessShortCode": d.ShortCode,
+		"Password":          d.stkPassword(ts),
+		"Timestamp":         ts,
+		"TransactionType":   "CustomerPayBillOnline",
+		"Amount":            input.Payment.AmountKES,
+		"PartyA":            normPhone,
+		"PartyB":            d.ShortCode,
+		"PhoneNumber":       normPhone,
+		"CallBackURL":       callbackURL,
+		"AccountReference":  accountRef,
+		"TransactionDesc":   desc,
+	}
+
+	rawPayload, err := json.Marshal(payload)
+	if err != nil {
+		return InitiateCheckoutResult{}, err
+	}
+
+	endpoint := strings.TrimRight(d.BaseURL, "/") + "/mpesa/stkpush/v1/processrequest"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(rawPayload))
+	if err != nil {
+		return InitiateCheckoutResult{}, err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := d.httpClient().Do(req)
+	if err != nil {
+		return InitiateCheckoutResult{}, fmt.Errorf("daraja stk push failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	respBytes, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return InitiateCheckoutResult{}, fmt.Errorf("daraja stk push rejected with HTTP %d", resp.StatusCode)
+	}
+
+	var parsed struct {
+		MerchantRequestID   string `json:"MerchantRequestID"`
+		CheckoutRequestID   string `json:"CheckoutRequestID"`
+		ResponseCode        string `json:"ResponseCode"`
+		ResponseDescription string `json:"ResponseDescription"`
+		CustomerMessage     string `json:"CustomerMessage"`
+	}
+	if err := json.Unmarshal(respBytes, &parsed); err != nil {
+		return InitiateCheckoutResult{}, fmt.Errorf("invalid daraja stk push response")
+	}
+	if parsed.ResponseCode != "0" || strings.TrimSpace(parsed.CheckoutRequestID) == "" {
+		return InitiateCheckoutResult{}, fmt.Errorf("daraja stk push error (%s): %s", parsed.ResponseCode, parsed.ResponseDescription)
+	}
+
+	return InitiateCheckoutResult{
+		ProviderRef:     parsed.CheckoutRequestID,
+		CustomerMessage: parsed.CustomerMessage,
+		Status:          PaymentStatusPending,
+	}, nil
+}
+
+// Verify checks STK Push transaction state directly with Daraja STK Push Query.
+func (d *DarajaProvider) Verify(ctx context.Context, checkoutRequestID string) (VerifyPaymentResult, error) {
+	if strings.TrimSpace(checkoutRequestID) == "" {
+		return VerifyPaymentResult{}, fmt.Errorf("missing checkout request id")
+	}
+
+	token, err := d.GetAccessToken(ctx)
+	if err != nil {
+		return VerifyPaymentResult{}, err
+	}
+
+	ts := d.nairobiTimestamp()
+	payload := map[string]interface{}{
+		"BusinessShortCode": d.ShortCode,
+		"Password":          d.stkPassword(ts),
+		"Timestamp":         ts,
+		"CheckoutRequestID": checkoutRequestID,
+	}
+	rawPayload, _ := json.Marshal(payload)
+
+	endpoint := strings.TrimRight(d.BaseURL, "/") + "/mpesa/stkpushquery/v1/query"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(rawPayload))
+	if err != nil {
+		return VerifyPaymentResult{}, err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := d.httpClient().Do(req)
+	if err != nil {
+		return VerifyPaymentResult{}, fmt.Errorf("daraja stk query failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	respBytes, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return VerifyPaymentResult{Status: PaymentStatusPending}, fmt.Errorf("daraja stk query HTTP %d", resp.StatusCode)
+	}
+
+	var parsed struct {
+		ResponseCode        string      `json:"ResponseCode"`
+		ResponseDescription string      `json:"ResponseDescription"`
+		MerchantRequestID   string      `json:"MerchantRequestID"`
+		CheckoutRequestID   string      `json:"CheckoutRequestID"`
+		ResultCode          interface{} `json:"ResultCode"`
+		ResultDesc          string      `json:"ResultDesc"`
+		Amount              interface{} `json:"Amount"`
+		MpesaReceiptNumber  string      `json:"MpesaReceiptNumber"`
+		ErrorCode           string      `json:"errorCode"`
+		ErrorMessage        string      `json:"errorMessage"`
+	}
+	if err := json.Unmarshal(respBytes, &parsed); err != nil {
+		return VerifyPaymentResult{}, fmt.Errorf("invalid daraja stk query response")
+	}
+
+	if parsed.ErrorCode != "" {
+		// Safaricom returns errorCode 500.001.1001 while transaction is still in progress
+		return VerifyPaymentResult{
+			Status:     PaymentStatusPending,
+			ResultCode: parsed.ErrorCode,
+			ResultDesc: parsed.ErrorMessage,
+		}, nil
+	}
+
+	resCodeStr := stringifyJSONCode(parsed.ResultCode)
+	if resCodeStr == "" {
+		return VerifyPaymentResult{
+			Status:     PaymentStatusPending,
+			ResultDesc: parsed.ResponseDescription,
+		}, nil
+	}
+
+	amt, hasAmt := parseIntAmount(parsed.Amount)
+	status, friendlyDesc := mapDarajaResultCode(resCodeStr, parsed.ResultDesc)
+
+	return VerifyPaymentResult{
+		Status:        status,
+		AmountKES:     amt,
+		HasAmount:     hasAmt,
+		Currency:      "KES",
+		ReceiptNumber: strings.TrimSpace(parsed.MpesaReceiptNumber),
+		ResultCode:    resCodeStr,
+		ResultDesc:    friendlyDesc,
+	}, nil
+}
+
+// HandleCallback parses Safaricom's STK Push callback JSON into a normalized CallbackEvent.
+func (d *DarajaProvider) HandleCallback(rawBody []byte) (CallbackEvent, error) {
+	var body struct {
+		Body struct {
+			StkCallback struct {
+				MerchantRequestID string `json:"MerchantRequestID"`
+				CheckoutRequestID string `json:"CheckoutRequestID"`
+				ResultCode        int    `json:"ResultCode"`
+				ResultDesc        string `json:"ResultDesc"`
+				CallbackMetadata  *struct {
+					Item []struct {
+						Name  string      `json:"Name"`
+						Value interface{} `json:"Value"`
+					} `json:"Item"`
+				} `json:"CallbackMetadata"`
+			} `json:"stkCallback"`
+		} `json:"Body"`
+	}
+	if err := json.Unmarshal(rawBody, &body); err != nil {
+		return CallbackEvent{}, fmt.Errorf("invalid stk callback payload: %w", err)
+	}
+	cb := body.Body.StkCallback
+	if strings.TrimSpace(cb.CheckoutRequestID) == "" {
+		return CallbackEvent{}, fmt.Errorf("missing CheckoutRequestID in stk callback")
+	}
+
+	ev := CallbackEvent{
+		EventID:     cb.CheckoutRequestID,
+		EventType:   "stk_callback",
+		ProviderRef: strings.TrimSpace(cb.CheckoutRequestID),
+		ResultCode:  strconv.Itoa(cb.ResultCode),
+		ResultDesc:  strings.TrimSpace(cb.ResultDesc),
+		Success:     cb.ResultCode == 0,
+	}
+
+	if cb.CallbackMetadata != nil {
+		for _, item := range cb.CallbackMetadata.Item {
+			switch item.Name {
+			case "Amount":
+				if amt, ok := parseIntAmount(item.Value); ok {
+					ev.AmountKES = amt
+					ev.HasAmount = true
+				}
+			case "MpesaReceiptNumber":
+				if s, ok := item.Value.(string); ok {
+					ev.ReceiptNumber = strings.TrimSpace(s)
+				}
+			}
+		}
+	}
+
+	return ev, nil
+}
+
+// RegisterC2BUrls registers validation and confirmation URLs for Paybill C2B fallback.
+func (d *DarajaProvider) RegisterC2BUrls(ctx context.Context, confirmationURL, validationURL string) error {
+	token, err := d.GetAccessToken(ctx)
+	if err != nil {
+		return err
+	}
+
+	payload := map[string]interface{}{
+		"ShortCode":       d.ShortCode,
+		"ResponseType":    "Completed",
+		"ConfirmationURL": confirmationURL,
+		"ValidationURL":   validationURL,
+	}
+	raw, _ := json.Marshal(payload)
+
+	endpoint := strings.TrimRight(d.BaseURL, "/") + "/mpesa/c2b/v1/registerurl"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(raw))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := d.httpClient().Do(req)
+	if err != nil {
+		return fmt.Errorf("c2b registerurl request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("c2b registerurl failed with HTTP %d", resp.StatusCode)
+	}
+	return nil
+}
+
+// InitiateRatibaStandingOrder attempts to establish a monthly M-Pesa Ratiba standing order.
+// Callers must fall back to standard STK push renewals if this fails or is unsupported on the shortcode.
+func (d *DarajaProvider) InitiateRatibaStandingOrder(ctx context.Context, tenant Tenant, plan BillingPlan, phone string, callbackURL string) error {
+	normPhone, err := NormalizeKenyanPhone(phone)
+	if err != nil {
+		return err
+	}
+	token, err := d.GetAccessToken(ctx)
+	if err != nil {
+		return err
+	}
+
+	loc := getAppLocation()
+	start := time.Now().In(loc)
+	end := start.AddDate(1, 0, 0)
+	orderName := fmt.Sprintf("Booka-%s-%s", tenant.Slug, plan.ID)
+	if len(orderName) > 30 {
+		orderName = orderName[:30]
+	}
+
+	payload := map[string]interface{}{
+		"StandingOrderName":           orderName,
+		"BusinessShortCode":           d.ShortCode,
+		"TransactionType":             "Standing Order Customer Pay Bill",
+		"Amount":                      strconv.Itoa(plan.PriceKES),
+		"PartyA":                      normPhone,
+		"ReceiverPartyIdentifierType": "4",
+		"CallBackURL":                 callbackURL,
+		"AccountReference":            tenant.Slug,
+		"TransactionDesc":             "Monthly Plan",
+		"Frequency":                   "4", // Monthly
+		"StartDate":                   start.Format("20060102"),
+		"EndDate":                     end.Format("20060102"),
+	}
+	raw, _ := json.Marshal(payload)
+
+	endpoint := strings.TrimRight(d.BaseURL, "/") + "/standingorder/v1/createStandingOrderExternal"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(raw))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := d.httpClient().Do(req)
+	if err != nil {
+		log.Printf("[DARAJA RATIBA] Standing order rejected/unreachable for tenant=%d; falling back to STK renewals: %v", tenant.ID, err)
+		return err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		log.Printf("[DARAJA RATIBA] Standing order HTTP %d for tenant=%d; falling back to STK renewals", resp.StatusCode, tenant.ID)
+		return fmt.Errorf("ratiba rejected with HTTP %d", resp.StatusCode)
+	}
+	return nil
+}
+
+func mapDarajaResultCode(code string, rawDesc string) (status string, desc string) {
+	c := strings.TrimSpace(code)
+	switch c {
+	case "0":
+		return PaymentStatusSucceeded, "Payment confirmed"
+	case "1":
+		return PaymentStatusFailed, "Insufficient funds"
+	case "1032":
+		return PaymentStatusFailed, "Cancelled by user"
+	case "1037":
+		return PaymentStatusFailed, "Request timed out"
+	case "2001":
+		return PaymentStatusFailed, "Wrong M-Pesa PIN"
+	default:
+		if strings.TrimSpace(rawDesc) != "" {
+			return PaymentStatusFailed, fmt.Sprintf("Payment failed (code %s): %s", c, strings.TrimSpace(rawDesc))
+		}
+		return PaymentStatusFailed, fmt.Sprintf("Payment failed (code %s)", c)
+	}
+}
+
+func stringifyJSONCode(v interface{}) string {
+	switch val := v.(type) {
+	case string:
+		return strings.TrimSpace(val)
+	case float64:
+		return strconv.Itoa(int(val))
+	case int:
+		return strconv.Itoa(val)
+	default:
+		return ""
+	}
+}
+
+func parseIntAmount(v interface{}) (int, bool) {
+	switch val := v.(type) {
+	case float64:
+		return int(val), true
+	case int:
+		return val, true
+	case string:
+		clean := strings.TrimSpace(val)
+		if clean == "" {
+			return 0, false
+		}
+		if f, err := strconv.ParseFloat(clean, 64); err == nil {
+			return int(f), true
+		}
+		return 0, false
+	default:
+		return 0, false
+	}
+}

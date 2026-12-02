@@ -1,11 +1,13 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -776,16 +778,314 @@ func expireRemainingPlanLotsTx(tx *gorm.DB, tenantID uint, periodEnd time.Time) 
 
 func startDailyBillingWorker() {
 	go func() {
-		ticker := time.NewTicker(24 * time.Hour)
-		defer ticker.Stop()
+		dailyTicker := time.NewTicker(24 * time.Hour)
+		pendingTicker := time.NewTicker(1 * time.Minute)
+		defer dailyTicker.Stop()
+		defer pendingTicker.Stop()
 
 		if isBillingEnabled() {
 			_ = RunDailyBillingJob(time.Now().UTC())
+			if isDarajaEnabled() {
+				_ = RunDarajaSubscriptionRenewals(time.Now().UTC(), getDarajaProvider())
+			}
 		}
-		for range ticker.C {
-			if isBillingEnabled() {
-				_ = RunDailyBillingJob(time.Now().UTC())
+		for {
+			select {
+			case <-dailyTicker.C:
+				if isBillingEnabled() {
+					_ = RunDailyBillingJob(time.Now().UTC())
+					if isDarajaEnabled() {
+						_ = RunDarajaSubscriptionRenewals(time.Now().UTC(), getDarajaProvider())
+					}
+				}
+			case <-pendingTicker.C:
+				if isBillingEnabled() && isDarajaEnabled() {
+					_ = VerifyPendingDarajaPayments(time.Now().UTC(), getDarajaProvider())
+				}
 			}
 		}
 	}()
+}
+
+// FulfillSucceededPaymentTx atomically marks a pending payment succeeded, grants pack/plan credits, and issues an invoice.
+func FulfillSucceededPaymentTx(tx *gorm.DB, paymentID uint, receiptNumber string, resultDesc string, actor string, now time.Time) (Payment, Invoice, error) {
+	nowUTC := now.UTC()
+	var payment Payment
+	q := tx.Where("id = ?", paymentID)
+	if isPostgresDB(tx) {
+		q = q.Clauses(clause.Locking{Strength: "UPDATE"})
+	}
+	if err := q.First(&payment).Error; err != nil {
+		return Payment{}, Invoice{}, err
+	}
+
+	if payment.Status != PaymentStatusPending {
+		var inv Invoice
+		_ = tx.Where("payment_id = ?", payment.ID).First(&inv).Error
+		inv.HydrateLines()
+		return payment, inv, nil
+	}
+
+	cleanReceipt := strings.TrimSpace(receiptNumber)
+	var receiptPtr *string
+	if cleanReceipt != "" {
+		receiptPtr = &cleanReceipt
+		var existingCnt int64
+		tx.Model(&Payment{}).Where("receipt_number = ? AND id <> ?", cleanReceipt, payment.ID).Count(&existingCnt)
+		if existingCnt > 0 {
+			return payment, Invoice{}, fmt.Errorf("duplicate payment receipt %s", cleanReceipt)
+		}
+	}
+
+	res := tx.Model(&Payment{}).
+		Where("id = ? AND status = ?", payment.ID, PaymentStatusPending).
+		Updates(map[string]interface{}{
+			"status":         PaymentStatusSucceeded,
+			"receipt_number": receiptPtr,
+			"result_code":    "0",
+			"result_desc":    resultDesc,
+		})
+	if res.Error != nil {
+		return Payment{}, Invoice{}, res.Error
+	}
+	if res.RowsAffected == 0 {
+		return payment, Invoice{}, nil
+	}
+	payment.Status = PaymentStatusSucceeded
+	payment.ReceiptNumber = receiptPtr
+	payment.ResultCode = "0"
+	payment.ResultDesc = resultDesc
+
+	var lines []InvoiceLine
+	idemKey := fmt.Sprintf("grant:payment:%d", payment.ID)
+
+	switch payment.Kind {
+	case PaymentKindPack:
+		pack, ok := FindCreditPack(payment.Item)
+		if !ok {
+			return payment, Invoice{}, fmt.Errorf("unknown pack item %q", payment.Item)
+		}
+		if _, err := GrantCreditsTx(tx, payment.TenantID, LotSourcePack, pack.Credits, nowUTC.AddDate(0, pack.ExpiryMonths, 0), idemKey, actor, fmt.Sprintf("Purchased %s", pack.Name)); err != nil {
+			return payment, Invoice{}, err
+		}
+		lines = []InvoiceLine{{
+			Description: pack.Name,
+			Quantity:    1,
+			UnitKES:     pack.PriceKES,
+			TotalKES:    pack.PriceKES,
+		}}
+
+	case PaymentKindPlan:
+		plan, ok := FindBillingPlan(payment.Item)
+		if !ok || plan.ManualOnly {
+			return payment, Invoice{}, fmt.Errorf("invalid online plan item %q", payment.Item)
+		}
+		sub, err := EnsureTenantSubscriptionTx(tx, payment.TenantID)
+		if err != nil {
+			return payment, Invoice{}, err
+		}
+		expireRemainingPlanLotsTx(tx, payment.TenantID, nowUTC)
+
+		periodEnd := nowUTC.AddDate(0, 1, 0)
+		if err := tx.Model(&Subscription{}).Where("id = ?", sub.ID).Updates(map[string]interface{}{
+			"plan":             plan.ID,
+			"status":           SubStatusActive,
+			"period_start":     nowUTC,
+			"period_end":       periodEnd,
+			"paid_until":       &periodEnd,
+			"past_due_since":   nil,
+			"renewal_attempts": 0,
+			"provider":         payment.Provider,
+			"provider_ref":     payment.ProviderRef,
+		}).Error; err != nil {
+			return payment, Invoice{}, err
+		}
+
+		if plan.MonthlyCredits > 0 {
+			if _, err := GrantCreditsTx(tx, payment.TenantID, LotSourcePlan, plan.MonthlyCredits, periodEnd, idemKey, actor, fmt.Sprintf("%s monthly plan credits", plan.Name)); err != nil {
+				return payment, Invoice{}, err
+			}
+		}
+		lines = []InvoiceLine{{
+			Description: fmt.Sprintf("%s Plan (Monthly)", plan.Name),
+			Quantity:    1,
+			UnitKES:     plan.PriceKES,
+			TotalKES:    plan.PriceKES,
+		}}
+	default:
+		return payment, Invoice{}, fmt.Errorf("unsupported payment kind %q", payment.Kind)
+	}
+
+	inv, err := IssueInvoiceForPaymentTx(tx, &payment, lines, nowUTC)
+	if err != nil {
+		return payment, Invoice{}, err
+	}
+
+	_ = tx.Create(&AuditLog{
+		At:          nowUTC,
+		ActorUserID: 0,
+		ActorRole:   actor,
+		TenantID:    payment.TenantID,
+		Action:      "succeed",
+		Entity:      "payment",
+		EntityID:    payment.ID,
+	}).Error
+	return payment, inv, nil
+}
+
+// VerifyPendingDarajaPayments reconciles pending M-Pesa Daraja STK payments older than 3 minutes via STK Query and marks unknown ones expired.
+func VerifyPendingDarajaPayments(now time.Time, provider PaymentProvider) error {
+	if db == nil || provider == nil {
+		return nil
+	}
+	nowUTC := now.UTC()
+	cutoff := nowUTC.Add(-3 * time.Minute)
+
+	var pending []Payment
+	if err := db.Where("provider = ? AND status = ? AND created_at <= ?", PaymentProviderDaraja, PaymentStatusPending, cutoff).
+		Find(&pending).Error; err != nil {
+		return err
+	}
+
+	for _, p := range pending {
+		if strings.TrimSpace(p.ProviderRef) == "" {
+			_ = db.Model(&Payment{}).Where("id = ? AND status = ?", p.ID, PaymentStatusPending).Updates(map[string]interface{}{
+				"status":      PaymentStatusExpired,
+				"result_desc": "Expired: missing CheckoutRequestID after 3 minutes",
+			}).Error
+			continue
+		}
+
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		vRes, err := provider.Verify(ctx, p.ProviderRef)
+		cancel()
+
+		unlock := acquireTenantBillingLock(p.TenantID)
+		if err != nil || vRes.Status == PaymentStatusPending {
+			_ = db.Model(&Payment{}).Where("id = ? AND status = ?", p.ID, PaymentStatusPending).Updates(map[string]interface{}{
+				"status":      PaymentStatusExpired,
+				"result_code": vRes.ResultCode,
+				"result_desc": "Expired: payment status unconfirmed after 3 minutes",
+			}).Error
+			unlock()
+			continue
+		}
+
+		if vRes.Status == PaymentStatusSucceeded {
+			if vRes.HasAmount && vRes.AmountKES != p.AmountKES {
+				_ = db.Model(&Payment{}).Where("id = ? AND status = ?", p.ID, PaymentStatusPending).Updates(map[string]interface{}{
+					"status":      PaymentStatusAmountMismatch,
+					"result_code": vRes.ResultCode,
+					"result_desc": fmt.Sprintf("Amount mismatch: expected %d KES, got %d KES", p.AmountKES, vRes.AmountKES),
+				}).Error
+				recordAuditLog(0, "daraja_reconcile", p.TenantID, "amount_mismatch", "payment", p.ID, "")
+			} else {
+				receipt := strings.TrimSpace(vRes.ReceiptNumber)
+				if receipt == "" {
+					receipt = "STK-" + p.ProviderRef
+				}
+				_ = db.Transaction(func(tx *gorm.DB) error {
+					_, _, fErr := FulfillSucceededPaymentTx(tx, p.ID, receipt, vRes.ResultDesc, "daraja_reconcile", nowUTC)
+					return fErr
+				})
+			}
+		} else {
+			_ = db.Model(&Payment{}).Where("id = ? AND status = ?", p.ID, PaymentStatusPending).Updates(map[string]interface{}{
+				"status":      PaymentStatusFailed,
+				"result_code": vRes.ResultCode,
+				"result_desc": vRes.ResultDesc,
+			}).Error
+		}
+		unlock()
+	}
+
+	return nil
+}
+
+// RunDarajaSubscriptionRenewals prompts STK Push renewals 3 days before due date and on/after due date (max 3 attempts), skipping subscriptions with active Ratiba.
+func RunDarajaSubscriptionRenewals(now time.Time, provider PaymentProvider) error {
+	if db == nil || provider == nil {
+		return nil
+	}
+	nowUTC := now.UTC()
+	todayStr := now.In(getAppLocation()).Format("2006-01-02")
+
+	var subs []Subscription
+	if err := db.Where("provider = ? AND plan IN ? AND status IN ? AND renewal_attempts < 3 AND ratiba_active = ?",
+		PaymentProviderDaraja,
+		[]string{"starter", "growth", "clinic"},
+		[]string{SubStatusActive, SubStatusPastDue},
+		false,
+	).Find(&subs).Error; err != nil {
+		return err
+	}
+
+	for _, sub := range subs {
+		if sub.PeriodEnd.IsZero() {
+			continue
+		}
+		// Trigger within 3 days before PeriodEnd or after PeriodEnd
+		untilDue := sub.PeriodEnd.Sub(nowUTC)
+		if untilDue > 3*24*time.Hour {
+			continue
+		}
+		// At most 1 attempt per calendar day
+		if sub.LastRenewalAttemptAt != nil && sub.LastRenewalAttemptAt.In(getAppLocation()).Format("2006-01-02") == todayStr {
+			continue
+		}
+
+		plan, ok := FindBillingPlan(sub.Plan)
+		if !ok || plan.PriceKES <= 0 {
+			continue
+		}
+
+		var tenant Tenant
+		if err := db.First(&tenant, sub.TenantID).Error; err != nil {
+			continue
+		}
+		normPhone, pErr := NormalizeKenyanPhone(tenant.Phone)
+		if pErr != nil {
+			continue
+		}
+
+		payment := Payment{
+			TenantID:    sub.TenantID,
+			Provider:    PaymentProviderDaraja,
+			Kind:        PaymentKindPlan,
+			Item:        plan.ID,
+			AmountKES:   plan.PriceKES,
+			Status:      PaymentStatusPending,
+			MaskedPhone: MaskPhoneNumber(normPhone),
+		}
+		if err := db.Create(&payment).Error; err != nil {
+			continue
+		}
+
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		initRes, err := provider.Initiate(ctx, InitiateCheckoutInput{
+			Tenant:      tenant,
+			Payment:     payment,
+			Phone:       normPhone,
+			Description: plan.Name + " Renew",
+		})
+		cancel()
+
+		attemptTime := nowUTC
+		_ = db.Model(&Subscription{}).Where("id = ?", sub.ID).Updates(map[string]interface{}{
+			"renewal_attempts":        gorm.Expr("renewal_attempts + 1"),
+			"last_renewal_attempt_at": &attemptTime,
+		}).Error
+
+		if err != nil {
+			_ = db.Model(&Payment{}).Where("id = ?", payment.ID).Updates(map[string]interface{}{
+				"status":      PaymentStatusFailed,
+				"result_desc": err.Error(),
+			}).Error
+			continue
+		}
+
+		_ = db.Model(&Payment{}).Where("id = ?", payment.ID).Update("provider_ref", initRes.ProviderRef).Error
+	}
+
+	return nil
 }

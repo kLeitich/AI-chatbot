@@ -1,5 +1,5 @@
 "use client"
-import React, { useEffect, useState, useCallback } from 'react'
+import React, { useEffect, useState, useCallback, useRef } from 'react'
 import api from '../lib/api'
 import { usePermissions } from '../context/PermissionContext'
 
@@ -10,7 +10,10 @@ const STATUS_BADGE = {
   cancelled: 'bg-slate-200 text-slate-700',
 }
 
-export default function BillingTab({ tenant = 'default' }) {
+const POLL_TIMEOUT_MS = 90000
+const POLL_INTERVAL_MS = 2000
+
+export default function BillingTab({ tenant = 'default', pollIntervalMs = POLL_INTERVAL_MS, pollTimeoutMs = POLL_TIMEOUT_MS }) {
   const { can, user } = usePermissions()
   const isTenantAdmin = user?.role === 'tenant_admin'
   const canViewBilling = isTenantAdmin || can('billing.view')
@@ -19,22 +22,44 @@ export default function BillingTab({ tenant = 'default' }) {
   const [billing, setBilling] = useState(null)
   const [catalog, setCatalog] = useState(null)
   const [invoices, setInvoices] = useState([])
+  const [payments, setPayments] = useState([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+
+  // M-Pesa Checkout & Polling State
+  const [checkoutTarget, setCheckoutTarget] = useState(null) // { kind: 'pack'|'plan', item: object }
+  const [mpesaPhone, setMpesaPhone] = useState('')
+  const [checkoutState, setCheckoutState] = useState('form') // 'form' | 'waiting' | 'succeeded' | 'failed' | 'timeout'
+  const [checkoutError, setCheckoutError] = useState('')
+  const [activePayment, setActivePayment] = useState(null)
+  const pollTimerRef = useRef(null)
+
+  const clearPollTimer = useCallback(() => {
+    if (pollTimerRef.current) {
+      clearTimeout(pollTimerRef.current)
+      pollTimerRef.current = null
+    }
+  }, [])
+
+  useEffect(() => {
+    return () => clearPollTimer()
+  }, [clearPollTimer])
 
   const loadBilling = useCallback(async () => {
     if (!canViewBilling) return
     setLoading(true)
     setError('')
     try {
-      const [sumRes, catRes, invRes] = await Promise.all([
+      const [sumRes, catRes, invRes, payRes] = await Promise.all([
         api.get(`/t/${tenant}/admin/billing`),
         api.get(`/t/${tenant}/admin/billing/catalog`),
         api.get(`/t/${tenant}/admin/billing/invoices`),
+        api.get(`/t/${tenant}/admin/billing/payments`).catch(() => ({ data: [] })),
       ])
       setBilling(sumRes.data || null)
       setCatalog(catRes.data || null)
       setInvoices(Array.isArray(invRes.data) ? invRes.data : [])
+      setPayments(Array.isArray(payRes.data) ? payRes.data : [])
     } catch (err) {
       setError(err?.response?.data?.message || 'Failed to load billing details')
     } finally {
@@ -56,6 +81,96 @@ export default function BillingTab({ tenant = 'default' }) {
       )
     } catch {
       // ignore dismiss error
+    }
+  }
+
+  const openCheckout = (kind, itemObj) => {
+    clearPollTimer()
+    setCheckoutTarget({ kind, item: itemObj })
+    setCheckoutState('form')
+    setCheckoutError('')
+    setActivePayment(null)
+  }
+
+  const closeCheckout = () => {
+    clearPollTimer()
+    setCheckoutTarget(null)
+    setCheckoutState('form')
+    setCheckoutError('')
+    setActivePayment(null)
+  }
+
+  const startPollingPayment = useCallback(
+    (paymentId, startedAt) => {
+      clearPollTimer()
+      const pollOnce = async () => {
+        if (Date.now() - startedAt >= pollTimeoutMs) {
+          setCheckoutState('timeout')
+          setCheckoutError('Timed out waiting for M-Pesa confirmation (90 seconds). Please retry if you did not complete the prompt.')
+          return
+        }
+        try {
+          const res = await api.get(`/t/${tenant}/admin/billing/payments/${paymentId}`)
+          const p = res?.data
+          if (p) {
+            setActivePayment(p)
+            if (p.status === 'succeeded') {
+              setCheckoutState('succeeded')
+              loadBilling()
+              return
+            }
+            if (p.status === 'failed' || p.status === 'amount_mismatch') {
+              setCheckoutState('failed')
+              setCheckoutError(p.result_desc || 'M-Pesa payment failed.')
+              loadBilling()
+              return
+            }
+            if (p.status === 'expired') {
+              setCheckoutState('timeout')
+              setCheckoutError(p.result_desc || 'Payment request expired.')
+              loadBilling()
+              return
+            }
+          }
+        } catch {
+          // continue polling until timeout
+        }
+        pollTimerRef.current = setTimeout(pollOnce, pollIntervalMs)
+      }
+      pollTimerRef.current = setTimeout(pollOnce, pollIntervalMs)
+    },
+    [tenant, clearPollTimer, loadBilling, pollIntervalMs, pollTimeoutMs]
+  )
+
+  const handleMpesaSubmit = async (e) => {
+    e.preventDefault()
+    if (!checkoutTarget) return
+    setCheckoutError('')
+
+    const cleanPhone = mpesaPhone.trim()
+    if (!cleanPhone) {
+      setCheckoutError('Please enter your M-Pesa phone number (e.g. 0712345678).')
+      return
+    }
+
+    setCheckoutState('waiting')
+    try {
+      const res = await api.post(`/t/${tenant}/admin/billing/checkout/mpesa`, {
+        kind: checkoutTarget.kind,
+        item: checkoutTarget.item.id,
+        phone: cleanPhone,
+      })
+      const data = res?.data || {}
+      setActivePayment(data)
+      if (data.payment_id) {
+        startPollingPayment(data.payment_id, Date.now())
+      } else {
+        setCheckoutState('failed')
+        setCheckoutError('No payment ID returned from checkout.')
+      }
+    } catch (err) {
+      setCheckoutState('failed')
+      setCheckoutError(err?.response?.data?.message || 'Failed to initiate M-Pesa STK Push')
     }
   }
 
@@ -97,7 +212,9 @@ export default function BillingTab({ tenant = 'default' }) {
   const ledger = Array.isArray(billing?.ledger) ? billing.ledger : []
   const packs = Array.isArray(catalog?.packs) ? catalog.packs : []
   const plans = Array.isArray(catalog?.plans) ? catalog.plans : []
-  const onlineCheckoutReady = Boolean(catalog?.daraja_enabled || catalog?.paystack_enabled)
+  const mpesaEnabled = Boolean(catalog?.daraja_enabled || catalog?.payment_options?.mpesa)
+  const cardEnabled = Boolean(catalog?.paystack_enabled || catalog?.payment_options?.card)
+  const onlineCheckoutReady = mpesaEnabled || cardEnabled
 
   return (
     <div className="space-y-6">
@@ -169,7 +286,7 @@ export default function BillingTab({ tenant = 'default' }) {
         </div>
       </div>
 
-      {/* Catalogue: Credit Packs & Monthly Plans (Buying disabled until Parts B & C) */}
+      {/* Catalogue: Credit Packs & Monthly Plans */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <div className="bg-white border rounded-xl p-5 shadow-sm space-y-3">
           <div className="flex items-center justify-between border-b pb-2">
@@ -197,14 +314,17 @@ export default function BillingTab({ tenant = 'default' }) {
                   <button
                     type="button"
                     disabled={!onlineCheckoutReady || !canManageBilling}
+                    onClick={() => openCheckout('pack', pack)}
                     title={
                       !onlineCheckoutReady
                         ? 'Payment providers will be enabled in Parts B and C'
-                        : 'Requires billing.manage permission'
+                        : !canManageBilling
+                          ? 'Requires billing.manage permission'
+                          : 'Pay with M-Pesa'
                     }
-                    className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 text-white disabled:bg-slate-200 disabled:text-slate-500 disabled:cursor-not-allowed"
+                    className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white disabled:bg-slate-200 disabled:text-slate-500 disabled:cursor-not-allowed"
                   >
-                    Buy Pack
+                    {mpesaEnabled ? 'Pay with M-Pesa' : 'Buy Pack'}
                   </button>
                 </div>
               </div>
@@ -235,14 +355,17 @@ export default function BillingTab({ tenant = 'default' }) {
                   <button
                     type="button"
                     disabled={pl.manual_only || !onlineCheckoutReady || !canManageBilling}
+                    onClick={() => openCheckout('plan', pl)}
                     title={
                       pl.manual_only
                         ? 'Contact support for Group plan setup'
                         : !onlineCheckoutReady
                           ? 'Payment providers will be enabled in Parts B and C'
-                          : 'Requires billing.manage permission'
+                          : !canManageBilling
+                            ? 'Requires billing.manage permission'
+                            : 'Subscribe with M-Pesa'
                     }
-                    className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-900 text-white disabled:bg-slate-200 disabled:text-slate-500 disabled:cursor-not-allowed"
+                    className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-900 hover:bg-slate-800 text-white disabled:bg-slate-200 disabled:text-slate-500 disabled:cursor-not-allowed"
                   >
                     {pl.manual_only ? 'Contact Sales' : 'Subscribe'}
                   </button>
@@ -252,6 +375,181 @@ export default function BillingTab({ tenant = 'default' }) {
           </div>
         </div>
       </div>
+
+      {/* M-Pesa STK Push Checkout & Polling Modal */}
+      {checkoutTarget && (
+        <div className="fixed inset-0 bg-black/50 grid place-items-center p-4 z-50">
+          <div className="bg-white rounded-2xl shadow-xl w-full max-w-md p-6 space-y-4">
+            <div className="flex items-center justify-between border-b pb-3">
+              <h3 className="text-base font-bold text-slate-900">
+                Pay with M-Pesa: {checkoutTarget.item.name}
+              </h3>
+              <button
+                type="button"
+                onClick={closeCheckout}
+                className="text-slate-400 hover:text-slate-600 text-sm font-bold"
+              >
+                ✕
+              </button>
+            </div>
+
+            {checkoutState === 'form' && (
+              <form onSubmit={handleMpesaSubmit} className="space-y-4">
+                <div className="bg-slate-50 border rounded-lg p-3 text-xs space-y-1">
+                  <div className="flex justify-between">
+                    <span className="text-slate-600">Item</span>
+                    <span className="font-semibold text-slate-900">{checkoutTarget.item.name}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-slate-600">Amount (VAT-exclusive)</span>
+                    <span className="font-bold text-slate-900">KES {checkoutTarget.item.price_kes}</span>
+                  </div>
+                </div>
+
+                {checkoutError && (
+                  <div className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">
+                    {checkoutError}
+                  </div>
+                )}
+
+                <div>
+                  <label htmlFor="mpesa-phone-input" className="block text-xs font-medium text-slate-700 mb-1">
+                    M-Pesa Phone Number *
+                  </label>
+                  <input
+                    id="mpesa-phone-input"
+                    type="tel"
+                    required
+                    placeholder="e.g. 0712345678 or 254712345678"
+                    className="w-full border rounded-lg p-2.5 text-sm"
+                    value={mpesaPhone}
+                    onChange={(e) => setMpesaPhone(e.target.value)}
+                  />
+                </div>
+
+                <div className="flex justify-end gap-2 pt-2 border-t">
+                  <button
+                    type="button"
+                    onClick={closeCheckout}
+                    className="px-4 py-2 rounded-lg border text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold"
+                  >
+                    Send M-Pesa Prompt
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {checkoutState === 'waiting' && (
+              <div className="py-4 text-center space-y-3">
+                <div className="w-10 h-10 rounded-full border-4 border-emerald-200 border-t-emerald-600 animate-spin mx-auto" />
+                <h4 className="text-sm font-bold text-slate-900">Check your phone</h4>
+                <p className="text-xs text-slate-600">
+                  An M-Pesa STK prompt for <strong>KES {checkoutTarget.item.price_kes}</strong> was sent to{' '}
+                  <span className="font-mono">{activePayment?.masked_phone || mpesaPhone}</span>. Enter your M-Pesa PIN to complete payment.
+                </p>
+                <p className="text-[11px] text-slate-400">Waiting for confirmation (up to 90 seconds)...</p>
+                <button
+                  type="button"
+                  onClick={closeCheckout}
+                  className="px-4 py-1.5 rounded-lg border text-xs text-slate-600 hover:bg-slate-50"
+                >
+                  Close
+                </button>
+              </div>
+            )}
+
+            {checkoutState === 'succeeded' && (
+              <div className="py-3 text-center space-y-3">
+                <div className="text-3xl" aria-hidden="true">✅</div>
+                <h4 className="text-sm font-bold text-emerald-800">Payment Succeeded!</h4>
+                <p className="text-xs text-slate-600">
+                  Receipt: <strong className="font-mono">{activePayment?.receipt_number || 'Confirmed'}</strong>. Your booking credits have been credited.
+                </p>
+                <button
+                  type="button"
+                  onClick={closeCheckout}
+                  className="px-5 py-2 rounded-lg bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700"
+                >
+                  Done
+                </button>
+              </div>
+            )}
+
+            {(checkoutState === 'failed' || checkoutState === 'timeout') && (
+              <div className="py-3 text-center space-y-3">
+                <div className="text-3xl" aria-hidden="true">⚠️</div>
+                <h4 className="text-sm font-bold text-red-800">
+                  {checkoutState === 'timeout' ? 'Payment Timed Out' : 'Payment Failed'}
+                </h4>
+                <p className="text-xs text-red-700">{checkoutError}</p>
+                <div className="flex justify-center gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={closeCheckout}
+                    className="px-4 py-2 rounded-lg border text-xs text-slate-700"
+                  >
+                    Close
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      clearPollTimer()
+                      setCheckoutState('form')
+                      setCheckoutError('')
+                    }}
+                    className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold"
+                  >
+                    Retry
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Payments History */}
+      {payments.length > 0 && (
+        <div className="bg-white border rounded-xl p-5 shadow-sm space-y-3">
+          <h3 className="font-bold text-slate-900 text-sm">Recent Payments</h3>
+          <div className="overflow-x-auto">
+            <table className="min-w-full text-xs">
+              <thead className="bg-slate-100 text-slate-600 uppercase">
+                <tr>
+                  <th className="p-2 text-left">Date</th>
+                  <th className="p-2 text-left">Provider</th>
+                  <th className="p-2 text-left">Item</th>
+                  <th className="p-2 text-left">Amount (KES)</th>
+                  <th className="p-2 text-left">Phone</th>
+                  <th className="p-2 text-left">Status</th>
+                  <th className="p-2 text-left">Receipt / Details</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y">
+                {payments.map((p) => (
+                  <tr key={p.id}>
+                    <td className="p-2 font-mono text-slate-600 whitespace-nowrap">
+                      {new Date(p.created_at).toLocaleString()}
+                    </td>
+                    <td className="p-2 font-mono">{p.provider}</td>
+                    <td className="p-2 font-semibold">{p.item}</td>
+                    <td className="p-2 font-mono">{p.amount_kes}</td>
+                    <td className="p-2 font-mono text-slate-500">{p.masked_phone || '-'}</td>
+                    <td className="p-2 font-bold uppercase">{p.status}</td>
+                    <td className="p-2 text-slate-600">{p.receipt_number || p.result_desc || '-'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
 
       {/* Credit Usage & Ledger History */}
       <div className="bg-white border rounded-xl p-5 shadow-sm space-y-3">

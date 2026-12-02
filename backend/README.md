@@ -106,3 +106,24 @@ The backend uses:
 - **SQLite** for data storage
 - **Groq API** for AI chat completions
 - **JWT** for authentication
+
+## Billing & M-Pesa Daraja Sandbox Testing
+
+Billing and external payment providers default to disabled (`BILLING_ENABLED=false`, `DARAJA_ENABLED=false`, `PAYSTACK_ENABLED=false`).
+
+### Enabling M-Pesa Daraja in Sandbox (`APP_ENV=development`)
+1. Copy `env.example` to `.env` (never commit `.env` or live keys).
+2. Set:
+   - `BILLING_ENABLED=true`
+   - `DARAJA_ENABLED=true`
+   - `DARAJA_ENV=sandbox`
+   - `DARAJA_SHORTCODE=174379` (Safaricom Daraja sandbox STK Lipa Na M-Pesa shortcode)
+   - `DARAJA_PASSKEY=<your-sandbox-passkey-from-Daraja-portal>`
+   - `DARAJA_CONSUMER_KEY=<your-sandbox-consumer-key>`
+   - `DARAJA_CONSUMER_SECRET=<your-sandbox-consumer-secret>`
+   - `DARAJA_CALLBACK_BASE_URL=https://<your-ngrok-or-tunnel-url>`
+   - `DARAJA_CALLBACK_TOKEN=<random-secret-token>`
+3. Optional flags (default `false`):
+   - `DARAJA_C2B_ENABLED=true` for Paybill C2B validation/confirmation fallback (`/webhooks/mpesa/c2b/validation/:token`, `/webhooks/mpesa/c2b/confirmation/:token`).
+   - `DARAJA_RATIBA_ENABLED=true` to attempt M-Pesa Ratiba standing orders on subscriptions (automatically falls back to STK Push renewal prompts if unsupported on the shortcode).
+4. Notice `validateConfig` forbids `DARAJA_ENV=sandbox` or shortcode `174379` when `APP_ENV=production`, and forbids `DARAJA_ENV=production` when `APP_ENV=development`.

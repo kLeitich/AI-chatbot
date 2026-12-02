@@ -13,6 +13,8 @@ export default function PlatformDashboardPage() {
   const [appointmentsData, setAppointmentsData] = useState({ appointments: [], total: 0, page: 1, limit: 20 })
   const [auditData, setAuditData] = useState({ logs: [], total: 0, page: 1, limit: 50 })
   const [billingTenants, setBillingTenants] = useState([])
+  const [mismatchPayments, setMismatchPayments] = useState([])
+  const [unallocatedPayments, setUnallocatedPayments] = useState([])
   const [adjustTarget, setAdjustTarget] = useState(null)
   const [adjustForm, setAdjustForm] = useState({ type: 'grant_credits', quantity: 20, plan: 'starter', reason: '' })
   const [adjustError, setAdjustError] = useState('')
@@ -101,9 +103,15 @@ export default function PlatformDashboardPage() {
 
   const loadBillingTenants = useCallback(async () => {
     try {
-      const res = await api.get('/platform/billing/tenants')
-      const list = Array.isArray(res.data?.tenants) ? res.data.tenants : []
+      const [tRes, mRes, uRes] = await Promise.all([
+        api.get('/platform/billing/tenants'),
+        api.get('/platform/billing/payments?status=amount_mismatch').catch(() => ({ data: [] })),
+        api.get('/platform/billing/unallocated').catch(() => ({ data: [] })),
+      ])
+      const list = Array.isArray(tRes.data?.tenants) ? tRes.data.tenants : []
       setBillingTenants(list)
+      setMismatchPayments(Array.isArray(mRes.data) ? mRes.data : [])
+      setUnallocatedPayments(Array.isArray(uRes.data) ? uRes.data : [])
     } catch (err) {
       console.error(err)
     }
@@ -742,6 +750,64 @@ export default function PlatformDashboardPage() {
                         </button>
                       </div>
                     </form>
+                  </div>
+                )}
+
+                {mismatchPayments.length > 0 && (
+                  <div className="rounded-xl border border-red-200 bg-white p-4 shadow-sm space-y-2">
+                    <h3 className="text-sm font-bold text-red-900">Amount Mismatch Payments ({mismatchPayments.length})</h3>
+                    <div className="overflow-x-auto">
+                      <table className="min-w-full text-xs">
+                        <thead className="bg-red-50 text-red-900">
+                          <tr>
+                            <th className="p-2 text-left">Payment ID</th>
+                            <th className="p-2 text-left">Tenant ID</th>
+                            <th className="p-2 text-left">Item</th>
+                            <th className="p-2 text-left">Expected (KES)</th>
+                            <th className="p-2 text-left">Details</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y">
+                          {mismatchPayments.map((mp) => (
+                            <tr key={mp.id}>
+                              <td className="p-2 font-mono">{mp.id}</td>
+                              <td className="p-2 font-mono">{mp.tenant_id}</td>
+                              <td className="p-2">{mp.item}</td>
+                              <td className="p-2 font-mono">{mp.amount_kes}</td>
+                              <td className="p-2 text-red-700">{mp.result_desc}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+
+                {unallocatedPayments.length > 0 && (
+                  <div className="rounded-xl border border-amber-200 bg-white p-4 shadow-sm space-y-2">
+                    <h3 className="text-sm font-bold text-amber-900">Unallocated C2B Payments ({unallocatedPayments.length})</h3>
+                    <div className="overflow-x-auto">
+                      <table className="min-w-full text-xs">
+                        <thead className="bg-amber-50 text-amber-900">
+                          <tr>
+                            <th className="p-2 text-left">TransID</th>
+                            <th className="p-2 text-left">BillRef</th>
+                            <th className="p-2 text-left">Amount (KES)</th>
+                            <th className="p-2 text-left">Masked Phone</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y">
+                          {unallocatedPayments.map((up) => (
+                            <tr key={up.id}>
+                              <td className="p-2 font-mono">{up.trans_id}</td>
+                              <td className="p-2 font-mono">{up.bill_ref_number || '-'}</td>
+                              <td className="p-2 font-mono">{up.amount_kes}</td>
+                              <td className="p-2 font-mono">{up.masked_phone || '-'}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
                   </div>
                 )}
               </div>

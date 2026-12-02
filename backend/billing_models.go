@@ -45,11 +45,13 @@ type Subscription struct {
 	PeriodStart     time.Time  `json:"period_start"`
 	PeriodEnd       time.Time  `json:"period_end"`
 	PaidUntil       *time.Time `json:"paid_until,omitempty"`
-	GraceDebt       int        `gorm:"default:0" json:"grace_debt"`
-	PastDueSince    *time.Time `json:"past_due_since,omitempty"`
-	RenewalAttempts int        `gorm:"default:0" json:"renewal_attempts"`
-	Provider        string     `gorm:"size:30" json:"provider,omitempty"`
-	ProviderRef     string     `gorm:"size:120" json:"provider_ref,omitempty"`
+	GraceDebt            int        `gorm:"default:0" json:"grace_debt"`
+	PastDueSince         *time.Time `json:"past_due_since,omitempty"`
+	RenewalAttempts      int        `gorm:"default:0" json:"renewal_attempts"`
+	LastRenewalAttemptAt *time.Time `json:"last_renewal_attempt_at,omitempty"`
+	RatibaActive         bool       `gorm:"default:false" json:"ratiba_active"`
+	Provider             string     `gorm:"size:30" json:"provider,omitempty"`
+	ProviderRef          string     `gorm:"size:120" json:"provider_ref,omitempty"`
 	CreatedAt       time.Time  `json:"created_at"`
 	UpdatedAt       time.Time  `json:"updated_at"`
 }
@@ -159,6 +161,19 @@ type JobLock struct {
 	LockedUntil time.Time `json:"locked_until"`
 	LockedBy    string    `gorm:"size:120" json:"locked_by"`
 	UpdatedAt   time.Time `json:"updated_at"`
+}
+
+type UnallocatedPayment struct {
+	ID                uint      `gorm:"primaryKey" json:"id"`
+	Provider          string    `gorm:"size:30;not null" json:"provider"`
+	TransID           string    `gorm:"uniqueIndex;size:120;not null" json:"trans_id"`
+	BillRefNumber     string    `gorm:"index;size:120" json:"bill_ref_number"`
+	AmountKES         int       `gorm:"not null" json:"amount_kes"`
+	MaskedPhone       string    `gorm:"size:30" json:"masked_phone"`
+	Status            string    `gorm:"size:30;default:'unallocated';not null" json:"status"`
+	AllocatedTenantID *uint     `gorm:"index" json:"allocated_tenant_id,omitempty"`
+	CreatedAt         time.Time `json:"created_at"`
+	UpdatedAt         time.Time `json:"updated_at"`
 }
 
 // MaskPhoneNumber masks all digits except the last 3 digits to avoid storing or logging full phone numbers.
