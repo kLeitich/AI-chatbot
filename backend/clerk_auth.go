@@ -272,10 +272,15 @@ func fetchClerkUserProfile(clerkUserID string, secretKey string) (string, string
 
 // validateClerkToken verifies an incoming Clerk session JWT and bridges to Booka User
 func validateClerkToken(tokStr string, tenantSlug string, companyName string) (*User, bool, error) {
+	u, isNew, _, err := validateClerkTokenWithOptions(tokStr, tenantSlug, companyName, false, true)
+	return u, isNew, err
+}
+
+func validateClerkTokenWithOptions(tokStr string, tenantSlug string, companyName string, requireLinkConfirm bool, confirmLink bool) (*User, bool, bool, error) {
 	// Fast parse unverified to inspect header kid
 	token, _, err := new(jwt.Parser).ParseUnverified(tokStr, jwt.MapClaims{})
 	if err != nil {
-		return nil, false, err
+		return nil, false, false, err
 	}
 
 	kid, _ := token.Header["kid"].(string)
@@ -298,17 +303,17 @@ func validateClerkToken(tokStr string, tenantSlug string, companyName string) (*
 	})
 
 	if err != nil || !validatedTok.Valid {
-		return nil, false, fmt.Errorf("clerk token verification failed: %w", err)
+		return nil, false, false, fmt.Errorf("clerk token verification failed: %w", err)
 	}
 
 	claims, ok := validatedTok.Claims.(jwt.MapClaims)
 	if !ok {
-		return nil, false, errors.New("invalid clerk claims")
+		return nil, false, false, errors.New("invalid clerk claims")
 	}
 
 	sub, _ := claims["sub"].(string)
 	if sub == "" {
-		return nil, false, errors.New("missing sub claim in clerk token")
+		return nil, false, false, errors.New("missing sub claim in clerk token")
 	}
 
 	email, _ := claims["email"].(string)
@@ -351,20 +356,32 @@ func validateClerkToken(tokStr string, tenantSlug string, companyName string) (*
 		}
 	}
 
+	linkMatchedUser := func(matched *User) (*User, bool, bool, error) {
+		if matched.Status == "disabled" {
+			return matched, false, false, nil
+		}
+		if matched.ClerkUserID != sub && requireLinkConfirm && !confirmLink {
+			return matched, false, true, nil
+		}
+		if matched.ClerkUserID != sub {
+			matched.ClerkUserID = sub
+			db.Model(matched).Update("clerk_user_id", sub)
+		}
+		return matched, false, false, nil
+	}
+
 	// Multitenant User Resolution & Auto-Registration
 	var user User
 
 	if targetTenant.ID > 0 {
 		// Scoped explicitly to this clinic practice (e.g. logging into /t/:tenant/login)
 		if err := db.Where("clerk_user_id = ? AND tenant_id = ?", sub, targetTenant.ID).First(&user).Error; err == nil {
-			return &user, false, nil
+			return &user, false, false, nil
 		}
 		if email != "" {
 			cleanEmail := strings.ToLower(strings.TrimSpace(email))
 			if err := db.Where("LOWER(TRIM(email)) = ? AND tenant_id = ?", cleanEmail, targetTenant.ID).First(&user).Error; err == nil {
-				user.ClerkUserID = sub
-				db.Model(&user).Update("clerk_user_id", sub)
-				return &user, false, nil
+				return linkMatchedUser(&user)
 			}
 
 			// Auto-provision user under target tenant as staff with default viewer permissions
@@ -384,7 +401,7 @@ func validateClerkToken(tokStr string, tenantSlug string, companyName string) (*
 			})
 			if cErr == nil {
 				log.Printf("[CLERK SSO] Auto-provisioned user '%s' under tenant '%s' via Clerk", cleanEmail, targetTenant.Slug)
-				return &newUser, true, nil
+				return &newUser, true, false, nil
 			}
 		}
 	} else {
@@ -398,13 +415,11 @@ func validateClerkToken(tokStr string, tenantSlug string, companyName string) (*
 		if targetTenant.ID > 0 {
 			cleanEmail := strings.ToLower(strings.TrimSpace(email))
 			if err := db.Where("clerk_user_id = ? AND tenant_id = ?", sub, targetTenant.ID).First(&user).Error; err == nil {
-				return &user, false, nil
+				return &user, false, false, nil
 			}
 			if cleanEmail != "" {
 				if err := db.Where("LOWER(TRIM(email)) = ? AND tenant_id = ?", cleanEmail, targetTenant.ID).First(&user).Error; err == nil {
-					user.ClerkUserID = sub
-					db.Model(&user).Update("clerk_user_id", sub)
-					return &user, false, nil
+					return linkMatchedUser(&user)
 				}
 				newUser := User{
 					TenantID:     targetTenant.ID,
@@ -421,13 +436,13 @@ func validateClerkToken(tokStr string, tenantSlug string, companyName string) (*
 					return assignUserPermissions(tx, newUser.ID, PermissionPresets["viewer"])
 				})
 				if cErr == nil {
-					return &newUser, true, nil
+					return &newUser, true, false, nil
 				}
 			}
 		} else {
 			// 1. Match existing user by clerk_user_id across tenants
 			if err := db.Where("clerk_user_id = ?", sub).Order("CASE WHEN status = 'active' THEN 0 ELSE 1 END, id ASC").First(&user).Error; err == nil {
-				return &user, false, nil
+				return &user, false, false, nil
 			}
 			// 2. Match existing user by normalized email across tenants (case-insensitive)
 			cleanEmail := strings.ToLower(strings.TrimSpace(email))
@@ -435,15 +450,13 @@ func validateClerkToken(tokStr string, tenantSlug string, companyName string) (*
 				if err := db.Where("LOWER(TRIM(email)) = ?", cleanEmail).
 					Order("CASE WHEN status = 'active' THEN 0 ELSE 1 END, CASE WHEN role = 'tenant_admin' THEN 0 WHEN role = 'platform_admin' THEN 1 ELSE 2 END, id ASC").
 					First(&user).Error; err == nil {
-					user.ClerkUserID = sub
-					db.Model(&user).Update("clerk_user_id", sub)
-					return &user, false, nil
+					return linkMatchedUser(&user)
 				}
 			}
 
 			// 3. User is signing up with Google on global /login or /signup: Auto-create their clinic practice!
 			if cleanEmail == "" {
-				return nil, false, errors.New("cannot create practice: missing email in Google/Clerk token")
+				return nil, false, false, errors.New("cannot create practice: missing email in Google/Clerk token")
 			}
 
 			practiceName := strings.TrimSpace(companyName)
@@ -466,7 +479,7 @@ func validateClerkToken(tokStr string, tenantSlug string, companyName string) (*
 				OnboardingStep:      1,
 			}
 			if err := db.Create(&newTenant).Error; err != nil {
-				return nil, false, fmt.Errorf("failed to create clinic tenant: %w", err)
+				return nil, false, false, fmt.Errorf("failed to create clinic tenant: %w", err)
 			}
 
 			// Seed starter doctors & consultation reasons so their practice chatbot works immediately
@@ -489,15 +502,15 @@ func validateClerkToken(tokStr string, tenantSlug string, companyName string) (*
 				}
 				return GrantSignupCreditsIfEnabledTx(tx, newTenant.ID, "system:clerk_signup")
 			}); err != nil {
-				return nil, false, fmt.Errorf("failed to create admin user: %w", err)
+				return nil, false, false, fmt.Errorf("failed to create admin user: %w", err)
 			}
 
 			log.Printf("[CLERK SSO SIGNUP] Successfully registered new clinic practice '%s' (%s) for user '%s'", newTenant.Name, newTenant.Slug, cleanEmail)
-			return &newUser, true, nil
+			return &newUser, true, false, nil
 		}
 	}
 
-	return nil, false, fmt.Errorf("user for clerk subject '%s' could not be resolved or provisioned", sub)
+	return nil, false, false, fmt.Errorf("user for clerk subject '%s' could not be resolved or provisioned", sub)
 }
 
 // clerkSyncHandler exchanges an authenticated Clerk session for Booka session and tenant user info
@@ -505,8 +518,10 @@ func clerkSyncHandler(c *fiber.Ctx) error {
 	tenantSlug := strings.TrimSpace(c.Params("tenant"))
 
 	var req struct {
-		Token       string `json:"token"`
-		CompanyName string `json:"company_name"`
+		Token                   string `json:"token"`
+		CompanyName             string `json:"company_name"`
+		RequireLinkConfirmation bool   `json:"require_link_confirmation"`
+		ConfirmLink             bool   `json:"confirm_link"`
 	}
 	if err := c.BodyParser(&req); err != nil || strings.TrimSpace(req.Token) == "" {
 		// check Authorization header if token not in body
@@ -520,13 +535,38 @@ func clerkSyncHandler(c *fiber.Ctx) error {
 		return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "missing clerk session token")
 	}
 
-	user, isNew, err := validateClerkToken(req.Token, tenantSlug, req.CompanyName)
+	user, isNew, linkRequired, err := validateClerkTokenWithOptions(
+		req.Token,
+		tenantSlug,
+		req.CompanyName,
+		req.RequireLinkConfirmation,
+		req.ConfirmLink,
+	)
 	if err != nil {
 		return sendError(c, fiber.StatusUnauthorized, ErrCodeTokenExpired, fmt.Sprintf("clerk token verification failed: %v", err))
 	}
 
 	if user.Status == "disabled" {
 		return sendError(c, fiber.StatusUnauthorized, ErrCodeAccountDisabled, "account is disabled; please contact your administrator")
+	}
+
+	var tenant Tenant
+	if user.TenantID > 0 {
+		_ = db.First(&tenant, user.TenantID).Error
+	}
+
+	if linkRequired {
+		return c.JSON(fiber.Map{
+			"link_required": true,
+			"provider":      "google",
+			"email":         user.Email,
+			"tenant": fiber.Map{
+				"id":   tenant.ID,
+				"slug": tenant.Slug,
+				"name": tenant.Name,
+			},
+			"message": "An account already exists with this email address. Do you want to link your Google account with Booka?",
+		})
 	}
 
 	// Generate appropriate Booka native JWT token
@@ -538,11 +578,6 @@ func clerkSyncHandler(c *fiber.Ctx) error {
 	}
 	if err != nil {
 		return sendError(c, fiber.StatusInternalServerError, ErrCodeServerError, "failed to issue session token")
-	}
-
-	var tenant Tenant
-	if user.TenantID > 0 {
-		_ = db.First(&tenant, user.TenantID).Error
 	}
 
 	var perms []string

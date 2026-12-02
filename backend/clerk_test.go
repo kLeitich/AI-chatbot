@@ -347,6 +347,66 @@ func TestSignupAndClerkAutoProvisionPermissions(t *testing.T) {
 	if tenantCountAfter != tenantCountBefore {
 		t.Fatalf("Expected no duplicate tenant created for already-registered email (before=%d after=%d)", tenantCountBefore, tenantCountAfter)
 	}
+
+	// 5. Explicit account link confirmation flow (Zoho-style prompt before linking Google to password-registered account)
+	nakuruBody := []byte(`{"company_name":"Nakuru Care","admin_email":"nakuru@clinic.test","admin_password":"NakuruPassword123!"}`)
+	nakuruRegReq := httptest.NewRequest("POST", "/auth/register", bytes.NewReader(nakuruBody))
+	nakuruRegReq.Header.Set("Content-Type", "application/json")
+	if _, err := app.Test(nakuruRegReq, 10000); err != nil {
+		t.Fatalf("Failed to pre-register Nakuru clinic: %v", err)
+	}
+
+	nakuruJWT := signClerkJWT("user_clerk_nakuru_1", "nakuru@clinic.test", "Dr. Nakuru")
+	promptSyncBody, _ := json.Marshal(map[string]interface{}{
+		"token":                     nakuruJWT,
+		"require_link_confirmation": true,
+	})
+	promptReq := httptest.NewRequest("POST", "/auth/clerk/sync", bytes.NewReader(promptSyncBody))
+	promptReq.Header.Set("Content-Type", "application/json")
+	promptResp, err := app.Test(promptReq, 10000)
+	if err != nil || promptResp.StatusCode != http.StatusOK {
+		t.Fatalf("Expected 200 link_required response, got status=%d err=%v", promptResp.StatusCode, err)
+	}
+	var linkResp struct {
+		LinkRequired bool   `json:"link_required"`
+		Token        string `json:"token"`
+		Email        string `json:"email"`
+		Tenant       struct {
+			Name string `json:"name"`
+			Slug string `json:"slug"`
+		} `json:"tenant"`
+	}
+	_ = json.NewDecoder(promptResp.Body).Decode(&linkResp)
+	if !linkResp.LinkRequired || linkResp.Token != "" || linkResp.Email != "nakuru@clinic.test" || linkResp.Tenant.Slug != "nakuru-care" {
+		t.Fatalf("Unexpected link_required payload: %+v", linkResp)
+	}
+
+	var preLinkUser User
+	db.Where("LOWER(email) = ?", "nakuru@clinic.test").First(&preLinkUser)
+	if preLinkUser.ClerkUserID != "" {
+		t.Fatalf("Expected clerk_user_id to stay empty until user confirms link, got %q", preLinkUser.ClerkUserID)
+	}
+
+	confirmSyncBody, _ := json.Marshal(map[string]interface{}{
+		"token":        nakuruJWT,
+		"confirm_link": true,
+	})
+	confirmReq := httptest.NewRequest("POST", "/auth/clerk/sync", bytes.NewReader(confirmSyncBody))
+	confirmReq.Header.Set("Content-Type", "application/json")
+	confirmResp, err := app.Test(confirmReq, 10000)
+	if err != nil || confirmResp.StatusCode != http.StatusOK {
+		t.Fatalf("Expected 200 on confirm_link, got status=%d err=%v", confirmResp.StatusCode, err)
+	}
+	var confirmed struct {
+		Token string `json:"token"`
+		User  struct {
+			ClerkUserID string `json:"clerk_user_id"`
+		} `json:"user"`
+	}
+	_ = json.NewDecoder(confirmResp.Body).Decode(&confirmed)
+	if confirmed.Token == "" || confirmed.User.ClerkUserID != "user_clerk_nakuru_1" {
+		t.Fatalf("Expected Booka JWT and linked clerk_user_id after confirm_link, got %+v", confirmed)
+	}
 }
 
 

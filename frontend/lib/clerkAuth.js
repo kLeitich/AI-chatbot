@@ -3,6 +3,7 @@ import api from './api'
 
 const clerkInstances = {}
 let inFlightSyncPromise = null
+let pendingLinkState = null
 
 export function getPostAuthRedirectPath(data, fallbackTenant = 'default') {
   const role = data?.user?.role
@@ -172,22 +173,52 @@ async function getClerkTokenWithRetry(clerk) {
 
 async function exchangeClerkSessionWithBooka(
   clerk,
-  { tenant = '', companyName = '', onProgress = null, onSuccess = null, onError = null }
+  {
+    tenant = '',
+    companyName = '',
+    tokenOverride = '',
+    confirmLink = false,
+    onProgress = null,
+    onSuccess = null,
+    onLinkRequired = null,
+    onError = null,
+  }
 ) {
   try {
-    if (onProgress) onProgress('Verifying Google credentials with clinic...')
-    const token = await getClerkTokenWithRetry(clerk)
+    if (onProgress) onProgress(confirmLink ? 'Linking Google account with Booka...' : 'Verifying Google credentials with clinic...')
+    const token = tokenOverride || (await getClerkTokenWithRetry(clerk))
     if (!token) {
       throw new Error('No authentication session token returned by Clerk')
     }
 
     const syncEndpoint = tenant ? `/t/${tenant}/auth/clerk/sync` : '/auth/clerk/sync'
-    const res = await api.post(syncEndpoint, {
+    const payload = {
       token,
       company_name: companyName,
-    })
+    }
+    if (confirmLink) {
+      payload.confirm_link = true
+    } else if (typeof onLinkRequired === 'function') {
+      payload.require_link_confirmation = true
+    }
 
+    const res = await api.post(syncEndpoint, payload)
     const data = res.data || {}
+
+    if (data.link_required && typeof onLinkRequired === 'function') {
+      pendingLinkState = {
+        mode: 'backend',
+        clerk,
+        token,
+        tenant,
+        companyName,
+        linkData: data,
+      }
+      onLinkRequired(data)
+      return data
+    }
+
+    pendingLinkState = null
     const { token: bookaToken, user, tenant: tenantObj } = data
 
     if (bookaToken) {
@@ -223,6 +254,7 @@ export async function initiateClerkGoogleAuth({
   clerkPublishableKey = '',
   onProgress = null,
   onSuccess = null,
+  onLinkRequired = null,
   onError = null,
 } = {}) {
   if (typeof window !== 'undefined') {
@@ -264,6 +296,7 @@ export async function initiateClerkGoogleAuth({
       companyName,
       onProgress,
       onSuccess,
+      onLinkRequired,
       onError,
     })
   }
@@ -299,6 +332,7 @@ export async function initiateClerkGoogleAuth({
           companyName,
           onProgress,
           onSuccess,
+          onLinkRequired,
           onError,
         })
       }
@@ -311,6 +345,7 @@ export async function initiateClerkGoogleAuth({
             companyName,
             onProgress,
             onSuccess,
+            onLinkRequired,
             onError,
           })
         }
@@ -428,6 +463,7 @@ export async function checkAndSyncClerkSession({
   clerkPublishableKey = '',
   onProgress = null,
   onSuccess = null,
+  onLinkRequired = null,
   onError = null,
 } = {}) {
   if (typeof window === 'undefined') return null
@@ -528,6 +564,29 @@ export async function checkAndSyncClerkSession({
 
       if (!clerk.session) {
         if (isSSOCallback || isSSOComplete) {
+          const signIn = clerk?.client?.signIn
+          const companyName = pendingSync?.companyName || ''
+          const targetTenant = tenant || pendingSync?.tenant || ''
+          if (signIn?.status === 'needs_first_factor' && typeof onLinkRequired === 'function') {
+            const linkPayload = {
+              link_required: true,
+              requires_password: true,
+              provider: 'google',
+              email: signIn.identifier || '',
+              message:
+                'An account already exists with this email address. Enter your password to link Google with your Booka account.',
+            }
+            pendingLinkState = {
+              mode: 'clerk_first_factor',
+              clerk,
+              tenant: targetTenant,
+              companyName,
+              linkData: linkPayload,
+            }
+            onLinkRequired(linkPayload)
+            return linkPayload
+          }
+
           try {
             window.history.replaceState({}, '', window.location.pathname)
             sessionStorage.removeItem('booka_clerk_pending_sync')
@@ -559,6 +618,7 @@ export async function checkAndSyncClerkSession({
         companyName,
         onProgress,
         onSuccess,
+        onLinkRequired,
         onError,
       })
     } catch (err) {
@@ -576,6 +636,80 @@ export async function checkAndSyncClerkSession({
     inFlightSyncPromise = null
   })
   return inFlightSyncPromise
+}
+
+/**
+ * Confirms linking an authenticated Google/Clerk session with an existing Booka account.
+ */
+export async function confirmClerkAccountLink({
+  password = '',
+  onProgress = null,
+  onSuccess = null,
+  onError = null,
+} = {}) {
+  const ctx = pendingLinkState
+  if (!ctx) {
+    const err = new Error('No pending account link found. Please try signing in again.')
+    if (onError) onError(err.message)
+    throw err
+  }
+
+  try {
+    if (ctx.mode === 'clerk_first_factor') {
+      const signIn = ctx.clerk?.client?.signIn
+      if (!signIn || typeof signIn.attemptFirstFactor !== 'function') {
+        throw new Error('Password verification for account linking is unavailable')
+      }
+      if (onProgress) onProgress('Verifying password...')
+      const attempt = await signIn.attemptFirstFactor({
+        strategy: 'password',
+        password,
+      })
+      if (attempt?.status !== 'complete' || !attempt?.createdSessionId) {
+        throw new Error('Password verification could not be completed')
+      }
+      if (typeof ctx.clerk.setActive === 'function') {
+        await ctx.clerk.setActive({ session: attempt.createdSessionId })
+      }
+      return await exchangeClerkSessionWithBooka(ctx.clerk, {
+        tenant: ctx.tenant,
+        companyName: ctx.companyName,
+        confirmLink: true,
+        onProgress,
+        onSuccess,
+        onError,
+      })
+    }
+
+    return await exchangeClerkSessionWithBooka(ctx.clerk, {
+      tenant: ctx.tenant,
+      companyName: ctx.companyName,
+      tokenOverride: ctx.token,
+      confirmLink: true,
+      onProgress,
+      onSuccess,
+      onError,
+    })
+  } catch (err) {
+    const msg = formatClerkError(err, 'Failed to link Google account')
+    if (onError) onError(msg)
+    throw err
+  }
+}
+
+/**
+ * Cancels a pending Google/Booka account link prompt and clears Clerk session state.
+ */
+export async function cancelClerkAccountLink() {
+  pendingLinkState = null
+  if (typeof window !== 'undefined') {
+    try {
+      window.history.replaceState({}, '', window.location.pathname)
+    } catch (e) {
+      // ignore
+    }
+  }
+  await signOutClerkSession()
 }
 
 /**

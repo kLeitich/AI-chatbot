@@ -5,6 +5,8 @@ import {
   loadClerkSDK,
   initiateClerkGoogleAuth,
   checkAndSyncClerkSession,
+  confirmClerkAccountLink,
+  cancelClerkAccountLink,
   signOutClerkSession,
 } from '../lib/clerkAuth'
 import api from '../lib/api'
@@ -331,5 +333,66 @@ describe('clerkAuth bundled Core 3 helper', () => {
 
     expect(res).toBeNull()
     expect(onError).toHaveBeenCalledWith(expect.stringMatching(/already exists/i))
+  })
+
+  it('prompts link confirmation via onLinkRequired, links on confirmClerkAccountLink, and cancels cleanly', async () => {
+    mockGetToken.mockResolvedValue('clerk_jwt_link')
+    mockLoad.mockImplementation(async () => {
+      mockClerkInstance.session = { getToken: mockGetToken }
+    })
+
+    api.post.mockResolvedValueOnce({
+      data: {
+        link_required: true,
+        provider: 'google',
+        email: 'leitichdev@gmail.com',
+        tenant: { slug: 'nakuru-care', name: 'Nakuru Care' },
+      },
+    })
+
+    const onLinkRequired = vi.fn()
+    const onSuccess = vi.fn()
+
+    await initiateClerkGoogleAuth({
+      mode: 'signIn',
+      clerkPublishableKey: 'pk_test_bGluay1wcm9tcHQk',
+      onLinkRequired,
+      onSuccess,
+    })
+
+    expect(api.post).toHaveBeenCalledWith('/auth/clerk/sync', {
+      token: 'clerk_jwt_link',
+      company_name: '',
+      require_link_confirmation: true,
+    })
+    expect(onLinkRequired).toHaveBeenCalledWith(
+      expect.objectContaining({
+        link_required: true,
+        email: 'leitichdev@gmail.com',
+      })
+    )
+    expect(onSuccess).not.toHaveBeenCalled()
+    expect(localStorage.getItem('token')).toBeNull()
+
+    // Confirm linking -> sends confirm_link: true and saves Booka token
+    api.post.mockResolvedValueOnce({
+      data: {
+        token: 'booka_jwt_linked',
+        user: { role: 'tenant_admin', tenant_id: 5 },
+        tenant: { slug: 'nakuru-care', name: 'Nakuru Care' },
+      },
+    })
+
+    await confirmClerkAccountLink({ onSuccess })
+    expect(api.post).toHaveBeenLastCalledWith('/auth/clerk/sync', {
+      token: 'clerk_jwt_link',
+      company_name: '',
+      confirm_link: true,
+    })
+    expect(localStorage.getItem('token')).toBe('booka_jwt_linked')
+    expect(onSuccess).toHaveBeenCalled()
+
+    await cancelClerkAccountLink()
+    expect(mockSignOut).toHaveBeenCalled()
   })
 })

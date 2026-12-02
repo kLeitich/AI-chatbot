@@ -3,7 +3,14 @@ import { useState, useEffect } from 'react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import api from '../lib/api'
-import { initiateClerkGoogleAuth, checkAndSyncClerkSession, getPostAuthRedirectPath } from '../lib/clerkAuth'
+import AccountLinkPrompt from './AccountLinkPrompt'
+import {
+  initiateClerkGoogleAuth,
+  checkAndSyncClerkSession,
+  confirmClerkAccountLink,
+  cancelClerkAccountLink,
+  getPostAuthRedirectPath,
+} from '../lib/clerkAuth'
 
 export default function UserLogin() {
   const [email, setEmail] = useState('')
@@ -12,6 +19,7 @@ export default function UserLogin() {
   const [notice, setNotice] = useState('')
   const [success, setSuccess] = useState('')
   const [loading, setLoading] = useState(false)
+  const [linkPrompt, setLinkPrompt] = useState(null)
   const router = useRouter()
 
   useEffect(() => {
@@ -26,11 +34,18 @@ export default function UserLogin() {
           setSuccess(status)
         },
         onSuccess: (data) => {
+          setLinkPrompt(null)
           setSuccess('Signed in successfully! Redirecting...')
           const target = getPostAuthRedirectPath(data)
           setTimeout(() => {
             router.replace(target)
           }, 700)
+        },
+        onLinkRequired: (info) => {
+          setSuccess('')
+          setError('')
+          setLoading(false)
+          setLinkPrompt(info)
         },
         onError: (errMsg) => {
           setSuccess('')
@@ -99,11 +114,18 @@ export default function UserLogin() {
         mode: 'signIn',
         onProgress: (status) => setSuccess(status),
         onSuccess: (data) => {
+          setLinkPrompt(null)
           setSuccess('Signed in successfully! Redirecting...')
           const target = getPostAuthRedirectPath(data)
           setTimeout(() => {
             router.replace(target)
           }, 700)
+        },
+        onLinkRequired: (info) => {
+          setSuccess('')
+          setError('')
+          setLoading(false)
+          setLinkPrompt(info)
         },
         onError: (errMsg) => {
           setSuccess('')
@@ -120,6 +142,53 @@ export default function UserLogin() {
       setError(err?.message || 'Failed to initiate Google authentication')
       setLoading(false)
     }
+  }
+
+  const handleConfirmLink = async ({ password: linkPassword = '' } = {}) => {
+    setError('')
+    setLoading(true)
+    try {
+      await confirmClerkAccountLink({
+        password: linkPassword,
+        onProgress: (status) => setSuccess(status),
+        onSuccess: (data) => {
+          setLinkPrompt(null)
+          setSuccess('Account linked! Redirecting...')
+          const target = getPostAuthRedirectPath(data)
+          setTimeout(() => {
+            router.replace(target)
+          }, 700)
+        },
+        onError: (errMsg) => {
+          setSuccess('')
+          setError(errMsg)
+          setLoading(false)
+        },
+      })
+    } catch {
+      setLoading(false)
+    }
+  }
+
+  const handleCancelLink = async () => {
+    setError('')
+    setSuccess('')
+    setLinkPrompt(null)
+    await cancelClerkAccountLink()
+  }
+
+  if (linkPrompt) {
+    return (
+      <AccountLinkPrompt
+        email={linkPrompt.email}
+        tenantName={linkPrompt.tenant?.name || ''}
+        requiresPassword={Boolean(linkPrompt.requires_password)}
+        loading={loading}
+        error={error}
+        onContinue={handleConfirmLink}
+        onCancel={handleCancelLink}
+      />
+    )
   }
 
   return (
