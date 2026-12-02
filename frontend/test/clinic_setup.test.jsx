@@ -126,6 +126,25 @@ describe('ClinicSetup Component', () => {
         { active: false }
       )
     })
+
+    // Click suggested visit reason pill
+    const suggestionBtn = screen.getByRole('button', { name: /\+ Prescription Refill/i })
+    fireEvent.click(suggestionBtn)
+
+    await waitFor(() => {
+      expect(api.post).toHaveBeenCalledWith(
+        '/t/test-clinic/admin/reasons',
+        { label: 'Prescription Refill' }
+      )
+    })
+
+    // Delete visit reason
+    const deleteBtns = screen.getAllByRole('button', { name: /^Delete$/i })
+    fireEvent.click(deleteBtns[0])
+
+    await waitFor(() => {
+      expect(api.delete).toHaveBeenCalledWith('/t/test-clinic/admin/reasons/10')
+    })
   })
 
   it('handles emergency settings update and displays validation error on invalid input', async () => {

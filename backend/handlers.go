@@ -933,13 +933,26 @@ func createReason(c *fiber.Ctx) error {
 	if err := c.BodyParser(&req); err != nil {
 		return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "invalid request body")
 	}
-	if strings.TrimSpace(req.Label) == "" {
+	cleanLabel := strings.TrimSpace(req.Label)
+	if cleanLabel == "" {
 		return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "reason label is required")
+	}
+
+	var existing ReasonOption
+	if err := db.Where("tenant_id = ? AND LOWER(TRIM(label)) = LOWER(TRIM(?))", tenantID, cleanLabel).First(&existing).Error; err == nil {
+		if !existing.Active {
+			existing.Active = true
+			if saveErr := db.Save(&existing).Error; saveErr != nil {
+				return sendError(c, fiber.StatusInternalServerError, ErrCodeServerError, "failed to reactivate reason")
+			}
+			return c.Status(fiber.StatusOK).JSON(existing)
+		}
+		return sendError(c, fiber.StatusConflict, ErrCodeValidationError, "reason already exists")
 	}
 
 	reason := ReasonOption{
 		TenantID: tenantID,
-		Label:    strings.TrimSpace(req.Label),
+		Label:    cleanLabel,
 		Active:   true,
 	}
 
@@ -947,6 +960,28 @@ func createReason(c *fiber.Ctx) error {
 		return sendError(c, fiber.StatusInternalServerError, ErrCodeServerError, "failed to create reason")
 	}
 	return c.Status(fiber.StatusCreated).JSON(reason)
+}
+
+func deleteReason(c *fiber.Ctx) error {
+	tenantID, ok := c.Locals("tenant_id").(uint)
+	if !ok || tenantID == 0 {
+		return sendError(c, fiber.StatusUnauthorized, ErrCodeTokenExpired, "tenant not found in token")
+	}
+
+	reasonID, err := c.ParamsInt("id")
+	if err != nil || reasonID <= 0 {
+		return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "invalid reason id")
+	}
+
+	var reason ReasonOption
+	if err := db.Where("id = ? AND tenant_id = ?", reasonID, tenantID).First(&reason).Error; err != nil {
+		return sendError(c, fiber.StatusNotFound, ErrCodeNotFound, "reason not found")
+	}
+
+	if err := db.Where("id = ? AND tenant_id = ?", reasonID, tenantID).Delete(&ReasonOption{}).Error; err != nil {
+		return sendError(c, fiber.StatusInternalServerError, ErrCodeServerError, "failed to delete reason")
+	}
+	return c.SendStatus(fiber.StatusNoContent)
 }
 
 type availabilityResponse struct {

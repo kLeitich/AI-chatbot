@@ -4,6 +4,7 @@ import api from '../lib/api'
 import { usePermissions } from '../context/PermissionContext'
 import ShareAndEmbed from './ShareAndEmbed'
 import IntegrationsSettings from './IntegrationsSettings'
+import { SUGGESTED_VISIT_REASONS } from '../lib/doctorOptions'
 
 export default function ClinicSetup({ tenant = 'default', includeDoctors = true }) {
   const { can } = usePermissions()
@@ -163,28 +164,45 @@ export default function ClinicSetup({ tenant = 'default', includeDoctors = true 
   }
 
   // --- Reason Handlers ---
-  const handleAddReason = async (e) => {
-    e.preventDefault()
-    if (!newReasonLabel.trim()) return
+  const createReasonLabel = async (rawLabel) => {
+    const clean = String(rawLabel || '').trim()
+    if (!clean) return
     setReasonMsg({ error: '', success: '' })
     try {
-      await api.post(`/t/${tenant}/admin/reasons`, { label: newReasonLabel.trim() })
+      await api.post(`/t/${tenant}/admin/reasons`, { label: clean })
       setNewReasonLabel('')
-      setReasonMsg({ error: '', success: 'Reason added successfully!' })
+      setReasonMsg({ error: '', success: `Reason "${clean}" added!` })
       fetchReasons()
     } catch (err) {
       setReasonMsg({ error: err?.response?.data?.message || 'Failed to add reason', success: '' })
     }
   }
 
+  const handleAddReason = async (e) => {
+    e.preventDefault()
+    await createReasonLabel(newReasonLabel)
+  }
+
   const handleToggleReasonActive = async (reason) => {
+    setReasonMsg({ error: '', success: '' })
     try {
       await api.patch(`/t/${tenant}/admin/reasons/${reason.id}`, {
         active: !reason.active,
       })
       fetchReasons()
     } catch (err) {
-      alert(err?.response?.data?.message || 'Failed to toggle status')
+      setReasonMsg({ error: err?.response?.data?.message || 'Failed to toggle reason status', success: '' })
+    }
+  }
+
+  const handleDeleteReason = async (reason) => {
+    setReasonMsg({ error: '', success: '' })
+    try {
+      await api.delete(`/t/${tenant}/admin/reasons/${reason.id}`)
+      setReasonMsg({ error: '', success: `Deleted "${reason.label}".` })
+      fetchReasons()
+    } catch (err) {
+      setReasonMsg({ error: err?.response?.data?.message || 'Failed to delete reason', success: '' })
     }
   }
 
@@ -413,6 +431,34 @@ export default function ClinicSetup({ tenant = 'default', includeDoctors = true 
           {reasonMsg.error && <div className="p-3 bg-red-50 text-red-700 text-sm rounded-lg">{reasonMsg.error}</div>}
           {reasonMsg.success && <div className="p-3 bg-green-50 text-green-700 text-sm rounded-lg">{reasonMsg.success}</div>}
 
+          {/* Quick Suggestions */}
+          <div className="space-y-1.5">
+            <div className="text-xs font-semibold text-gray-600">Suggested Visit Reasons (click to add)</div>
+            <div className="flex flex-wrap gap-1.5">
+              {SUGGESTED_VISIT_REASONS.map((preset) => {
+                const existing = reasons.find(
+                  (r) => String(r.label || '').trim().toLowerCase() === preset.toLowerCase()
+                )
+                const alreadyActive = Boolean(existing && existing.active !== false)
+                return (
+                  <button
+                    key={preset}
+                    type="button"
+                    disabled={alreadyActive}
+                    onClick={() => createReasonLabel(preset)}
+                    className={`px-2.5 py-1 rounded-full text-xs border transition ${
+                      alreadyActive
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-700 cursor-default'
+                        : 'bg-gray-50 border-gray-200 text-gray-700 hover:bg-blue-50 hover:border-blue-300'
+                    }`}
+                  >
+                    {alreadyActive ? `✓ ${preset}` : `+ ${preset}`}
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+
           {/* Add Form */}
           <form onSubmit={handleAddReason} className="flex gap-2">
             <input
@@ -462,14 +508,24 @@ export default function ClinicSetup({ tenant = 'default', includeDoctors = true 
                         </span>
                       </td>
                       <td className="p-2">
-                        <button
-                          onClick={() => handleToggleReasonActive(r)}
-                          className={`px-2 py-1 text-xs rounded text-white ${
-                            r.active !== false ? 'bg-amber-600 hover:bg-amber-700' : 'bg-emerald-600 hover:bg-emerald-700'
-                          }`}
-                        >
-                          {r.active !== false ? 'Deactivate' : 'Activate'}
-                        </button>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => handleToggleReasonActive(r)}
+                            className={`px-2 py-1 text-xs rounded text-white ${
+                              r.active !== false ? 'bg-amber-600 hover:bg-amber-700' : 'bg-emerald-600 hover:bg-emerald-700'
+                            }`}
+                          >
+                            {r.active !== false ? 'Deactivate' : 'Activate'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteReason(r)}
+                            className="px-2 py-1 text-xs rounded border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 font-medium"
+                          >
+                            Delete
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   ))

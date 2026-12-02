@@ -37,6 +37,7 @@ func setupPermissionsTestApp(t *testing.T) (*fiber.App, uint, string, string, Us
 	admin.Get("/reasons", listReasons)
 	admin.Post("/reasons", requirePermission(PermReasonsManage), createReason)
 	admin.Patch("/reasons/:id", requirePermission(PermReasonsManage), patchReason)
+	admin.Delete("/reasons/:id", requirePermission(PermReasonsManage), deleteReason)
 	admin.Get("/settings", requirePermission(PermSettingsManage), getTenantSettingsHandler)
 	admin.Patch("/settings", requirePermission(PermSettingsManage), updateTenantSettingsHandler)
 
@@ -602,6 +603,19 @@ func TestDoctorAndReasonPatchAndInactiveExclusion(t *testing.T) {
 	db.First(&updatedReason, reason.ID)
 	if updatedReason.Active != false || updatedReason.Label != "Advanced Dental Check" {
 		t.Errorf("Reason was not properly updated: %+v", updatedReason)
+	}
+
+	// 8. Delete reason (requires reasons.manage)
+	delReq := httptest.NewRequest("DELETE", fmt.Sprintf("/t/%s/admin/reasons/%d", tenantSlug, reason.ID), nil)
+	delReq.Header.Set("Authorization", "Bearer "+adminTok)
+	delResp, err := app.Test(delReq, 10000)
+	if err != nil || delResp.StatusCode != http.StatusNoContent {
+		t.Fatalf("Failed to delete reason, status: %d, err: %v", delResp.StatusCode, err)
+	}
+	var cnt int64
+	db.Model(&ReasonOption{}).Where("id = ?", reason.ID).Count(&cnt)
+	if cnt != 0 {
+		t.Errorf("Expected reason ID %d deleted from DB, still found count=%d", reason.ID, cnt)
 	}
 }
 

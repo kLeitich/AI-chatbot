@@ -35,9 +35,10 @@ export async function getAllowedOrigins(tenant) {
 }
 
 export async function middleware(request) {
-  const pathname = request.nextUrl
-    ? request.nextUrl.pathname
-    : new URL(request.url, 'http://localhost').pathname
+  const parsedUrl = request.nextUrl || new URL(request.url, 'http://localhost')
+  const pathname = parsedUrl.pathname
+  const searchParams =
+    request.nextUrl?.searchParams || new URL(request.url, 'http://localhost').searchParams
 
   const response = NextResponse.next()
 
@@ -48,8 +49,19 @@ export async function middleware(request) {
   const embedMatch = pathname.match(/^\/embed\/([^/]+)/)
   if (embedMatch) {
     const tenant = embedMatch[1]
+    const isDashboardPreview = searchParams.get('preview') === '1'
     const origins = await getAllowedOrigins(tenant)
-    if (origins && origins.length > 0) {
+
+    if (isDashboardPreview) {
+      // Allow same-origin Booka Admin Dashboard live preview (plus any configured origins), still blocking third-party sites
+      const ancestors = origins && origins.length > 0 ? `'self' ${origins.join(' ')}` : "'self'"
+      response.headers.set('Content-Security-Policy', `frame-ancestors ${ancestors}`)
+      if (origins && origins.length > 0) {
+        response.headers.delete('X-Frame-Options')
+      } else {
+        response.headers.set('X-Frame-Options', 'SAMEORIGIN')
+      }
+    } else if (origins && origins.length > 0) {
       response.headers.set('Content-Security-Policy', `frame-ancestors ${origins.join(' ')}`)
       // Omit X-Frame-Options for allowed embed origins
       response.headers.delete('X-Frame-Options')

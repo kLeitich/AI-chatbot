@@ -285,6 +285,7 @@ func main() {
 	admin.Get("/reasons", listReasons)
 	admin.Post("/reasons", requirePermission(PermReasonsManage), createReason)
 	admin.Patch("/reasons/:id", requirePermission(PermReasonsManage), patchReason)
+	admin.Delete("/reasons/:id", requirePermission(PermReasonsManage), deleteReason)
 	admin.Get("/settings", requirePermission(PermSettingsManage), getTenantSettingsHandler)
 	admin.Patch("/settings", requirePermission(PermSettingsManage), updateTenantSettingsHandler)
 	admin.Get("/onboarding", getClinicOnboardingHandler)
