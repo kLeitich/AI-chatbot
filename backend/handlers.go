@@ -933,13 +933,26 @@ func createReason(c *fiber.Ctx) error {
 	if err := c.BodyParser(&req); err != nil {
 		return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "invalid request body")
 	}
-	if strings.TrimSpace(req.Label) == "" {
+	cleanLabel := strings.TrimSpace(req.Label)
+	if cleanLabel == "" {
 		return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "reason label is required")
+	}
+
+	var existing ReasonOption
+	if err := db.Where("tenant_id = ? AND LOWER(TRIM(label)) = LOWER(TRIM(?))", tenantID, cleanLabel).First(&existing).Error; err == nil {
+		if !existing.Active {
+			existing.Active = true
+			if saveErr := db.Save(&existing).Error; saveErr != nil {
+				return sendError(c, fiber.StatusInternalServerError, ErrCodeServerError, "failed to reactivate reason")
+			}
+			return c.Status(fiber.StatusOK).JSON(existing)
+		}
+		return sendError(c, fiber.StatusConflict, ErrCodeValidationError, "reason already exists")
 	}
 
 	reason := ReasonOption{
 		TenantID: tenantID,
-		Label:    strings.TrimSpace(req.Label),
+		Label:    cleanLabel,
 		Active:   true,
 	}
 
@@ -947,6 +960,28 @@ func createReason(c *fiber.Ctx) error {
 		return sendError(c, fiber.StatusInternalServerError, ErrCodeServerError, "failed to create reason")
 	}
 	return c.Status(fiber.StatusCreated).JSON(reason)
+}
+
+func deleteReason(c *fiber.Ctx) error {
+	tenantID, ok := c.Locals("tenant_id").(uint)
+	if !ok || tenantID == 0 {
+		return sendError(c, fiber.StatusUnauthorized, ErrCodeTokenExpired, "tenant not found in token")
+	}
+
+	reasonID, err := c.ParamsInt("id")
+	if err != nil || reasonID <= 0 {
+		return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "invalid reason id")
+	}
+
+	var reason ReasonOption
+	if err := db.Where("id = ? AND tenant_id = ?", reasonID, tenantID).First(&reason).Error; err != nil {
+		return sendError(c, fiber.StatusNotFound, ErrCodeNotFound, "reason not found")
+	}
+
+	if err := db.Where("id = ? AND tenant_id = ?", reasonID, tenantID).Delete(&ReasonOption{}).Error; err != nil {
+		return sendError(c, fiber.StatusInternalServerError, ErrCodeServerError, "failed to delete reason")
+	}
+	return c.SendStatus(fiber.StatusNoContent)
 }
 
 type availabilityResponse struct {
@@ -1318,8 +1353,8 @@ func updateTenantSettingsHandler(c *fiber.Ctx) error {
 	}
 
 	if req.OnboardingStep != nil {
-		if *req.OnboardingStep < 1 || *req.OnboardingStep > 4 {
-			return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "onboarding_step must be between 1 and 4")
+		if *req.OnboardingStep < 1 || *req.OnboardingStep > 6 {
+			return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "onboarding_step must be between 1 and 6")
 		}
 		tenant.OnboardingStep = *req.OnboardingStep
 	}
@@ -1327,7 +1362,7 @@ func updateTenantSettingsHandler(c *fiber.Ctx) error {
 	if req.OnboardingCompleted != nil {
 		tenant.OnboardingCompleted = *req.OnboardingCompleted
 		if *req.OnboardingCompleted && tenant.OnboardingStep < 4 {
-			tenant.OnboardingStep = 4
+			tenant.OnboardingStep = 6
 		}
 	}
 
@@ -1638,6 +1673,16 @@ func buildOnboardingStatusPayload(tenant Tenant) fiber.Map {
 			strings.TrimSpace(tenant.BusinessHours) != "")
 	emergencyReady := strings.TrimSpace(tenant.EmergencyNumber) != "" ||
 		strings.TrimSpace(tenant.EmergencyMessage) != ""
+	whatsappReady := tenant.ChatwootEnabled && strings.TrimSpace(tenant.ChatwootAPIToken) != "" && tenant.ChatwootInboxID > 0
+
+	now := time.Now().UTC()
+	sub, _ := EnsureTenantSubscriptionTx(db, tenant.ID)
+	trialDaysRemaining := 0
+	if sub.TrialEndsAt != nil && sub.TrialEndsAt.After(now) {
+		trialDaysRemaining = int(sub.TrialEndsAt.Sub(now).Hours()/24) + 1
+	}
+	subReady := sub.Status == SubStatusActive ||
+		(sub.Status == SubStatusTrialing && (sub.TrialEndsAt == nil || !now.After(*sub.TrialEndsAt)))
 
 	step := tenant.OnboardingStep
 	if step < 1 {
@@ -1651,11 +1696,18 @@ func buildOnboardingStatusPayload(tenant Tenant) fiber.Map {
 		"onboarding_step":      step,
 		"doctor_count":         doctorCount,
 		"reason_count":         reasonCount,
+		"whatsapp_connected":   whatsappReady,
+		"subscription_plan":    sub.Plan,
+		"subscription_status":  sub.Status,
+		"trial_ends_at":        sub.TrialEndsAt,
+		"trial_days_remaining": trialDaysRemaining,
 		"checklist": fiber.Map{
 			"clinic_profile":       profileReady,
 			"has_doctor":           doctorCount > 0,
 			"has_reasons":          reasonCount > 0,
 			"emergency_configured": emergencyReady,
+			"whatsapp_connected":   whatsappReady,
+			"subscription_active":  subReady,
 		},
 		"settings": buildTenantSettingsResponse(tenant),
 	}
@@ -1688,15 +1740,15 @@ func updateClinicOnboardingHandler(c *fiber.Ctx) error {
 	}
 
 	if req.OnboardingStep != nil {
-		if *req.OnboardingStep < 1 || *req.OnboardingStep > 4 {
-			return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "onboarding_step must be between 1 and 4")
+		if *req.OnboardingStep < 1 || *req.OnboardingStep > 6 {
+			return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "onboarding_step must be between 1 and 6")
 		}
 		tenant.OnboardingStep = *req.OnboardingStep
 	}
 	if req.OnboardingCompleted != nil {
 		tenant.OnboardingCompleted = *req.OnboardingCompleted
 		if *req.OnboardingCompleted && tenant.OnboardingStep < 4 {
-			tenant.OnboardingStep = 4
+			tenant.OnboardingStep = 6
 		}
 	}
 

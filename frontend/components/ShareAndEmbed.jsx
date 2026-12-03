@@ -192,6 +192,7 @@ export default function ShareAndEmbed({ tenant = 'default' }) {
   const originUrl = baseUrl || 'https://example.com'
   const directLink = `${originUrl}/book/${encodeURIComponent(tenant)}${queryString}`
   const embedLink = `${originUrl}/embed/${encodeURIComponent(tenant)}${queryString}`
+  const previewEmbedLink = `${embedLink}${embedLink.includes('?') ? '&' : '?'}preview=1`
   const widgetScriptUrl = `${originUrl}/embed.js`
 
   // Render QR Code
@@ -596,13 +597,20 @@ export default function ShareAndEmbed({ tenant = 'default' }) {
 
       {/* Live Preview */}
       <div className="bg-white border rounded-xl p-5 shadow-sm space-y-3">
-        <h3 className="text-sm font-bold text-slate-900">Live Embed Preview</h3>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-sm font-bold text-slate-900">Live Embed Preview</h3>
+          {allowedOrigins.length === 0 && (
+            <span className="text-[11px] bg-slate-100 text-slate-600 px-2 py-0.5 rounded font-medium">
+              Same-origin dashboard preview
+            </span>
+          )}
+        </div>
         <p className="text-xs text-slate-500">
           This preview reflects the responsive, chrome-less view loaded inside the embed iframe.
         </p>
         <div className="border rounded-xl overflow-hidden h-[480px] bg-slate-50">
           <iframe
-            src={embedLink}
+            src={previewEmbedLink}
             title={`${clinicName || tenant} Preview`}
             className="w-full h-full border-0"
           />

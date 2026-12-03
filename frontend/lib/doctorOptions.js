@@ -18,6 +18,29 @@ export const SPECIALTY_OPTIONS = [
   'Radiology',
 ]
 
+export const SUGGESTED_VISIT_REASONS = [
+  'General Consultation',
+  'Follow-up Visit',
+  'Routine Checkup',
+  'Lab Results Review',
+  'Prescription Refill',
+  'Vaccination / Immunization',
+  'Antenatal / Maternity Care',
+  'Pediatrics Consultation',
+  'Dental Checkup',
+  'Dental Cleaning / Scaling',
+  'Cardiology Consultation',
+  'Dermatology / Skin Review',
+  'Eye / Vision Exam',
+  'ENT Consultation',
+  'Physiotherapy Session',
+  'Diagnostic / Ultrasound Scan',
+  'Minor Procedure / Dressing',
+  'Annual Health Screening',
+  'Travel Medicine / Clearance',
+  'Mental Health / Counseling',
+]
+
 export const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
 
 export const PROVIDER_TYPES = [

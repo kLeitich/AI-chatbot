@@ -4,6 +4,7 @@ import api from '../lib/api'
 import { usePermissions } from '../context/PermissionContext'
 
 const STATUS_BADGE = {
+  trialing: 'bg-blue-100 text-blue-800',
   active: 'bg-emerald-100 text-emerald-800',
   past_due: 'bg-amber-100 text-amber-800',
   suspended: 'bg-red-100 text-red-800',
@@ -348,7 +349,12 @@ export default function BillingTab({ tenant = 'default', pollIntervalMs = POLL_I
               {status}
             </span>
           </div>
-          {subObj?.period_end && new Date(subObj.period_end).getFullYear() > 1970 && (
+          {status === 'trialing' && billing?.trial_ends_at && (
+            <div className="text-xs text-blue-700 font-medium">
+              7-Day Free Trial ends: {new Date(billing.trial_ends_at).toLocaleDateString()} ({billing?.trial_days_remaining ?? 0} days left)
+            </div>
+          )}
+          {subObj?.period_end && status !== 'trialing' && new Date(subObj.period_end).getFullYear() > 1970 && (
             <div className="text-xs text-slate-500">
               Period ends: {new Date(subObj.period_end).toLocaleDateString()}
             </div>

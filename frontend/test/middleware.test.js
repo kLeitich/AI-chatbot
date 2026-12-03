@@ -79,4 +79,28 @@ describe('Next.js Middleware Security Headers', () => {
 
     global.fetch = originalFetch
   })
+
+  it('allows same-origin Live Embed Preview (?preview=1) even when allowed_embed_origins is empty', async () => {
+    const originalFetch = global.fetch
+    global.fetch = vi.fn().mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        allowed_embed_origins: [],
+      }),
+    })
+
+    const mockRequest = {
+      url: 'https://example.com/embed/empty-origins-clinic?preview=1',
+      nextUrl: {
+        pathname: '/embed/empty-origins-clinic',
+        searchParams: new URLSearchParams('preview=1'),
+      },
+    }
+
+    const response = await middleware(mockRequest)
+    expect(response.headers.get('Content-Security-Policy')).toBe("frame-ancestors 'self'")
+    expect(response.headers.get('X-Frame-Options')).toBe('SAMEORIGIN')
+
+    global.fetch = originalFetch
+  })
 })

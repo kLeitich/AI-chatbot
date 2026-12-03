@@ -97,11 +97,25 @@ func TestClinicOnboardingLifecycleAndDoctorVisibility(t *testing.T) {
 		t.Fatalf("expected newly created doctor 'Dr. Paul Oboth' in /doctors, got %+v", docs)
 	}
 
-	// 4. Complete clinic onboarding via PATCH /settings
+	// 4. Advance through step 5 (WhatsApp + Subscription) and complete clinic onboarding at step 6
+	step5Payload, _ := json.Marshal(map[string]interface{}{
+		"onboarding_step": 5,
+	})
+	step5Req := httptest.NewRequest("PATCH", fmt.Sprintf("/t/%s/admin/onboarding", regBody.TenantID), bytes.NewReader(step5Payload))
+	step5Req.Header.Set("Content-Type", "application/json")
+	step5Req.Header.Set("Authorization", "Bearer "+regBody.Token)
+	step5Resp, _ := app.Test(step5Req, 10000)
+	if step5Resp.StatusCode != 200 {
+		t.Fatalf("expected 200 on onboarding_step 5, got %d", step5Resp.StatusCode)
+	}
+
 	settingsPayload, _ := json.Marshal(map[string]interface{}{
 		"name":                 "Horizon Family Clinic",
 		"phone":                "+254712345678",
-		"onboarding_step":      4,
+		"chatwoot_enabled":     true,
+		"chatwoot_api_token":   "cw-token-123",
+		"chatwoot_inbox_id":    5,
+		"onboarding_step":      6,
 		"onboarding_completed": true,
 	})
 	patchReq := httptest.NewRequest("PATCH", fmt.Sprintf("/t/%s/admin/settings", regBody.TenantID), bytes.NewReader(settingsPayload))
@@ -124,5 +138,11 @@ func TestClinicOnboardingLifecycleAndDoctorVisibility(t *testing.T) {
 	}
 	if int(obState["doctor_count"].(float64)) != 1 {
 		t.Fatalf("expected doctor_count=1, got %v", obState["doctor_count"])
+	}
+	if obState["whatsapp_connected"] != true {
+		t.Fatalf("expected whatsapp_connected=true, got %v", obState["whatsapp_connected"])
+	}
+	if obState["subscription_status"] != SubStatusTrialing {
+		t.Fatalf("expected subscription_status=trialing, got %v", obState["subscription_status"])
 	}
 }

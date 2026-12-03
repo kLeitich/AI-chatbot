@@ -5,6 +5,7 @@ import "strings"
 const (
 	SignupGrantCredits      = 10
 	SignupGrantExpiryMonths = 12
+	TrialPeriodDays         = 7
 	PackExpiryMonths        = 12
 	BookingGraceLimit       = 10
 	PastDueGraceDays        = 7

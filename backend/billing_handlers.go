@@ -61,7 +61,9 @@ func getBillingCatalogHandler(c *fiber.Ctx) error {
 		"signup_grant": fiber.Map{
 			"credits":       SignupGrantCredits,
 			"expiry_months": SignupGrantExpiryMonths,
+			"trial_days":    TrialPeriodDays,
 		},
+		"trial_days":             TrialPeriodDays,
 		"grace_limit":            BookingGraceLimit,
 		"alert_percents":         AlertRemainingPercents,
 		"pack_expiry_alert_days": PackExpiryAlertDays,
@@ -119,16 +121,28 @@ func getTenantBillingHandler(c *fiber.Ctx) error {
 		graceRemaining = 0
 	}
 
+	trialActive := sub.Status == SubStatusTrialing && (sub.TrialEndsAt == nil || !now.After(*sub.TrialEndsAt))
+	trialExpired := sub.Status == SubStatusTrialing && sub.TrialEndsAt != nil && now.After(*sub.TrialEndsAt)
+	trialDaysRemaining := 0
+	if sub.TrialEndsAt != nil && sub.TrialEndsAt.After(now) {
+		trialDaysRemaining = int(sub.TrialEndsAt.Sub(now).Hours()/24) + 1
+	}
+
 	return c.JSON(fiber.Map{
-		"billing_enabled":  isBillingEnabled(),
-		"vat_registered":   isVATRegistered(),
-		"vat_rate":         getVATRate(),
-		"daraja_enabled":   isDarajaEnabled(),
-		"paystack_enabled": isPaystackEnabled(),
-		"subscription":     sub,
-		"plan":             sub.Plan,
-		"status":           sub.Status,
-		"balance":          netBal,
+		"billing_enabled":      isBillingEnabled(),
+		"vat_registered":       isVATRegistered(),
+		"vat_rate":             getVATRate(),
+		"daraja_enabled":       isDarajaEnabled(),
+		"paystack_enabled":     isPaystackEnabled(),
+		"subscription":         sub,
+		"plan":                 sub.Plan,
+		"status":               sub.Status,
+		"trial_ends_at":        sub.TrialEndsAt,
+		"trial_active":         trialActive,
+		"trial_expired":        trialExpired,
+		"trial_days_remaining": trialDaysRemaining,
+		"trial_days":           TrialPeriodDays,
+		"balance":              netBal,
 		"lot_remaining":    lotRem,
 		"grace_debt":       graceDebt,
 		"grace_limit":      BookingGraceLimit,
@@ -195,11 +209,65 @@ type PlatformBillingTenantSummary struct {
 	Name                string     `json:"name"`
 	Plan                string     `json:"plan"`
 	Status              string     `json:"status"`
+	Provider            string     `json:"provider,omitempty"`
+	ProviderRef         string     `json:"provider_ref,omitempty"`
 	Balance             int        `json:"balance"`
 	GraceDebt           int        `json:"grace_debt"`
 	PeriodEnd           *time.Time `json:"period_end,omitempty"`
+	TrialEndsAt         *time.Time `json:"trial_ends_at,omitempty"`
+	PaidUntil           *time.Time `json:"paid_until,omitempty"`
 	PastDueSince        *time.Time `json:"past_due_since,omitempty"`
 	ExpiringSoonCredits int        `json:"expiring_soon_credits"`
+	OnboardingCompleted bool       `json:"onboarding_completed"`
+	WhatsappConnected   bool       `json:"whatsapp_connected"`
+}
+
+func listPlatformBillingPlansHandler(c *fiber.Ctx) error {
+	actorID, actorRole := getActorInfo(c)
+	defer recordAuditLog(actorID, actorRole, 0, "read", "platform_billing_plans", 0, c.IP())
+
+	var subs []Subscription
+	_ = db.Find(&subs).Error
+
+	counts := make(map[string]int)
+	statusCounts := make(map[string]int)
+	for _, s := range subs {
+		p := strings.ToLower(strings.TrimSpace(s.Plan))
+		if p == "" {
+			p = "free"
+		}
+		counts[p]++
+		statusCounts[s.Status]++
+	}
+
+	plansOut := make([]fiber.Map, 0, len(BillingPlanCatalog)+1)
+	plansOut = append(plansOut, fiber.Map{
+		"id":               "free",
+		"name":             "7-Day Free Trial / Pay-as-you-go",
+		"monthly_credits":  SignupGrantCredits,
+		"price_kes":        0,
+		"manual_only":      false,
+		"trial_days":       TrialPeriodDays,
+		"subscriber_count": counts["free"],
+	})
+	for _, pl := range BillingPlanCatalog {
+		plansOut = append(plansOut, fiber.Map{
+			"id":               pl.ID,
+			"name":             pl.Name,
+			"monthly_credits":  pl.MonthlyCredits,
+			"price_kes":        pl.PriceKES,
+			"manual_only":      pl.ManualOnly,
+			"subscriber_count": counts[pl.ID],
+		})
+	}
+
+	return c.JSON(fiber.Map{
+		"billing_enabled": isBillingEnabled(),
+		"trial_days":      TrialPeriodDays,
+		"plans":           plansOut,
+		"packs":           CreditPackCatalog,
+		"status_counts":   statusCounts,
+	})
 }
 
 func listPlatformBillingTenantsHandler(c *fiber.Ctx) error {
@@ -232,30 +300,40 @@ func listPlatformBillingTenantsHandler(c *fiber.Ctx) error {
 			pEnd = &tCopy
 		}
 
+		waConnected := t.ChatwootEnabled && strings.TrimSpace(t.ChatwootAPIToken) != "" && t.ChatwootInboxID > 0
+
 		out = append(out, PlatformBillingTenantSummary{
 			TenantID:            t.ID,
 			Slug:                t.Slug,
 			Name:                t.Name,
 			Plan:                sub.Plan,
 			Status:              sub.Status,
+			Provider:            sub.Provider,
+			ProviderRef:         sub.ProviderRef,
 			Balance:             netBal,
 			GraceDebt:           graceDebt,
 			PeriodEnd:           pEnd,
+			TrialEndsAt:         sub.TrialEndsAt,
+			PaidUntil:           sub.PaidUntil,
 			PastDueSince:        sub.PastDueSince,
 			ExpiringSoonCredits: int(expCredits),
+			OnboardingCompleted: t.OnboardingCompleted,
+			WhatsappConnected:   waConnected,
 		})
 	}
 
 	return c.JSON(fiber.Map{
 		"billing_enabled": isBillingEnabled(),
+		"trial_days":      TrialPeriodDays,
 		"tenants":         out,
 	})
 }
 
 type platformBillingAdjustRequest struct {
-	Type     string `json:"type"`     // grant_credits | set_plan | extend_period
+	Type     string `json:"type"`     // grant_credits | set_plan | extend_period | set_trial | set_status
 	Quantity int    `json:"quantity"` // credits count or days
-	Plan     string `json:"plan"`     // starter | growth | clinic | group
+	Plan     string `json:"plan"`     // free | starter | growth | clinic | group
+	Status   string `json:"status"`   // trialing | active | past_due | suspended | cancelled
 	Reason   string `json:"reason"`   // required, min 10 chars
 }
 
@@ -376,12 +454,17 @@ func platformBillingAdjustHandler(c *fiber.Ctx) error {
 				baseEnd = sub.PeriodEnd
 			}
 			newEnd := baseEnd.AddDate(0, 0, req.Quantity)
-			if err := tx.Model(&Subscription{}).Where("id = ?", sub.ID).Updates(map[string]interface{}{
-				"status":         SubStatusActive,
+			updates := map[string]interface{}{
 				"period_end":     newEnd,
 				"paid_until":     &newEnd,
 				"past_due_since": nil,
-			}).Error; err != nil {
+			}
+			if sub.Status == SubStatusTrialing {
+				updates["trial_ends_at"] = &newEnd
+			} else {
+				updates["status"] = SubStatusActive
+			}
+			if err := tx.Model(&Subscription{}).Where("id = ?", sub.ID).Updates(updates).Error; err != nil {
 				return err
 			}
 			adjKey := fmt.Sprintf("adjust:extend:%d:%d", tenantID, now.UnixNano())
@@ -394,8 +477,64 @@ func platformBillingAdjustHandler(c *fiber.Ctx) error {
 				Note:           fmt.Sprintf("Extended period by %d days: %s", req.Quantity, reason),
 			}).Error
 
+		case "set_trial":
+			days := req.Quantity
+			if days <= 0 {
+				days = TrialPeriodDays
+			}
+			trialEnd := now.AddDate(0, 0, days)
+			if err := tx.Model(&Subscription{}).Where("id = ?", sub.ID).Updates(map[string]interface{}{
+				"plan":           "free",
+				"status":         SubStatusTrialing,
+				"period_start":   now,
+				"period_end":     trialEnd,
+				"trial_ends_at":  &trialEnd,
+				"past_due_since": nil,
+				"provider":       "trial",
+			}).Error; err != nil {
+				return err
+			}
+			adjKey := fmt.Sprintf("adjust:trial:%d:%d", tenantID, now.UnixNano())
+			_ = tx.Create(&CreditLedger{
+				TenantID:       tenantID,
+				EntryType:      LedgerTypeAdjust,
+				Qty:            0,
+				IdempotencyKey: adjKey,
+				Actor:          actorEmail,
+				Note:           fmt.Sprintf("Granted %d-day trial: %s", days, reason),
+			}).Error
+
+		case "set_status":
+			targetStatus := strings.ToLower(strings.TrimSpace(req.Status))
+			switch targetStatus {
+			case SubStatusTrialing, SubStatusActive, SubStatusPastDue, SubStatusSuspended, SubStatusCancelled:
+			default:
+				return NewAppError(fiber.StatusBadRequest, ErrCodeValidationError, "status must be trialing, active, past_due, suspended, or cancelled")
+			}
+			updates := map[string]interface{}{
+				"status": targetStatus,
+			}
+			if targetStatus == SubStatusPastDue {
+				pd := now
+				updates["past_due_since"] = &pd
+			} else if targetStatus == SubStatusActive || targetStatus == SubStatusTrialing {
+				updates["past_due_since"] = nil
+			}
+			if err := tx.Model(&Subscription{}).Where("id = ?", sub.ID).Updates(updates).Error; err != nil {
+				return err
+			}
+			adjKey := fmt.Sprintf("adjust:status:%d:%d", tenantID, now.UnixNano())
+			_ = tx.Create(&CreditLedger{
+				TenantID:       tenantID,
+				EntryType:      LedgerTypeAdjust,
+				Qty:            0,
+				IdempotencyKey: adjKey,
+				Actor:          actorEmail,
+				Note:           fmt.Sprintf("Set subscription status to %s: %s", targetStatus, reason),
+			}).Error
+
 		default:
-			return NewAppError(fiber.StatusBadRequest, ErrCodeValidationError, "type must be grant_credits, set_plan, or extend_period")
+			return NewAppError(fiber.StatusBadRequest, ErrCodeValidationError, "type must be grant_credits, set_plan, extend_period, set_trial, or set_status")
 		}
 
 		_, _, newBalance, updatedSub, err = ComputeTenantBalanceTx(tx, tenantID, now)
