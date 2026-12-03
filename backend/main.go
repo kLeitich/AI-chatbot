@@ -275,6 +275,9 @@ func main() {
 	admin.Post("/appointments", requirePermission(PermAppointmentsCreate), createAppointment)
 	admin.Put("/appointments/:id", updateAppointment)
 	admin.Delete("/appointments/:id", requirePermission(PermAppointmentsDelete), deleteAppointment)
+	admin.Get("/patients", requirePermission(PermAppointmentsView), listPatientsHandler)
+	admin.Post("/patients", requirePermission(PermAppointmentsCreate), createPatientHandler)
+	admin.Patch("/patients/:id", requirePermission(PermAppointmentsEdit), patchPatientHandler)
 	admin.Get("/doctors", requirePermission(PermDoctorsView), listDoctors)
 	admin.Post("/doctors", requirePermission(PermDoctorsManage), createDoctor)
 	admin.Patch("/doctors/:id", requirePermission(PermDoctorsManage), patchDoctor)
@@ -293,6 +296,7 @@ func main() {
 	admin.Post("/integrations/chatwoot/test", requirePermission(PermSettingsManage), testChatwootConnectionHandler)
 	admin.Get("/integrations/chatwoot/sessions", requirePermission(PermSettingsManage), listChatwootSessionsHandler)
 	admin.Post("/integrations/chatwoot/sessions/:sessionID/resume-ai", requirePermission(PermSettingsManage), resumeChatwootAISessionHandler)
+	admin.Post("/integrations/chatwoot/sessions/:sessionID/handover", requirePermission(PermSettingsManage), handoverChatwootSessionHandler)
 
 	// Billing & booking credits endpoints
 	billing := admin.Group("/billing")

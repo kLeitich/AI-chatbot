@@ -2,4 +2,48 @@
 @tailwind components;
 @tailwind utilities;
 
-body { @apply bg-gray-50 text-gray-900; }
+:root {
+  --brand-cobalt: #304BFF;
+  --brand-cobalt-hover: #243CE0;
+  --brand-cobalt-soft: #EEF1FF;
+  --bg-snow: #F5F5F0;
+  --surface-white: #FFFFFF;
+  --accent-lime: #D6FF3D;
+  --text-ink: #171923;
+  --text-slate: #707582;
+  --border-light: #E6E7EB;
+}
+
+@layer base {
+  html {
+    color: var(--text-ink);
+    background-color: var(--bg-snow);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  body {
+    background-color: var(--bg-snow);
+    color: var(--text-ink);
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Custom sleek horizontal scrollbar for timeline tracks */
+.timeline-scroll::-webkit-scrollbar {
+  height: 6px;
+}
+.timeline-scroll::-webkit-scrollbar-track {
+  background: var(--bg-snow);
+  border-radius: 9999px;
+}
+.timeline-scroll::-webkit-scrollbar-thumb {
+  background: #D1D5DB;
+  border-radius: 9999px;
+}
+.timeline-scroll::-webkit-scrollbar-thumb:hover {
+  background: var(--text-slate);
+}

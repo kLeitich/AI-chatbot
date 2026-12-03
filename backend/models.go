@@ -129,16 +129,18 @@ type Appointment struct {
 
 // Appointment status constants
 const (
-	StatusPending   = "pending"
-	StatusConfirmed = "confirmed"
-	StatusCancelled = "cancelled"
-	StatusCompleted = "completed"
-	StatusNoShow    = "no_show"
+	StatusPending    = "pending"
+	StatusConfirmed  = "confirmed"
+	StatusCheckedIn  = "checked_in"
+	StatusInProgress = "in_progress"
+	StatusCancelled  = "cancelled"
+	StatusCompleted  = "completed"
+	StatusNoShow     = "no_show"
 )
 
 func isValidStatus(status string) bool {
 	switch status {
-	case StatusPending, StatusConfirmed, StatusCancelled, StatusCompleted, StatusNoShow:
+	case StatusPending, StatusConfirmed, StatusCheckedIn, StatusInProgress, StatusCancelled, StatusCompleted, StatusNoShow:
 		return true
 	default:
 		return false

@@ -1,17 +1,12 @@
 "use client"
-const statusStyles = {
-  confirmed: 'bg-emerald-100 text-emerald-800 border border-emerald-300',
-  pending: 'bg-amber-100 text-amber-800 border border-amber-300',
-  cancelled: 'bg-rose-100 text-rose-800 border border-rose-300',
-  completed: 'bg-blue-100 text-blue-800 border border-blue-300',
-  no_show: 'bg-purple-100 text-purple-800 border border-purple-300',
-}
+import AppointmentStatusBadge from './appointments/AppointmentStatusBadge'
 
 export default function AppointmentTable({
   appointments,
   onEdit,
   onCancel,
   onDelete,
+  onInspect,
   canEdit = true,
   canCancel = false,
   canDelete = true,
@@ -19,9 +14,9 @@ export default function AppointmentTable({
   const hasActions = canEdit || canCancel || canDelete
 
   return (
-    <div className="overflow-x-auto border rounded bg-white shadow">
+    <div className="overflow-x-auto rounded-2xl border border-[#E6E7EB] bg-white shadow-card">
       <table className="min-w-full text-sm">
-        <thead className="bg-gray-100">
+        <thead className="bg-[#F5F5F0] border-b border-[#E6E7EB]">
           <tr>
             <Th>ID</Th>
             <Th>Patient</Th>
@@ -34,44 +29,45 @@ export default function AppointmentTable({
             {hasActions && <Th>Actions</Th>}
           </tr>
         </thead>
-        <tbody>
+        <tbody className="divide-y divide-[#E6E7EB]">
           {appointments.length === 0 ? (
             <tr>
-              <td colSpan={hasActions ? 9 : 8} className="p-4 text-center text-gray-500">
+              <td colSpan={hasActions ? 9 : 8} className="p-6 text-center text-[#707582]">
                 No appointments found.
               </td>
             </tr>
           ) : (
             appointments.map((a) => (
-              <tr key={a.id} className="border-t">
-                <Td>{a.id}</Td>
-                <Td>{a.patient_name}</Td>
-                <Td>{a.doctor}</Td>
-                <Td>{a.date}</Td>
-                <Td>{a.time}</Td>
-                <Td>{a.reason}</Td>
+              <tr
+                key={a.id}
+                onClick={() => onInspect?.(a)}
+                className={onInspect ? 'cursor-pointer hover:bg-[#F5F5F0]/70 transition-colors' : 'hover:bg-[#F5F5F0]/40'}
+              >
+                <Td><span className="font-mono text-xs text-[#707582]">#{a.id}</span></Td>
+                <Td><span className="font-semibold text-[#171923]">{a.patient_name}</span></Td>
+                <Td><span className="text-[#171923]">{a.doctor}</span></Td>
+                <Td><span className="tabular-nums text-[#707582]">{a.date}</span></Td>
+                <Td><span className="tabular-nums font-semibold text-[#304BFF]">{a.time}</span></Td>
+                <Td><span className="text-[#707582]">{a.reason}</span></Td>
                 <Td>
                   {a.source ? (
-                    <span className="font-mono text-xs text-slate-600 bg-slate-100 px-1.5 py-0.5 rounded">
+                    <span className="font-mono text-[11px] text-[#171923] bg-[#F5F5F0] border border-[#E6E7EB] px-2 py-0.5 rounded-md">
                       {a.source}
                     </span>
                   ) : (
-                    <span className="text-gray-400">-</span>
+                    <span className="text-[#707582]">-</span>
                   )}
                 </Td>
                 <Td>
-                  <span className={`px-2 py-0.5 rounded text-xs font-semibold uppercase tracking-wider ${
-                    statusStyles[a.status] || 'bg-gray-100 text-gray-800'
-                  }`}>
-                    {a.status === 'no_show' ? 'No Show' : a.status}
-                  </span>
+                  <AppointmentStatusBadge status={a.status} size="xs" />
                 </Td>
                 {hasActions && (
                   <Td>
-                    <div className="flex gap-2">
+                    <div className="flex gap-1.5" onClick={(e) => e.stopPropagation()}>
                       {canEdit && (
                         <button
-                          className="px-2 py-1 rounded bg-yellow-500 hover:bg-yellow-600 text-white text-xs font-medium"
+                          type="button"
+                          className="px-2.5 py-1 rounded-lg bg-[#EEF1FF] hover:bg-[#DCE3FF] text-[#304BFF] text-xs font-semibold transition-colors"
                           onClick={() => onEdit(a)}
                         >
                           Edit
@@ -79,7 +75,8 @@ export default function AppointmentTable({
                       )}
                       {canCancel && a.status !== 'cancelled' && (
                         <button
-                          className="px-2 py-1 rounded bg-orange-600 hover:bg-orange-700 text-white text-xs font-medium"
+                          type="button"
+                          className="px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-semibold transition-colors"
                           onClick={() => onCancel && onCancel(a)}
                         >
                           Cancel
@@ -87,7 +84,8 @@ export default function AppointmentTable({
                       )}
                       {canDelete && (
                         <button
-                          className="px-2 py-1 rounded bg-red-600 hover:bg-red-700 text-white text-xs font-medium"
+                          type="button"
+                          className="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-semibold transition-colors"
                           onClick={() => onDelete(a)}
                         >
                           Delete
@@ -105,5 +103,13 @@ export default function AppointmentTable({
   )
 }
 
-function Th({ children }) { return <th className="text-left p-2 whitespace-nowrap">{children}</th> }
-function Td({ children }) { return <td className="p-2 align-top whitespace-nowrap">{children}</td> }
+function Th({ children }) {
+  return (
+    <th className="text-left px-3.5 py-3 text-xs font-semibold uppercase tracking-wider text-[#707582] whitespace-nowrap">
+      {children}
+    </th>
+  )
+}
+function Td({ children }) {
+  return <td className="px-3.5 py-3 align-middle whitespace-nowrap">{children}</td>
+}

@@ -43,11 +43,13 @@ function formatDayHeader(dateStr, todayStr, tomorrowStr) {
 }
 
 const statusBadges = {
-  confirmed: 'bg-emerald-100 text-emerald-800 border-emerald-300',
-  pending: 'bg-amber-100 text-amber-800 border-amber-300',
-  cancelled: 'bg-rose-100 text-rose-800 border-rose-300',
-  completed: 'bg-blue-100 text-blue-800 border-blue-300',
-  no_show: 'bg-purple-100 text-purple-800 border-purple-300',
+  confirmed: 'bg-[#EEF1FF] text-[#304BFF] border-[#BECBFF]',
+  pending: 'bg-amber-50 text-amber-800 border-amber-200',
+  checked_in: 'bg-cyan-50 text-cyan-800 border-cyan-200',
+  in_progress: 'bg-indigo-50 text-indigo-800 border-indigo-200',
+  cancelled: 'bg-rose-50 text-rose-700 border-rose-200',
+  completed: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+  no_show: 'bg-slate-100 text-[#707582] border-[#E6E7EB]',
 }
 
 export default function AppointmentListView({
@@ -56,6 +58,7 @@ export default function AppointmentListView({
   onEdit,
   onCancel,
   onDelete,
+  onInspect,
   canEdit = true,
   canCancel = false,
   canDelete = true,
@@ -142,18 +145,21 @@ export default function AppointmentListView({
                 return (
                   <div
                     key={ap.id ?? `${ap.date}-${ap.time}-${ap.patient_name}`}
-                    className="bg-white border rounded-xl p-4 shadow-sm hover:shadow transition flex flex-col justify-between space-y-3"
+                    onClick={() => onInspect?.(ap)}
+                    className={`bg-white border border-[#E6E7EB] rounded-2xl p-4 shadow-card hover:border-[#304BFF]/40 transition flex flex-col justify-between space-y-3 ${
+                      onInspect ? 'cursor-pointer' : ''
+                    }`}
                     data-testid="appointment-card"
                   >
                     <div className="space-y-2">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="font-bold text-sm text-blue-600 bg-blue-50 px-2.5 py-1 rounded-lg">
+                        <span className="font-bold text-sm text-[#304BFF] bg-[#EEF1FF] px-2.5 py-1 rounded-lg tabular-nums">
                           🕒 {ap.time}
                         </span>
                         <div className="flex items-center gap-1.5 flex-wrap">
                           {ap.source && (
                             <span
-                              className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-slate-100 text-slate-600 border border-slate-200"
+                              className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-[#F5F5F0] text-[#707582] border border-[#E6E7EB]"
                               title="Booking Source"
                             >
                               {ap.source}
@@ -168,29 +174,32 @@ export default function AppointmentListView({
                       </div>
 
                       <div>
-                        <h4 className="font-bold text-slate-900 text-base">
+                        <h4 className="font-bold text-[#171923] text-base">
                           {ap.patient_name}
                         </h4>
-                        <div className="text-xs text-slate-600 mt-1 flex flex-col gap-0.5">
+                        <div className="text-xs text-[#707582] mt-1 flex flex-col gap-0.5">
                           <span className="flex items-center gap-1">
-                            <span className="text-slate-400">Doctor:</span>
-                            <span className="font-medium text-slate-800">{ap.doctor}</span>
+                            <span className="text-[#707582]">Doctor:</span>
+                            <span className="font-medium text-[#171923]">{ap.doctor}</span>
                           </span>
                           <span className="flex items-center gap-1">
-                            <span className="text-slate-400">Reason:</span>
-                            <span className="text-slate-700">{ap.reason || 'General'}</span>
+                            <span className="text-[#707582]">Reason:</span>
+                            <span className="text-[#171923]">{ap.reason || 'General'}</span>
                           </span>
                         </div>
                       </div>
                     </div>
 
                     {hasActions && (
-                      <div className="pt-2 border-t border-slate-100 flex items-center justify-end gap-2 text-xs">
+                      <div
+                        className="pt-2 border-t border-[#E6E7EB] flex items-center justify-end gap-2 text-xs"
+                        onClick={(e) => e.stopPropagation()}
+                      >
                         {showEdit && (
                           <button
                             type="button"
                             onClick={() => onEdit(ap)}
-                            className="px-2.5 py-1 rounded text-blue-600 hover:bg-blue-50 font-medium transition"
+                            className="px-2.5 py-1 rounded-lg text-[#304BFF] hover:bg-[#EEF1FF] font-semibold transition"
                           >
                             Edit
                           </button>
@@ -199,7 +208,7 @@ export default function AppointmentListView({
                           <button
                             type="button"
                             onClick={() => onCancel(ap)}
-                            className="px-2.5 py-1 rounded text-amber-600 hover:bg-amber-50 font-medium transition"
+                            className="px-2.5 py-1 rounded-lg text-amber-700 hover:bg-amber-50 font-semibold transition"
                           >
                             Cancel
                           </button>
@@ -208,7 +217,7 @@ export default function AppointmentListView({
                           <button
                             type="button"
                             onClick={() => onDelete(ap)}
-                            className="px-2.5 py-1 rounded text-red-600 hover:bg-red-50 font-medium transition"
+                            className="px-2.5 py-1 rounded-lg text-rose-600 hover:bg-rose-50 font-semibold transition"
                           >
                             Delete
                           </button>

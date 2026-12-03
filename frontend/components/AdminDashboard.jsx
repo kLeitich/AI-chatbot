@@ -3,18 +3,31 @@ import { useEffect, useMemo, useState, useCallback, useRef } from 'react'
 import { useRouter } from 'next/navigation'
 import api from '../lib/api'
 import { usePermissions } from '../context/PermissionContext'
+import AppShell from './layout/AppShell'
+import OverviewDashboard from './dashboard/OverviewDashboard'
 import AppointmentTable from './AppointmentTable'
+import AppointmentListView from './AppointmentListView'
+import AppointmentDetailDrawer from './appointments/AppointmentDetailDrawer'
+import PatientDirectory from './patients/PatientDirectory'
+import VisitsRecordsView from './medical-records/VisitsRecordsView'
+import AIConversationsInbox from './conversations/AIConversationsInbox'
+import ReportsAnalyticsView from './analytics/ReportsAnalyticsView'
+import DoctorDetailDrawer from './doctors/DoctorDetailDrawer'
 import Calendar from './Calendar'
-import DashboardNav from './DashboardNav'
 import TeamManagement from './TeamManagement'
 import ClinicSetup from './ClinicSetup'
 import AuditLogTable from './AuditLogTable'
 import ShareAndEmbed from './ShareAndEmbed'
 import IntegrationsSettings from './IntegrationsSettings'
-import AppointmentListView from './AppointmentListView'
 import DoctorManagement from './DoctorManagement'
 import ClinicOnboarding from './ClinicOnboarding'
 import BillingTab from './BillingTab'
+import { clinicApi } from '../services/clinicApi'
+import {
+  APPOINTMENT_STATUSES,
+  buildDemoPatientsFromAppointments,
+  DEMO_CONVERSATIONS,
+} from '../mock-data/clinicalData'
 
 function extractErrorInfo(err) {
   if (!err) return null
@@ -30,19 +43,21 @@ export default function AdminDashboard({ tenant = 'default' }) {
   const [editing, setEditing] = useState(null)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState(null)
-  const [view, setView] = useState('table')
+  const [view, setView] = useState('dashboard')
   const [calendarMode, setCalendarMode] = useState('month')
   const [currentDate, setCurrentDate] = useState(new Date())
   const router = useRouter()
 
-  // Default to list view on small screens
-  useEffect(() => {
-    if (typeof window !== 'undefined' && window.innerWidth < 768) {
-      setView('list')
-    }
-  }, [])
+  // Clinical modules state
+  const [patients, setPatients] = useState([])
+  const [selectedPatient, setSelectedPatient] = useState(null)
+  const [inspectedAppointment, setInspectedAppointment] = useState(null)
+  const [inspectedDoctor, setInspectedDoctor] = useState(null)
+  const [aiSessions, setAiSessions] = useState([])
+  const [globalSearch, setGlobalSearch] = useState('')
+  const [clinicName, setClinicName] = useState('')
 
-  // Onboarding & billing summary state (for all clinics)
+  // Onboarding & billing summary state
   const [onboardingStatus, setOnboardingStatus] = useState(null)
   const [billingSummary, setBillingSummary] = useState(null)
   const onboardingDismissedRef = useRef(false)
@@ -87,7 +102,7 @@ export default function AdminDashboard({ tenant = 'default' }) {
         if (!cancelled) {
           setAvailableSlots(res.data?.slots || [])
         }
-      } catch (err) {
+      } catch {
         if (!cancelled) setAvailableSlots([])
       } finally {
         if (!cancelled) setLoadingSlots(false)
@@ -108,10 +123,8 @@ export default function AdminDashboard({ tenant = 'default' }) {
   const [forcePasswordError, setForcePasswordError] = useState('')
   const [forcePasswordSuccess, setForcePasswordSuccess] = useState('')
 
-  // Active user profile: from context if available, else local
   const userProfile = permCtx.user || localUserProfile
 
-  // Permission helper: uses context `can` or computes locally
   const can = useCallback(
     (permission) => {
       if (permCtx.user) {
@@ -144,12 +157,11 @@ export default function AdminDashboard({ tenant = 'default' }) {
         setLocalUserProfile(profile)
       }
 
-      if (profile.must_change_password) {
+      if (profile?.must_change_password) {
         setForcePasswordChange(true)
       }
 
-      // Check if user has permission to view appointments
-      const canView = profile.role === 'tenant_admin' || (profile.permissions || []).includes('appointments.view')
+      const canView = profile?.role === 'tenant_admin' || (profile?.permissions || []).includes('appointments.view')
       if (canView) {
         const res = await api.get(`/t/${tenant}/admin/appointments`)
         setAppointments(res.data || [])
@@ -273,6 +285,61 @@ export default function AdminDashboard({ tenant = 'default' }) {
     }
   }, [view, loadDoctors])
 
+  // Load clinic public name + AI sessions + patients gracefully
+  useEffect(() => {
+    let cancelled = false
+    api
+      .get(`/t/${tenant}/public-config`)
+      .then((res) => {
+        if (!cancelled && res?.data?.name) setClinicName(res.data.name)
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [tenant])
+
+  useEffect(() => {
+    let cancelled = false
+    if (!canManageSettings && !isTenantAdmin) return
+    clinicApi
+      .listChatwootSessions(tenant)
+      .then((rows) => {
+        if (!cancelled && Array.isArray(rows)) setAiSessions(rows)
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [tenant, canManageSettings, isTenantAdmin])
+
+  useEffect(() => {
+    let cancelled = false
+    if (!canViewAppointments) {
+      setPatients([])
+      return
+    }
+    clinicApi
+      .listPatients(tenant)
+      .then((rows) => {
+        if (!cancelled) {
+          if (Array.isArray(rows) && rows.length > 0) {
+            setPatients(rows)
+          } else {
+            setPatients(buildDemoPatientsFromAppointments(appointments))
+          }
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setPatients(buildDemoPatientsFromAppointments(appointments))
+        }
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [tenant, canViewAppointments, appointments])
+
   const loadOnboardingStatus = useCallback(async () => {
     if (!canAccessOnboarding) return
     try {
@@ -320,15 +387,25 @@ export default function AdminDashboard({ tenant = 'default' }) {
 
   const filtered = useMemo(() => {
     const match = (val, q) => String(val || '').toLowerCase().includes(String(q || '').toLowerCase())
-    return (appointments || []).filter((a) =>
-      match(a.patient_name, fPatient) &&
-      match(a.doctor, fDoctor) &&
-      (fDate ? String(a.date || '').startsWith(fDate) : true) &&
-      match(a.time, fTime) &&
-      match(a.reason, fReason) &&
-      (fStatus ? String(a.status || '') === fStatus : true)
-    )
-  }, [appointments, fPatient, fDoctor, fDate, fTime, fReason, fStatus])
+    const gq = globalSearch.trim().toLowerCase()
+    return (appointments || []).filter((a) => {
+      const passesLocal =
+        match(a.patient_name, fPatient) &&
+        match(a.doctor, fDoctor) &&
+        (fDate ? String(a.date || '').startsWith(fDate) : true) &&
+        match(a.time, fTime) &&
+        match(a.reason, fReason) &&
+        (fStatus ? String(a.status || '') === fStatus : true)
+      if (!passesLocal) return false
+      if (!gq) return true
+      return (
+        match(a.patient_name, gq) ||
+        match(a.doctor, gq) ||
+        match(a.reason, gq) ||
+        match(a.phone, gq)
+      )
+    })
+  }, [appointments, fPatient, fDoctor, fDate, fTime, fReason, fStatus, globalSearch])
 
   const clearFilters = () => {
     setFPatient(''); setFDoctor(''); setFDate(''); setFTime(''); setFReason(''); setFStatus('')
@@ -338,19 +415,32 @@ export default function AdminDashboard({ tenant = 'default' }) {
     if (!confirm(`Cancel appointment #${a.id}?`)) return
     try {
       await api.put(`/t/${tenant}/admin/appointments/${a.id}`, { status: 'cancelled' })
+      setInspectedAppointment(null)
       loadProfileAndData()
     } catch (e) {
       alert(e?.response?.data?.message || 'Failed to cancel appointment')
     }
   }
 
-  const onDelete = async (a) => {
-    if (!confirm(`Delete appointment #${a.id}?`)) return
+  const onDelete = async (aOrId) => {
+    const id = typeof aOrId === 'object' ? aOrId.id : aOrId
+    if (!confirm(`Delete appointment #${id}?`)) return
     try {
-      await api.delete(`/t/${tenant}/admin/appointments/${a.id}`)
+      await api.delete(`/t/${tenant}/admin/appointments/${id}`)
+      setInspectedAppointment(null)
       loadProfileAndData()
     } catch (e) {
       alert(e?.response?.data?.message || 'Failed to delete appointment')
+    }
+  }
+
+  const handleStatusTransition = async (appointment, nextStatus) => {
+    try {
+      await clinicApi.updateAppointmentStatus(tenant, appointment.id, { status: nextStatus })
+      setInspectedAppointment((prev) => (prev?.id === appointment.id ? { ...prev, status: nextStatus } : prev))
+      await loadProfileAndData()
+    } catch (e) {
+      alert(e?.response?.data?.message || 'Failed to update appointment status')
     }
   }
 
@@ -405,6 +495,7 @@ export default function AdminDashboard({ tenant = 'default' }) {
     setModalError('')
     setConflictAlternatives([])
     loadDoctors()
+    setInspectedAppointment(null)
     setEditing(appt)
   }
 
@@ -437,675 +528,752 @@ export default function AdminDashboard({ tenant = 'default' }) {
     }
   }
 
-  return (
-    <div className="min-h-screen bg-slate-50">
-      <DashboardNav tenant={tenant} isPlatform={false} />
+  const handleSidebarSelect = (sectionId) => {
+    setSelectedPatient(null)
+    if (sectionId === 'appointments') {
+      setView('table')
+    } else {
+      setView(sectionId)
+    }
+  }
 
+  const dashboardNotifications = useMemo(() => {
+    const notes = []
+    const pendingCount = appointments.filter((a) => a.status === 'pending').length
+    if (pendingCount > 0) {
+      notes.push({
+        id: 'pending-confirm',
+        title: `${pendingCount} Pending Confirmation${pendingCount > 1 ? 's' : ''}`,
+        subtitle: 'Review and confirm upcoming patient bookings',
+        targetSection: 'table',
+      })
+    }
+    const effectiveSessions = aiSessions.length > 0 ? aiSessions : DEMO_CONVERSATIONS
+    const handoverCount = effectiveSessions.filter((s) => s.human_handover).length
+    if (handoverCount > 0) {
+      notes.push({
+        id: 'ai-handover',
+        title: `${handoverCount} WhatsApp Handover Request${handoverCount > 1 ? 's' : ''}`,
+        subtitle: 'Patients waiting for human reception follow-up',
+        targetSection: 'conversations',
+      })
+    }
+    return notes
+  }, [appointments, aiSessions])
+
+  const effectiveSessions = aiSessions.length > 0 ? aiSessions : DEMO_CONVERSATIONS
+  const showQuickNewAppt =
+    !['team', 'setup', 'share', 'audit', 'doctors', 'onboarding', 'billing', 'integrations', 'analytics', 'settings'].includes(
+      view
+    ) &&
+    canCreateAppointments &&
+    !isAccountSuspended
+
+  return (
+    <AppShell
+      activeSection={view}
+      onSelectSection={handleSidebarSelect}
+      tenant={tenant}
+      clinicName={clinicName}
+      permissions={{
+        canViewAppointments,
+        canViewDoctors: canAccessDoctors,
+        canManageSetup: canAccessSetup,
+        canManageSettings,
+        canViewBilling,
+        isAdmin: isTenantAdmin,
+      }}
+      userEmail={userProfile?.email}
+      userRole={userProfile?.role}
+      searchQuery={globalSearch}
+      onSearchChange={setGlobalSearch}
+      onNewAppointment={onAddFromTable}
+      canCreateAppointment={showQuickNewAppt}
+      notifications={dashboardNotifications}
+    >
       {forcePasswordChange && (
-        <div className="fixed inset-0 bg-slate-900/90 z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl shadow-2xl max-w-md w-full p-6 space-y-4">
-            <div className="border-b pb-3">
-              <h2 className="text-xl font-bold text-slate-900">Password Change Required</h2>
-              <p className="text-sm text-slate-600 mt-1">
+        <div className="fixed inset-0 bg-[#171923]/85 z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-elevated max-w-md w-full p-6 space-y-4 border border-[#E6E7EB]">
+            <div className="border-b border-[#E6E7EB] pb-3">
+              <h2 className="text-xl font-bold text-[#171923]">Password Change Required</h2>
+              <p className="text-sm text-[#707582] mt-1">
                 You must update your temporary password before accessing the system.
               </p>
             </div>
 
             {forcePasswordError && (
-              <div className="bg-red-50 border border-red-200 text-red-700 text-sm p-3 rounded-lg">
+              <div className="bg-rose-50 border border-rose-200 text-rose-700 text-sm p-3 rounded-xl">
                 {forcePasswordError}
               </div>
             )}
             {forcePasswordSuccess && (
-              <div className="bg-green-50 border border-green-200 text-green-700 text-sm p-3 rounded-lg">
+              <div className="bg-emerald-50 border border-emerald-200 text-emerald-700 text-sm p-3 rounded-xl">
                 {forcePasswordSuccess}
               </div>
             )}
 
             <form onSubmit={handleForcedPasswordSubmit} className="space-y-3">
               <div>
-                <label className="block text-xs font-semibold text-slate-700 uppercase mb-1">Current / Temp Password</label>
+                <label className="block text-xs font-semibold text-[#171923] uppercase mb-1">Current / Temp Password</label>
                 <input
                   type="password"
                   required
                   value={forceCurrentPassword}
                   onChange={(e) => setForceCurrentPassword(e.target.value)}
-                  className="w-full border rounded-lg p-2 text-sm"
+                  className="w-full border border-[#E6E7EB] rounded-xl p-2 text-sm focus:border-[#304BFF] focus:outline-none"
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700 uppercase mb-1">New Password (min 10 chars)</label>
+                <label className="block text-xs font-semibold text-[#171923] uppercase mb-1">New Password (min 10 chars)</label>
                 <input
                   type="password"
                   required
                   value={forceNewPassword}
                   onChange={(e) => setForceNewPassword(e.target.value)}
-                  className="w-full border rounded-lg p-2 text-sm"
+                  className="w-full border border-[#E6E7EB] rounded-xl p-2 text-sm focus:border-[#304BFF] focus:outline-none"
                   placeholder="Min 10 characters"
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700 uppercase mb-1">Confirm New Password</label>
+                <label className="block text-xs font-semibold text-[#171923] uppercase mb-1">Confirm New Password</label>
                 <input
                   type="password"
                   required
                   value={forceConfirmPassword}
                   onChange={(e) => setForceConfirmPassword(e.target.value)}
-                  className="w-full border rounded-lg p-2 text-sm"
+                  className="w-full border border-[#E6E7EB] rounded-xl p-2 text-sm focus:border-[#304BFF] focus:outline-none"
                 />
               </div>
 
               <button
                 type="submit"
-                className="w-full bg-blue-600 hover:bg-blue-700 text-white font-medium py-2.5 rounded-lg text-sm mt-2"
+                className="w-full bg-[#304BFF] hover:bg-[#243CE0] text-white font-semibold py-2.5 rounded-xl text-sm mt-2"
               >
-                Change Password & Continue
+                Change Password &amp; Continue
               </button>
             </form>
           </div>
         </div>
       )}
 
-      <div className="max-w-7xl mx-auto p-4 space-y-4">
+      {/* Contextual Appointment Mode Switcher (Table / List / Calendar + Month/Week/Day) */}
+      {canViewAppointments && (
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-3 w-full">
-            {view !== 'team' && view !== 'setup' && view !== 'share' && view !== 'audit' && view !== 'doctors' && view !== 'onboarding' && view !== 'billing' && canCreateAppointments && !isAccountSuspended && (
-              <button className="px-3 py-1.5 rounded bg-blue-600 text-white font-medium text-sm whitespace-nowrap shrink-0" onClick={onAddFromTable}>
-                + New Appointment
-              </button>
-            )}
-
-            <div className="flex flex-wrap items-center border rounded-lg bg-white shadow-sm overflow-hidden [&>button]:whitespace-nowrap">
-              {canViewAppointments ? (
-                <>
-                  <button className={`px-3 py-1 text-sm ${view === 'table' ? 'bg-blue-600 text-white' : 'bg-white text-slate-700'}`} onClick={() => setView('table')}>Table</button>
-                  <button className={`px-3 py-1 text-sm ${view === 'list' ? 'bg-blue-600 text-white' : 'bg-white text-slate-700'}`} onClick={() => setView('list')}>List</button>
-                  <button className={`px-3 py-1 text-sm ${view === 'calendar' ? 'bg-blue-600 text-white' : 'bg-white text-slate-700'}`} onClick={() => setView('calendar')}>Calendar</button>
-                </>
-              ) : (
-                <button
-                  type="button"
-                  disabled
-                  title="Requires appointments.view permission"
-                  aria-label="Appointments (Locked - Requires appointments.view permission)"
-                  data-testid="tab-appointments-locked"
-                  className="px-3 py-1 text-sm font-medium bg-slate-100 text-slate-400 cursor-not-allowed inline-flex items-center gap-1 opacity-75"
-                >
-                  Appointments 🔒
-                </button>
-              )}
-
-              {canAccessDoctors ? (
-                <button
-                  type="button"
-                  className={`px-3 py-1 text-sm font-medium ${view === 'doctors' ? 'bg-blue-600 text-white' : 'bg-white text-slate-700'}`}
-                  onClick={() => setView('doctors')}
-                >
-                  Doctors
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  disabled
-                  title="Requires doctors.view permission"
-                  aria-label="Doctors (Locked - Requires doctors.view permission)"
-                  data-testid="tab-doctors-locked"
-                  className="px-3 py-1 text-sm font-medium bg-slate-100 text-slate-400 cursor-not-allowed inline-flex items-center gap-1 opacity-75"
-                >
-                  Doctors 🔒
-                </button>
-              )}
-
-              {canAccessSetup ? (
-                <button
-                  type="button"
-                  className={`px-3 py-1 text-sm font-medium ${view === 'setup' ? 'bg-blue-600 text-white' : 'bg-white text-slate-700'}`}
-                  onClick={() => setView('setup')}
-                >
-                  Clinic Setup
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  disabled
-                  title="Requires reasons.manage or settings.manage permission"
-                  aria-label="Clinic Setup (Locked - Requires reasons.manage or settings.manage permission)"
-                  data-testid="tab-setup-locked"
-                  className="px-3 py-1 text-sm font-medium bg-slate-100 text-slate-400 cursor-not-allowed inline-flex items-center gap-1 opacity-75"
-                >
-                  Clinic Setup 🔒
-                </button>
-              )}
-
-              {canManageSettings ? (
-                <>
-                  <button
-                    type="button"
-                    className={`px-3 py-1 text-sm font-medium ${view === 'share' ? 'bg-blue-600 text-white' : 'bg-white text-slate-700'}`}
-                    onClick={() => setView('share')}
-                  >
-                    Share &amp; Embed
-                  </button>
-                  <button
-                    type="button"
-                    className={`px-3 py-1 text-sm font-medium ${view === 'integrations' ? 'bg-blue-600 text-white' : 'bg-white text-slate-700'}`}
-                    onClick={() => setView('integrations')}
-                  >
-                    Integrations
-                  </button>
-                </>
-              ) : (
-                <>
-                  <button
-                    type="button"
-                    disabled
-                    title="Requires settings.manage permission"
-                    aria-label="Share & Embed (Locked - Requires settings.manage permission)"
-                    data-testid="tab-share-locked"
-                    className="px-3 py-1 text-sm font-medium bg-slate-100 text-slate-400 cursor-not-allowed inline-flex items-center gap-1 opacity-75"
-                  >
-                    Share &amp; Embed 🔒
-                  </button>
-                  <button
-                    type="button"
-                    disabled
-                    title="Requires settings.manage permission"
-                    aria-label="Integrations (Locked - Requires settings.manage permission)"
-                    data-testid="tab-integrations-locked"
-                    className="px-3 py-1 text-sm font-medium bg-slate-100 text-slate-400 cursor-not-allowed inline-flex items-center gap-1 opacity-75"
-                  >
-                    Integrations 🔒
-                  </button>
-                </>
-              )}
-
-              {isTenantAdmin ? (
-                <>
-                  <button
-                    type="button"
-                    className={`px-3 py-1 text-sm font-medium ${view === 'team' ? 'bg-blue-600 text-white' : 'bg-white text-slate-700'}`}
-                    onClick={() => setView('team')}
-                  >
-                    <span>Team</span> &amp; Access
-                  </button>
-                  <button
-                    type="button"
-                    className={`px-3 py-1 text-sm font-medium ${view === 'audit' ? 'bg-blue-600 text-white' : 'bg-white text-slate-700'}`}
-                    onClick={() => setView('audit')}
-                  >
-                    Audit
-                  </button>
-                </>
-              ) : (
-                <>
-                  <button
-                    type="button"
-                    disabled
-                    title="Requires clinic administrator access"
-                    aria-label="Team & Access (Locked - Requires clinic administrator access)"
-                    data-testid="tab-team-locked"
-                    className="px-3 py-1 text-sm font-medium bg-slate-100 text-slate-400 cursor-not-allowed inline-flex items-center gap-1 opacity-75"
-                  >
-                    Team &amp; Access 🔒
-                  </button>
-                  <button
-                    type="button"
-                    disabled
-                    title="Requires clinic administrator access"
-                    aria-label="Audit (Locked - Requires clinic administrator access)"
-                    data-testid="tab-audit-locked"
-                    className="px-3 py-1 text-sm font-medium bg-slate-100 text-slate-400 cursor-not-allowed inline-flex items-center gap-1 opacity-75"
-                  >
-                    Audit 🔒
-                  </button>
-                </>
-              )}
-
-              {canViewBilling ? (
-                <button
-                  type="button"
-                  className={`px-3 py-1 text-sm font-medium ${view === 'billing' ? 'bg-blue-600 text-white' : 'bg-white text-slate-700'}`}
-                  onClick={() => setView('billing')}
-                >
-                  Billing
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  disabled
-                  title="Requires billing.view permission"
-                  aria-label="Billing (Locked - Requires billing.view permission)"
-                  data-testid="tab-billing-locked"
-                  className="px-3 py-1 text-sm font-medium bg-slate-100 text-slate-400 cursor-not-allowed inline-flex items-center gap-1 opacity-75"
-                >
-                  Billing 🔒
-                </button>
-              )}
-            </div>
-
-            {view === 'calendar' && (
-              <div className="inline-flex border rounded overflow-hidden">
-                <button className={`px-3 py-1 text-sm ${calendarMode === 'month' ? 'bg-gray-900 text-white' : 'bg-white'}`} onClick={() => setCalendarMode('month')}>Month</button>
-                <button className={`px-3 py-1 text-sm ${calendarMode === 'week' ? 'bg-gray-900 text-white' : 'bg-white'}`} onClick={() => setCalendarMode('week')}>Week</button>
-                <button className={`px-3 py-1 text-sm ${calendarMode === 'day' ? 'bg-gray-900 text-white' : 'bg-white'}`} onClick={() => setCalendarMode('day')}>Day</button>
-              </div>
-            )}
-          </div>
-        </div>
-
-        {isAccountSuspended && !loadError && (
-          <div role="alert" className="bg-red-50 border border-red-200 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-red-900">
-            <div>
-              <span className="font-bold">Account Suspended (Read-Only):</span>{' '}
-              {billingSummary?.trial_expired
-                ? 'Your 7-day free trial has expired. Subscribe to a plan under Billing to restore full access.'
-                : 'Your clinic subscription is suspended due to non-payment. Dashboard actions are read-only until settled.'}
-            </div>
-            {canViewBilling && (
-              <button
-                type="button"
-                onClick={() => setView('billing')}
-                className="px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white font-semibold"
-              >
-                View Billing
-              </button>
-            )}
-          </div>
-        )}
-
-        {!isAccountSuspended && billingSummary?.billing_enabled && billingSummary?.status === 'trialing' && !billingSummary?.trial_expired && view !== 'billing' && canViewBilling && !loadError && (
-          <div className="bg-blue-50 border border-blue-200 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-blue-900">
-            <div>
-              <span className="font-bold">7-Day Free Trial Active:</span>{' '}
-              {billingSummary?.trial_days_remaining ?? 7} day(s) remaining ({billingSummary?.balance ?? 0} booking credits available). Subscribe anytime to keep online booking uninterrupted.
-            </div>
+          <div className="inline-flex items-center rounded-xl border border-[#E6E7EB] bg-white p-1 shadow-card">
             <button
               type="button"
-              onClick={() => setView('billing')}
-              className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold"
+              className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                view === 'table' ? 'bg-[#304BFF] text-white shadow-xs' : 'text-[#171923] hover:bg-[#F5F5F0]'
+              }`}
+              onClick={() => setView('table')}
             >
-              Choose Plan
+              Table
+            </button>
+            <button
+              type="button"
+              className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                view === 'list' ? 'bg-[#304BFF] text-white shadow-xs' : 'text-[#171923] hover:bg-[#F5F5F0]'
+              }`}
+              onClick={() => setView('list')}
+            >
+              List
+            </button>
+            <button
+              type="button"
+              className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                view === 'calendar' ? 'bg-[#304BFF] text-white shadow-xs' : 'text-[#171923] hover:bg-[#F5F5F0]'
+              }`}
+              onClick={() => setView('calendar')}
+            >
+              Calendar
             </button>
           </div>
-        )}
 
-        {!isAccountSuspended && billingSummary?.billing_enabled && Array.isArray(billingSummary.alerts) && billingSummary.alerts.length > 0 && view !== 'billing' && canViewBilling && !loadError && (
-          <div className="bg-amber-50 border border-amber-200 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-900">
-            <div className="font-medium">{billingSummary.alerts[0].message}</div>
+          {view === 'calendar' && (
+            <div className="inline-flex rounded-xl border border-[#E6E7EB] bg-white p-1 shadow-card">
+              <button
+                type="button"
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                  calendarMode === 'month' ? 'bg-[#171923] text-white' : 'text-[#171923] hover:bg-[#F5F5F0]'
+                }`}
+                onClick={() => setCalendarMode('month')}
+              >
+                Month
+              </button>
+              <button
+                type="button"
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                  calendarMode === 'week' ? 'bg-[#171923] text-white' : 'text-[#171923] hover:bg-[#F5F5F0]'
+                }`}
+                onClick={() => setCalendarMode('week')}
+              >
+                Week
+              </button>
+              <button
+                type="button"
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                  calendarMode === 'day' ? 'bg-[#171923] text-white' : 'text-[#171923] hover:bg-[#F5F5F0]'
+                }`}
+                onClick={() => setCalendarMode('day')}
+              >
+                Day
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Account Suspension & Trial / Onboarding Alerts */}
+      {isAccountSuspended && !loadError && (
+        <div role="alert" className="bg-rose-50 border border-rose-200 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-rose-900">
+          <div>
+            <span className="font-bold">Account Suspended (Read-Only):</span>{' '}
+            {billingSummary?.trial_expired
+              ? 'Your 7-day free trial has expired. Subscribe to a plan under Billing to restore full access.'
+              : 'Your clinic subscription is suspended due to non-payment. Dashboard actions are read-only until settled.'}
+          </div>
+          {canViewBilling && (
             <button
               type="button"
               onClick={() => setView('billing')}
-              className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold"
+              className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-semibold"
             >
               View Billing
             </button>
-          </div>
-        )}
+          )}
+        </div>
+      )}
 
-        {onboardingStatus && !onboardingStatus.onboarding_completed && view !== 'onboarding' && canAccessOnboarding && !loadError && (
-          <div className="bg-blue-50 border border-blue-200 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-            <div className="text-xs text-blue-900">
-              <span className="font-bold">Clinic Onboarding In Progress:</span>{' '}
-              Complete your clinic profile, doctors, visit reasons, WhatsApp integration, and subscription setup (Step{' '}
-              {onboardingStatus.onboarding_step || 1} of 6).
+      {!isAccountSuspended && billingSummary?.billing_enabled && billingSummary?.status === 'trialing' && !billingSummary?.trial_expired && view !== 'billing' && canViewBilling && !loadError && (
+        <div className="bg-[#EEF1FF] border border-[#BECBFF] rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-[#171923]">
+          <div>
+            <span className="font-bold text-[#304BFF]">7-Day Free Trial Active:</span>{' '}
+            {billingSummary?.trial_days_remaining ?? 7} day(s) remaining ({billingSummary?.balance ?? 0} booking credits available). Subscribe anytime to keep online booking uninterrupted.
+          </div>
+          <button
+            type="button"
+            onClick={() => setView('billing')}
+            className="px-3 py-1.5 rounded-xl bg-[#304BFF] hover:bg-[#243CE0] text-white font-semibold"
+          >
+            Choose Plan
+          </button>
+        </div>
+      )}
+
+      {!isAccountSuspended && billingSummary?.billing_enabled && Array.isArray(billingSummary.alerts) && billingSummary.alerts.length > 0 && view !== 'billing' && canViewBilling && !loadError && (
+        <div className="bg-amber-50 border border-amber-200 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-900">
+          <div className="font-medium">{billingSummary.alerts[0].message}</div>
+          <button
+            type="button"
+            onClick={() => setView('billing')}
+            className="px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-semibold"
+          >
+            View Billing
+          </button>
+        </div>
+      )}
+
+      {onboardingStatus && !onboardingStatus.onboarding_completed && view !== 'onboarding' && canAccessOnboarding && !loadError && (
+        <div className="bg-[#EEF1FF] border border-[#BECBFF] rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="text-xs text-[#171923]">
+            <span className="font-bold text-[#304BFF]">Clinic Onboarding In Progress:</span>{' '}
+            Complete your clinic profile, doctors, visit reasons, WhatsApp integration, and subscription setup (Step{' '}
+            {onboardingStatus.onboarding_step || 1} of 6).
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              onboardingDismissedRef.current = false
+              setView('onboarding')
+            }}
+            className="px-3 py-1.5 rounded-xl bg-[#304BFF] hover:bg-[#243CE0] text-white text-xs font-semibold transition"
+          >
+            Resume Onboarding
+          </button>
+        </div>
+      )}
+
+      {/* Primary View Switcher */}
+      {loadError ? (
+        <div
+          role="alert"
+          className="bg-rose-50 border-2 border-rose-300 rounded-2xl p-6 text-rose-900 shadow-sm space-y-3 my-4"
+        >
+          <div className="flex items-center gap-2">
+            <span className="text-2xl" aria-hidden="true">⚠️</span>
+            <h2 className="text-lg font-bold">Failed to Load Dashboard Data</h2>
+          </div>
+          <p className="text-sm text-rose-800">
+            An error occurred while loading your profile or clinic appointments.
+          </p>
+          <div className="bg-white/90 p-3 rounded-xl border border-rose-200 text-xs font-mono text-rose-950 space-y-1">
+            <div><span className="font-semibold">Status:</span> {loadError.status}</div>
+            <div><span className="font-semibold">Code:</span> {loadError.code}</div>
+            {loadError.message && (
+              <div><span className="font-semibold">Details:</span> {loadError.message}</div>
+            )}
+          </div>
+          {loadError.status === 404 && (
+            <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 text-xs text-amber-900 space-y-1">
+              <p className="font-semibold">Clinic or user account not found on the backend server.</p>
+              <p>If your server recently restarted or uses an ephemeral database, the clinic may need to be registered again.</p>
             </div>
+          )}
+          <div className="pt-2 flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => {
-                onboardingDismissedRef.current = false
-                setView('onboarding')
-              }}
-              className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold transition"
+              onClick={handleRetry}
+              className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold rounded-xl transition shadow-sm inline-flex items-center gap-2"
             >
-              Resume Onboarding
+              🔄 Retry
             </button>
-          </div>
-        )}
-
-        {loadError ? (
-          <div
-            role="alert"
-            className="bg-red-50 border-2 border-red-300 rounded-2xl p-6 text-red-900 shadow-sm space-y-3 my-4"
-          >
-            <div className="flex items-center gap-2">
-              <span className="text-2xl" aria-hidden="true">⚠️</span>
-              <h2 className="text-lg font-bold">Failed to Load Dashboard Data</h2>
-            </div>
-            <p className="text-sm text-red-800">
-              An error occurred while loading your profile or clinic appointments.
-            </p>
-            <div className="bg-white/90 p-3 rounded-lg border border-red-200 text-xs font-mono text-red-950 space-y-1">
-              <div><span className="font-semibold">Status:</span> {loadError.status}</div>
-              <div><span className="font-semibold">Code:</span> {loadError.code}</div>
-              {loadError.message && (
-                <div><span className="font-semibold">Details:</span> {loadError.message}</div>
-              )}
-            </div>
             {loadError.status === 404 && (
-              <div className="bg-amber-50 border border-amber-200 rounded-lg p-3 text-xs text-amber-900 space-y-1">
-                <p className="font-semibold">Clinic or user account not found on the backend server.</p>
-                <p>If your server recently restarted or uses an ephemeral database, the clinic may need to be registered again.</p>
-              </div>
+              <>
+                <a
+                  href="/signup"
+                  className="px-4 py-2 bg-[#171923] hover:bg-slate-800 text-white text-xs font-bold rounded-xl transition shadow-sm inline-flex items-center"
+                >
+                  Register Clinic (/signup)
+                </a>
+                <a
+                  href="/login"
+                  className="px-4 py-2 border border-[#E6E7EB] bg-white hover:bg-[#F5F5F0] text-[#171923] text-xs font-bold rounded-xl transition shadow-sm inline-flex items-center"
+                >
+                  Log In Again
+                </a>
+              </>
             )}
-            <div className="pt-2 flex flex-wrap items-center gap-2">
+          </div>
+        </div>
+      ) : view === 'dashboard' ? (
+        <OverviewDashboard
+          appointments={appointments}
+          doctors={activeDoctors}
+          patients={patients}
+          sessions={effectiveSessions}
+          onNavigate={handleSidebarSelect}
+          onSelectAppointment={(ap) => setInspectedAppointment(ap)}
+          onSelectPatient={(pt) => {
+            setSelectedPatient(pt)
+            setView('patients')
+          }}
+          onNewAppointment={onAddFromTable}
+          canCreateAppointment={canCreateAppointments && !isAccountSuspended}
+        />
+      ) : view === 'patients' ? (
+        <PatientDirectory
+          tenant={tenant}
+          patients={patients}
+          appointments={appointments}
+          selectedPatient={selectedPatient}
+          onSelectPatient={setSelectedPatient}
+          onPatientCreated={(created) => setPatients((prev) => [created, ...prev])}
+          onBookForPatient={(pt) => {
+            loadDoctors()
+            setEditing({
+              patient_name: pt.name || '',
+              phone: pt.phone || '',
+              doctor: activeDoctors[0]?.name || '',
+              date: todayInNairobi,
+              time: '10:30',
+              reason: '',
+              status: 'pending',
+            })
+          }}
+          canCreatePatient={canCreateAppointments && !isAccountSuspended}
+          canViewClinicalRecords={canViewAppointments}
+        />
+      ) : view === 'records' ? (
+        <VisitsRecordsView
+          appointments={appointments}
+          doctors={activeDoctors}
+          onSelectAppointment={(ap) => setInspectedAppointment(ap)}
+          onQuickBookSlot={({ date, time, doctor }) => {
+            loadDoctors()
+            setEditing({
+              patient_name: '',
+              doctor: doctor || '',
+              date: date || todayInNairobi,
+              time: time || '10:30',
+              reason: 'Follow-up Consultation',
+              status: 'confirmed',
+            })
+          }}
+          canCreateAppointment={canCreateAppointments && !isAccountSuspended}
+        />
+      ) : view === 'conversations' ? (
+        <AIConversationsInbox
+          tenant={tenant}
+          liveSessions={aiSessions}
+          onSessionsChange={setAiSessions}
+          onCreateBookingFromIntent={(draft) => {
+            loadDoctors()
+            setEditing({
+              patient_name: draft.patient_name || '',
+              doctor: draft.doctor || '',
+              date: draft.date || todayInNairobi,
+              time: draft.time || '10:30',
+              reason: draft.reason || '',
+              status: 'confirmed',
+            })
+          }}
+        />
+      ) : view === 'analytics' ? (
+        <ReportsAnalyticsView
+          appointments={appointments}
+          doctors={activeDoctors}
+          patients={patients}
+          sessions={effectiveSessions}
+        />
+      ) : view === 'onboarding' ? (
+        <ClinicOnboarding
+          tenant={tenant}
+          initialData={onboardingStatus}
+          onDoctorsChanged={handleDoctorsChanged}
+          onSkip={() => {
+            onboardingDismissedRef.current = true
+            hasAutoOpenedOnboardingRef.current = true
+            setView(canViewAppointments ? 'dashboard' : 'doctors')
+          }}
+          onCompleted={() => {
+            onboardingDismissedRef.current = true
+            hasAutoOpenedOnboardingRef.current = true
+            setOnboardingStatus((prev) =>
+              prev
+                ? { ...prev, onboarding_completed: true, onboarding_step: 6 }
+                : { onboarding_completed: true, onboarding_step: 6 }
+            )
+            loadDoctors()
+            loadOnboardingStatus()
+            setView(canViewAppointments ? 'dashboard' : 'doctors')
+          }}
+        />
+      ) : view === 'doctors' ? (
+        <div className="space-y-4">
+          {activeDoctors.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#E6E7EB] bg-white px-4 py-3 shadow-card">
+              <span className="text-xs font-semibold text-[#171923]">
+                Inspect doctor availability & upcoming queue:
+              </span>
+              <div className="flex flex-wrap gap-1.5">
+                {activeDoctors.map((doc) => (
+                  <button
+                    key={doc.id}
+                    type="button"
+                    onClick={() => setInspectedDoctor(doc)}
+                    className="rounded-xl bg-[#EEF1FF] px-3 py-1.5 text-xs font-semibold text-[#304BFF] hover:bg-[#DCE3FF]"
+                  >
+                    {doc.name} Schedule
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+          <DoctorManagement tenant={tenant} onDoctorsChanged={handleDoctorsChanged} />
+        </div>
+      ) : view === 'team' ? (
+        <TeamManagement tenant={tenant} />
+      ) : view === 'setup' || view === 'settings' ? (
+        <div className="space-y-4">
+          {canAccessOnboarding && (
+            <div className="bg-white border border-[#E6E7EB] rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-2 shadow-card">
+              <div className="text-xs text-[#707582]">
+                Want a guided walkthrough of profile, doctors, visit reasons, WhatsApp integration, and subscription plans?
+              </div>
               <button
                 type="button"
-                onClick={handleRetry}
-                className="px-4 py-2 bg-red-600 hover:bg-red-700 text-white text-xs font-bold rounded-lg transition shadow-sm inline-flex items-center gap-2"
+                onClick={() => {
+                  onboardingDismissedRef.current = false
+                  setView('onboarding')
+                }}
+                className="px-3.5 py-1.5 rounded-xl bg-[#304BFF] hover:bg-[#243CE0] text-white text-xs font-semibold transition"
               >
-                🔄 Retry
+                Open Clinic Onboarding Wizard
               </button>
-              {loadError.status === 404 && (
-                <>
-                  <a
-                    href="/signup"
-                    className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold rounded-lg transition shadow-sm inline-flex items-center"
-                  >
-                    Register Clinic (/signup)
-                  </a>
-                  <a
-                    href="/login"
-                    className="px-4 py-2 border border-slate-300 hover:bg-slate-100 text-slate-700 text-xs font-bold rounded-lg transition shadow-sm inline-flex items-center"
-                  >
-                    Log In Again
-                  </a>
-                </>
-              )}
             </div>
-          </div>
-        ) : view === 'onboarding' ? (
-          <ClinicOnboarding
-            tenant={tenant}
-            initialData={onboardingStatus}
-            onDoctorsChanged={handleDoctorsChanged}
-            onSkip={() => {
-              onboardingDismissedRef.current = true
-              hasAutoOpenedOnboardingRef.current = true
-              setView(canViewAppointments ? 'table' : 'doctors')
-            }}
-            onCompleted={() => {
-              onboardingDismissedRef.current = true
-              hasAutoOpenedOnboardingRef.current = true
-              setOnboardingStatus((prev) =>
-                prev
-                  ? { ...prev, onboarding_completed: true, onboarding_step: 4 }
-                  : { onboarding_completed: true, onboarding_step: 4 }
-              )
-              loadDoctors()
-              loadOnboardingStatus()
-              setView(canViewAppointments ? 'table' : 'doctors')
-            }}
-          />
-        ) : view === 'doctors' ? (
-          <DoctorManagement tenant={tenant} onDoctorsChanged={handleDoctorsChanged} />
-        ) : view === 'team' ? (
-          <TeamManagement tenant={tenant} />
-        ) : view === 'setup' ? (
-          <div className="space-y-4">
-            {canAccessOnboarding && (
-              <div className="bg-slate-100 border border-slate-200 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-2">
-                <div className="text-xs text-slate-700">
-                  Want a guided walkthrough of profile, doctors, visit reasons, and booking launch?
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onboardingDismissedRef.current = false
-                    setView('onboarding')
-                  }}
-                  className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold transition"
-                >
-                  Open Clinic Onboarding Wizard
-                </button>
+          )}
+          <ClinicSetup tenant={tenant} includeDoctors={false} />
+        </div>
+      ) : view === 'share' ? (
+        <ShareAndEmbed tenant={tenant} />
+      ) : view === 'integrations' ? (
+        <IntegrationsSettings tenant={tenant} />
+      ) : view === 'audit' ? (
+        <AuditLogTable tenant={tenant} />
+      ) : view === 'billing' ? (
+        <BillingTab tenant={tenant} />
+      ) : (
+        <>
+          {(view === 'table' || view === 'list') && (
+            <div className="bg-white border border-[#E6E7EB] rounded-2xl p-4 shadow-card space-y-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-2.5">
+                <input value={fPatient} onChange={(e)=>setFPatient(e.target.value)} className="border border-[#E6E7EB] rounded-xl p-2 text-xs min-w-0 w-full focus:border-[#304BFF] focus:outline-none" placeholder="Filter patient" />
+                <input value={fDoctor} onChange={(e)=>setFDoctor(e.target.value)} className="border border-[#E6E7EB] rounded-xl p-2 text-xs min-w-0 w-full focus:border-[#304BFF] focus:outline-none" placeholder="Filter doctor" />
+                <input value={fDate} onChange={(e)=>setFDate(e.target.value)} className="border border-[#E6E7EB] rounded-xl p-2 text-xs min-w-0 w-full focus:border-[#304BFF] focus:outline-none" placeholder="Filter date" title="Filter date (YYYY-MM-DD)" />
+                <input value={fTime} onChange={(e)=>setFTime(e.target.value)} className="border border-[#E6E7EB] rounded-xl p-2 text-xs min-w-0 w-full focus:border-[#304BFF] focus:outline-none" placeholder="Filter time" title="Filter time (HH:MM)" />
+                <input value={fReason} onChange={(e)=>setFReason(e.target.value)} className="border border-[#E6E7EB] rounded-xl p-2 text-xs min-w-0 w-full focus:border-[#304BFF] focus:outline-none" placeholder="Filter reason" />
+                <select value={fStatus} onChange={(e)=>setFStatus(e.target.value)} className="border border-[#E6E7EB] rounded-xl p-2 text-xs bg-white min-w-0 w-full focus:border-[#304BFF] focus:outline-none">
+                  <option value="">All statuses</option>
+                  {APPOINTMENT_STATUSES.map((s) => (
+                    <option key={s.key} value={s.key}>
+                      {s.key}
+                    </option>
+                  ))}
+                </select>
               </div>
-            )}
-            <ClinicSetup tenant={tenant} includeDoctors={false} />
-          </div>
-        ) : view === 'share' ? (
-          <ShareAndEmbed tenant={tenant} />
-        ) : view === 'integrations' ? (
-          <IntegrationsSettings tenant={tenant} />
-        ) : view === 'audit' ? (
-          <AuditLogTable tenant={tenant} />
-        ) : view === 'billing' ? (
-          <BillingTab tenant={tenant} />
-        ) : (
-          <>
-            {(view === 'table' || view === 'list') && (
-              <div className="bg-white border rounded p-3 shadow-sm space-y-2">
-                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-2">
-                  <input value={fPatient} onChange={(e)=>setFPatient(e.target.value)} className="border rounded p-2 text-sm min-w-0 w-full" placeholder="Filter patient" />
-                  <input value={fDoctor} onChange={(e)=>setFDoctor(e.target.value)} className="border rounded p-2 text-sm min-w-0 w-full" placeholder="Filter doctor" />
-                  <input value={fDate} onChange={(e)=>setFDate(e.target.value)} className="border rounded p-2 text-sm min-w-0 w-full" placeholder="Filter date" title="Filter date (YYYY-MM-DD)" />
-                  <input value={fTime} onChange={(e)=>setFTime(e.target.value)} className="border rounded p-2 text-sm min-w-0 w-full" placeholder="Filter time" title="Filter time (HH:MM)" />
-                  <input value={fReason} onChange={(e)=>setFReason(e.target.value)} className="border rounded p-2 text-sm min-w-0 w-full" placeholder="Filter reason" />
-                  <select value={fStatus} onChange={(e)=>setFStatus(e.target.value)} className="border rounded p-2 text-sm bg-white min-w-0 w-full">
-                    <option value="">All statuses</option>
-                    <option value="pending">pending</option>
-                    <option value="confirmed">confirmed</option>
-                    <option value="cancelled">cancelled</option>
-                    <option value="completed">completed</option>
-                    <option value="no_show">no_show</option>
-                  </select>
-                </div>
-                <div className="flex justify-end">
-                  <button className="text-sm text-gray-600 hover:underline" onClick={clearFilters}>Clear filters</button>
-                </div>
+              <div className="flex justify-end">
+                <button className="text-xs font-semibold text-[#304BFF] hover:underline" onClick={clearFilters}>Clear filters</button>
               </div>
-            )}
+            </div>
+          )}
 
-            {loading ? (
-              <p className="text-center py-6 text-gray-500">Loading appointments...</p>
-            ) : view === 'table' ? (
-              <AppointmentTable
-                appointments={filtered}
-                onEdit={canEditAppointments ? onEditAppointment : undefined}
-                onCancel={canCancelAppointments ? onCancel : undefined}
-                onDelete={canDeleteAppointments ? onDelete : undefined}
-                canEdit={canEditAppointments}
-                canCancel={canCancelAppointments}
-                canDelete={canDeleteAppointments}
-              />
-            ) : view === 'list' ? (
-              <AppointmentListView
-                appointments={filtered}
-                rawCount={(appointments || []).length}
-                onEdit={canEditAppointments ? onEditAppointment : undefined}
-                onCancel={canCancelAppointments ? onCancel : undefined}
-                onDelete={canDeleteAppointments ? onDelete : undefined}
-                canEdit={canEditAppointments}
-                canCancel={canCancelAppointments}
-                canDelete={canDeleteAppointments}
-              />
-            ) : (
-              <Calendar
-                view={calendarMode}
-                date={currentDate}
-                onChangeDate={setCurrentDate}
-                appointments={filtered}
-                onAdd={canCreateAppointments ? onAddFromCalendar : undefined}
-                onEdit={canEditAppointments ? onEditAppointment : undefined}
-                onCancel={canCancelAppointments ? onCancel : undefined}
-                onDelete={canDeleteAppointments ? onDelete : undefined}
-                canCreate={canCreateAppointments}
-                canEdit={canEditAppointments}
-                canCancel={canCancelAppointments}
-                canDelete={canDeleteAppointments}
-              />
-            )}
-          </>
-        )}
+          {loading ? (
+            <p className="text-center py-8 text-sm text-[#707582]">Loading appointments...</p>
+          ) : view === 'table' ? (
+            <AppointmentTable
+              appointments={filtered}
+              onInspect={(ap) => setInspectedAppointment(ap)}
+              onEdit={canEditAppointments ? onEditAppointment : undefined}
+              onCancel={canCancelAppointments ? onCancel : undefined}
+              onDelete={canDeleteAppointments ? onDelete : undefined}
+              canEdit={canEditAppointments}
+              canCancel={canCancelAppointments}
+              canDelete={canDeleteAppointments}
+            />
+          ) : view === 'list' ? (
+            <AppointmentListView
+              appointments={filtered}
+              rawCount={(appointments || []).length}
+              onInspect={(ap) => setInspectedAppointment(ap)}
+              onEdit={canEditAppointments ? onEditAppointment : undefined}
+              onCancel={canCancelAppointments ? onCancel : undefined}
+              onDelete={canDeleteAppointments ? onDelete : undefined}
+              canEdit={canEditAppointments}
+              canCancel={canCancelAppointments}
+              canDelete={canDeleteAppointments}
+            />
+          ) : (
+            <Calendar
+              view={calendarMode}
+              date={currentDate}
+              onChangeDate={setCurrentDate}
+              appointments={filtered}
+              onAdd={canCreateAppointments ? onAddFromCalendar : undefined}
+              onEdit={canEditAppointments ? onEditAppointment : undefined}
+              onCancel={canCancelAppointments ? onCancel : undefined}
+              onDelete={canDeleteAppointments ? onDelete : undefined}
+              canCreate={canCreateAppointments}
+              canEdit={canEditAppointments}
+              canCancel={canCancelAppointments}
+              canDelete={canDeleteAppointments}
+            />
+          )}
+        </>
+      )}
 
-        {editing && (
-          <div className="fixed inset-0 bg-black/40 grid place-items-center p-4 z-50 overflow-y-auto">
-            <div className="bg-white rounded-xl shadow-xl w-full max-w-lg p-5 space-y-4">
-              <h3 className="text-lg font-bold text-gray-900">
-                {editing.id ? `Edit Appointment #${editing.id}` : 'Create Appointment'}
-              </h3>
+      {/* Drawers */}
+      <AppointmentDetailDrawer
+        appointment={inspectedAppointment}
+        onClose={() => setInspectedAppointment(null)}
+        onEdit={onEditAppointment}
+        onUpdateStatus={handleStatusTransition}
+        onDelete={onDelete}
+        canEdit={canEditAppointments && !isAccountSuspended}
+        canCancel={canCancelAppointments && !isAccountSuspended}
+        canDelete={canDeleteAppointments && !isAccountSuspended}
+      />
 
-              {modalError && (
-                <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-sm text-red-700 space-y-2">
-                  <p className="font-semibold">{modalError}</p>
-                  {conflictAlternatives.length > 0 && (
-                    <div className="mt-2 pt-2 border-t border-red-200">
-                      <p className="text-xs font-semibold text-gray-700 mb-1.5">
-                        Available alternative slots:
-                      </p>
-                      <div className="flex flex-wrap gap-1.5">
-                        {conflictAlternatives.map((alt) => (
-                          <button
-                            type="button"
-                            key={alt}
-                            onClick={() => {
-                              setEditing((prev) => ({ ...prev, time: alt }))
-                              setConflictAlternatives([])
-                              setModalError('')
-                            }}
-                            className="px-2.5 py-1 text-xs font-bold bg-white text-blue-700 border border-blue-300 rounded shadow-sm hover:bg-blue-50 transition"
-                          >
-                            ⏱️ {alt}
-                          </button>
-                        ))}
-                      </div>
+      <DoctorDetailDrawer
+        doctor={inspectedDoctor}
+        appointments={appointments}
+        onClose={() => setInspectedDoctor(null)}
+        onBookWithDoctor={
+          canCreateAppointments && !isAccountSuspended
+            ? (doc) => {
+                setInspectedDoctor(null)
+                setEditing({
+                  patient_name: '',
+                  doctor: doc.name,
+                  date: todayInNairobi,
+                  time: '10:30',
+                  reason: '',
+                  status: 'pending',
+                })
+              }
+            : undefined
+        }
+      />
+
+      {/* Create / Edit Appointment Modal */}
+      {editing && (
+        <div className="fixed inset-0 bg-[#171923]/45 backdrop-blur-xs grid place-items-center p-4 z-50 overflow-y-auto">
+          <div className="bg-white border border-[#E6E7EB] rounded-2xl shadow-elevated w-full max-w-lg p-6 space-y-4">
+            <h3 className="text-lg font-bold text-[#171923]">
+              {editing.id ? `Edit Appointment #${editing.id}` : 'Create Appointment'}
+            </h3>
+
+            {modalError && (
+              <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-sm text-rose-700 space-y-2">
+                <p className="font-semibold">{modalError}</p>
+                {conflictAlternatives.length > 0 && (
+                  <div className="mt-2 pt-2 border-t border-rose-200">
+                    <p className="text-xs font-semibold text-[#171923] mb-1.5">
+                      Available alternative slots:
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {conflictAlternatives.map((alt) => (
+                        <button
+                          type="button"
+                          key={alt}
+                          onClick={() => {
+                            setEditing((prev) => ({ ...prev, time: alt }))
+                            setConflictAlternatives([])
+                            setModalError('')
+                          }}
+                          className="px-2.5 py-1 text-xs font-bold bg-white text-[#304BFF] border border-[#BECBFF] rounded-lg shadow-xs hover:bg-[#EEF1FF] transition"
+                        >
+                          ⏱️ {alt}
+                        </button>
+                      ))}
                     </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 gap-3">
+              <L label="Patient Name *">
+                <input
+                  required
+                  className="border border-[#E6E7EB] rounded-xl p-2 w-full text-sm focus:border-[#304BFF] focus:outline-none"
+                  value={editing.patient_name || ''}
+                  onChange={(e) => setEditing({ ...editing, patient_name: e.target.value })}
+                  placeholder="e.g. John Doe"
+                />
+              </L>
+
+              <L label="Doctor *">
+                <select
+                  required
+                  className="border border-[#E6E7EB] rounded-xl p-2 w-full text-sm bg-white focus:border-[#304BFF] focus:outline-none"
+                  value={editing.doctor || ''}
+                  onChange={(e) => setEditing({ ...editing, doctor: e.target.value, time: '' })}
+                >
+                  <option value="">Select a doctor...</option>
+                  {activeDoctors.map((doc) => (
+                    <option key={doc.id} value={doc.name}>
+                      {doc.name} {doc.specialty ? `(${doc.specialty})` : ''}
+                    </option>
+                  ))}
+                  {editing.doctor && !activeDoctors.some((d) => d.name === editing.doctor) && (
+                    <option value={editing.doctor}>{editing.doctor}</option>
                   )}
-                </div>
-              )}
+                </select>
+              </L>
 
-              <div className="grid grid-cols-2 gap-3">
-                <L label="Patient Name *">
-                  <input
-                    required
-                    className="border rounded p-2 w-full text-sm focus:ring focus:outline-none"
-                    value={editing.patient_name || ''}
-                    onChange={(e) => setEditing({ ...editing, patient_name: e.target.value })}
-                    placeholder="e.g. John Doe"
-                  />
-                </L>
+              <L label="Date *">
+                <input
+                  type="date"
+                  required
+                  min={todayInNairobi}
+                  className="border border-[#E6E7EB] rounded-xl p-2 w-full text-sm focus:border-[#304BFF] focus:outline-none"
+                  value={editing.date || ''}
+                  onChange={(e) => setEditing({ ...editing, date: e.target.value, time: '' })}
+                />
+                <span className="text-[10px] text-[#707582]">Clinic Timezone: Africa/Nairobi</span>
+              </L>
 
-                <L label="Doctor *">
+              <L label="Time *">
+                {editing.doctor && editing.date && availableSlots.length > 0 ? (
                   <select
-                    required
-                    className="border rounded p-2 w-full text-sm bg-white focus:ring focus:outline-none"
-                    value={editing.doctor || ''}
-                    onChange={(e) => setEditing({ ...editing, doctor: e.target.value, time: '' })}
+                    className="border border-[#E6E7EB] rounded-xl p-2 w-full text-sm bg-white focus:border-[#304BFF] focus:outline-none"
+                    value={editing.time || ''}
+                    onChange={(e) => setEditing({ ...editing, time: e.target.value })}
                   >
-                    <option value="">Select a doctor...</option>
-                    {activeDoctors.map((doc) => (
-                      <option key={doc.id} value={doc.name}>
-                        {doc.name} {doc.specialty ? `(${doc.specialty})` : ''}
+                    <option value="">Select an available slot...</option>
+                    {availableSlots.map((slot) => (
+                      <option key={slot} value={slot}>
+                        {slot}
                       </option>
                     ))}
-                    {editing.doctor && !activeDoctors.some((d) => d.name === editing.doctor) && (
-                      <option value={editing.doctor}>{editing.doctor}</option>
+                    {editing.time && !availableSlots.includes(editing.time) && (
+                      <option value={editing.time}>{editing.time} (Current)</option>
                     )}
                   </select>
-                </L>
-
-                <L label="Date *">
+                ) : (
                   <input
-                    type="date"
+                    type="time"
                     required
-                    min={todayInNairobi}
-                    className="border rounded p-2 w-full text-sm focus:ring focus:outline-none"
-                    value={editing.date || ''}
-                    onChange={(e) => setEditing({ ...editing, date: e.target.value, time: '' })}
+                    className="border border-[#E6E7EB] rounded-xl p-2 w-full text-sm focus:border-[#304BFF] focus:outline-none"
+                    value={editing.time || ''}
+                    onChange={(e) => setEditing({ ...editing, time: e.target.value })}
                   />
-                  <span className="text-[10px] text-gray-500">Clinic Timezone: Africa/Nairobi</span>
-                </L>
+                )}
+                {loadingSlots && (
+                  <span className="text-[10px] text-[#304BFF] animate-pulse">Loading slots...</span>
+                )}
+                {!loadingSlots && editing.doctor && editing.date && availableSlots.length === 0 && (
+                  <span className="text-[10px] text-amber-600">No free slots on this date</span>
+                )}
+              </L>
 
-                <L label="Time *">
-                  {editing.doctor && editing.date && availableSlots.length > 0 ? (
-                    <select
-                      className="border rounded p-2 w-full text-sm bg-white focus:ring focus:outline-none"
-                      value={editing.time || ''}
-                      onChange={(e) => setEditing({ ...editing, time: e.target.value })}
-                    >
-                      <option value="">Select an available slot...</option>
-                      {availableSlots.map((slot) => (
-                        <option key={slot} value={slot}>
-                          {slot}
-                        </option>
-                      ))}
-                      {editing.time && !availableSlots.includes(editing.time) && (
-                        <option value={editing.time}>{editing.time} (Current)</option>
-                      )}
-                    </select>
-                  ) : (
-                    <input
-                      type="time"
-                      required
-                      className="border rounded p-2 w-full text-sm focus:ring focus:outline-none"
-                      value={editing.time || ''}
-                      onChange={(e) => setEditing({ ...editing, time: e.target.value })}
-                    />
-                  )}
-                  {loadingSlots && (
-                    <span className="text-[10px] text-blue-600 animate-pulse">Loading slots...</span>
-                  )}
-                  {!loadingSlots && editing.doctor && editing.date && availableSlots.length === 0 && (
-                    <span className="text-[10px] text-amber-600">No free slots on this date</span>
-                  )}
-                </L>
+              <L label="Reason" className="col-span-2">
+                <input
+                  className="border border-[#E6E7EB] rounded-xl p-2 w-full text-sm focus:border-[#304BFF] focus:outline-none"
+                  value={editing.reason || ''}
+                  onChange={(e) => setEditing({ ...editing, reason: e.target.value })}
+                  placeholder="e.g. General consultation"
+                />
+              </L>
 
-                <L label="Reason" className="col-span-2">
-                  <input
-                    className="border rounded p-2 w-full text-sm focus:ring focus:outline-none"
-                    value={editing.reason || ''}
-                    onChange={(e) => setEditing({ ...editing, reason: e.target.value })}
-                    placeholder="e.g. General consultation"
-                  />
-                </L>
-
-                <L label="Status" className="col-span-2">
-                  <select
-                    className="border rounded p-2 w-full text-sm bg-white focus:ring focus:outline-none"
-                    value={editing.status || 'pending'}
-                    onChange={(e) => setEditing({ ...editing, status: e.target.value })}
-                  >
-                    <option value="pending">pending</option>
-                    <option value="confirmed">confirmed</option>
-                    <option value="cancelled">cancelled</option>
-                    <option value="completed">completed</option>
-                    <option value="no_show">no_show</option>
-                  </select>
-                </L>
-              </div>
-
-              <div className="flex justify-end gap-2 pt-3 border-t">
-                <button
-                  type="button"
-                  className="px-4 py-2 rounded-lg border text-sm text-gray-700 hover:bg-gray-50 transition"
-                  onClick={() => {
-                    setEditing(null)
-                    setModalError('')
-                    setConflictAlternatives([])
-                  }}
+              <L label="Status" className="col-span-2">
+                <select
+                  className="border border-[#E6E7EB] rounded-xl p-2 w-full text-sm bg-white focus:border-[#304BFF] focus:outline-none"
+                  value={editing.status || 'pending'}
+                  onChange={(e) => setEditing({ ...editing, status: e.target.value })}
                 >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium shadow-sm transition"
-                  onClick={onSave}
-                >
-                  {editing.id ? 'Save Changes' : 'Create Appointment'}
-                </button>
-              </div>
+                  {APPOINTMENT_STATUSES.map((s) => (
+                    <option key={s.key} value={s.key}>
+                      {s.key}
+                    </option>
+                  ))}
+                </select>
+              </L>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-3 border-t border-[#E6E7EB]">
+              <button
+                type="button"
+                className="px-4 py-2 rounded-xl border border-[#E6E7EB] text-xs font-semibold text-[#171923] hover:bg-[#F5F5F0] transition"
+                onClick={() => {
+                  setEditing(null)
+                  setModalError('')
+                  setConflictAlternatives([])
+                }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="px-4 py-2 rounded-xl bg-[#304BFF] hover:bg-[#243CE0] text-white text-xs font-semibold shadow-sm transition"
+                onClick={onSave}
+              >
+                {editing.id ? 'Save Changes' : 'Create Appointment'}
+              </button>
             </div>
           </div>
-        )}
-      </div>
-    </div>
+        </div>
+      )}
+    </AppShell>
   )
 }
 
 function L({ label, children, className = '' }) {
   return (
     <label className={`flex flex-col gap-1 ${className}`}>
-      <span className="text-xs font-semibold text-gray-600">{label}</span>
+      <span className="text-xs font-semibold text-[#707582]">{label}</span>
       {children}
     </label>
   )

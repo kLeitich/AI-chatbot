@@ -580,3 +580,33 @@ func resumeChatwootAISessionHandler(c *fiber.Ctx) error {
 	return c.JSON(session)
 }
 
+// handoverChatwootSessionHandler lets an authorized clinic staff member take over a conversation from the AI receptionist.
+func handoverChatwootSessionHandler(c *fiber.Ctx) error {
+	tenantID, ok := c.Locals("tenant_id").(uint)
+	if !ok || tenantID == 0 {
+		return sendError(c, fiber.StatusUnauthorized, ErrCodeTokenExpired, "tenant not found in token")
+	}
+	sessionID := strings.TrimSpace(c.Params("sessionID"))
+	if sessionID == "" {
+		return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "missing sessionID")
+	}
+	var session ChatSession
+	if err := db.Where("session_id = ? AND tenant_id = ?", sessionID, tenantID).First(&session).Error; err != nil {
+		return sendError(c, fiber.StatusNotFound, ErrCodeNotFound, "session not found")
+	}
+
+	var req struct {
+		Reason string `json:"reason"`
+	}
+	_ = c.BodyParser(&req)
+
+	session.HumanHandover = true
+	session.AIEnabled = false
+	session.HandoverReason = choose(strings.TrimSpace(req.Reason), "Manual takeover from AI Conversations Inbox")
+	if err := db.Save(&session).Error; err != nil {
+		return sendError(c, fiber.StatusInternalServerError, ErrCodeServerError, "failed to switch session to human handover")
+	}
+
+	return c.JSON(session)
+}
+
