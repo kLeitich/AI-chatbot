@@ -84,6 +84,44 @@ export default function DoctorDetailDrawer({ doctor, appointments = [], onClose,
             </div>
           </div>
 
+          {/* Monthly Availability Dot Grid (Image 4 #6 inspired) */}
+          <div className="rounded-2xl border border-[#E6E7EB] bg-[#F5F5F0] p-4 space-y-2.5">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-bold text-[#171923]">Monthly Availability Matrix</span>
+              <span className="text-[11px] font-semibold text-emerald-700">Open Slots</span>
+            </div>
+            <div className="grid grid-cols-7 gap-2 text-center text-[10px] font-bold text-[#707582]">
+              {['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'].map((d) => (
+                <div key={d}>{d}</div>
+              ))}
+            </div>
+            <div className="grid grid-cols-7 gap-2">
+              {Array.from({ length: 28 }, (_, idx) => {
+                const weekdayNames = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
+                const dayName = weekdayNames[idx % 7]
+                const workDaysStr = doctor.work_days || 'Mon,Tue,Wed,Thu,Fri'
+                const available = workDaysStr.toLowerCase().includes(dayName.toLowerCase())
+                return (
+                  <div
+                    key={idx}
+                    title={`${dayName} — ${available ? 'Available' : 'Off Duty'}`}
+                    className={`h-6 rounded-lg flex items-center justify-center text-[10px] font-bold ${
+                      available
+                        ? 'bg-white border border-[#BECBFF] text-[#304BFF]'
+                        : 'bg-[#E6E7EB]/60 text-[#707582]/60'
+                    }`}
+                  >
+                    <span
+                      className={`h-2 w-2 rounded-full ${
+                        available ? 'bg-[#304BFF]' : 'bg-[#707582]/40'
+                      }`}
+                    />
+                  </div>
+                )
+              })}
+            </div>
+          </div>
+
           <div>
             <div className="text-xs font-bold text-[#171923] mb-2">Upcoming Schedule ({doctorAppts.length})</div>
             {doctorAppts.length === 0 ? (

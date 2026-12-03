@@ -116,7 +116,7 @@ describe('AI Doctor Appointment Platform UI Master Suite', () => {
     )
 
     expect(await screen.findByTestId('operational-dashboard')).toBeInTheDocument()
-    expect(screen.getByText("Today's Appointments")).toBeInTheDocument()
+    expect(screen.getAllByText("Today's Appointments").length).toBeGreaterThanOrEqual(2)
     expect(screen.getByText('Patients Checked In')).toBeInTheDocument()
     expect(screen.getByText('Pending Confirmations')).toBeInTheDocument()
     expect(screen.getAllByText('AI Conversations').length).toBeGreaterThanOrEqual(2)
@@ -192,6 +192,6 @@ describe('AI Doctor Appointment Platform UI Master Suite', () => {
     expect(await screen.findByTestId('reports-analytics-view')).toBeInTheDocument()
     expect(screen.getByText('Appointment Volume Trend')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '90 Days' }))
-    expect(screen.getByText(/90d/i)).toBeInTheDocument()
+    expect(screen.getAllByText(/90d/i).length).toBeGreaterThanOrEqual(1)
   })
 })

@@ -192,20 +192,23 @@ export default function UserLogin() {
   }
 
   return (
-    <div className="min-h-screen grid place-items-center p-4 bg-gradient-to-br from-blue-50 to-indigo-100">
+    <div className="min-h-screen grid place-items-center p-4 bg-[#F5F5F0]">
       <form
         onSubmit={submit}
-        className="bg-white border rounded-2xl p-8 w-full max-w-md shadow-lg space-y-5"
+        className="bg-white border border-[#E6E7EB] rounded-2xl p-8 w-full max-w-md shadow-elevated space-y-5"
       >
         <div className="space-y-2 text-center">
-          <div className="inline-flex items-center justify-center w-12 h-12 rounded-2xl bg-blue-600 text-white shadow-md shadow-blue-500/25 mb-1">
+          <div className="relative inline-flex items-center justify-center w-12 h-12 rounded-2xl bg-[#304BFF] text-white shadow-sm mb-1">
             <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
               <path strokeLinecap="round" strokeLinejoin="round" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
             </svg>
+            <span className="absolute -right-1 -top-1 rounded-full bg-[#D6FF3D] px-1.5 py-0.5 text-[9px] font-bold text-[#171923] ring-2 ring-white">
+              AI
+            </span>
           </div>
-          <h1 className="text-2xl font-bold text-gray-900">Sign In to Booka</h1>
-          <p className="text-sm text-gray-600">
-            Access your practice appointments, doctors, and dashboard
+          <h1 className="text-2xl font-bold text-[#171923]">Sign In to Booka</h1>
+          <p className="text-sm text-[#707582]">
+            Access your clinic appointments, patients, and AI dashboard
           </p>
         </div>
 
@@ -216,7 +219,7 @@ export default function UserLogin() {
         )}
 
         {error && (
-          <div className="rounded-xl bg-red-50 border border-red-200 p-3 text-xs text-red-700 font-medium">
+          <div className="rounded-xl bg-rose-50 border border-rose-200 p-3 text-xs text-rose-700 font-medium">
             {error}
           </div>
         )}
@@ -228,7 +231,7 @@ export default function UserLogin() {
         )}
 
         <div>
-          <label className="block text-sm font-medium text-gray-700 mb-1">Email</label>
+          <label className="block text-xs font-semibold text-[#171923] mb-1">Email</label>
           <input
             type="email"
             required
@@ -236,14 +239,14 @@ export default function UserLogin() {
             onChange={(e) => setEmail(e.target.value)}
             placeholder="name@company.com"
             autoComplete="email"
-            className="w-full border rounded-lg p-3 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+            className="w-full border border-[#E6E7EB] bg-[#F5F5F0]/50 rounded-xl p-3 text-sm text-[#171923] focus:bg-white focus:outline-none focus:border-[#304BFF] focus:ring-2 focus:ring-[#304BFF]/15"
           />
         </div>
 
         <div>
           <div className="flex items-center justify-between mb-1">
-            <label className="block text-sm font-medium text-gray-700">Password</label>
-            <Link href="/forgot-password" className="text-xs text-blue-600 hover:underline font-medium">
+            <label className="block text-xs font-semibold text-[#171923]">Password</label>
+            <Link href="/forgot-password" className="text-xs text-[#304BFF] hover:underline font-semibold">
               Forgot password?
             </Link>
           </div>
@@ -254,14 +257,14 @@ export default function UserLogin() {
             onChange={(e) => setPassword(e.target.value)}
             placeholder="Enter your password"
             autoComplete="current-password"
-            className="w-full border rounded-lg p-3 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+            className="w-full border border-[#E6E7EB] bg-[#F5F5F0]/50 rounded-xl p-3 text-sm text-[#171923] focus:bg-white focus:outline-none focus:border-[#304BFF] focus:ring-2 focus:ring-[#304BFF]/15"
           />
         </div>
 
         <button
           type="submit"
           disabled={loading}
-          className="w-full rounded-xl bg-blue-600 px-4 py-3 text-white font-semibold transition hover:bg-blue-700 disabled:opacity-60 disabled:cursor-not-allowed"
+          className="w-full rounded-xl bg-[#304BFF] px-4 py-3 text-white font-semibold transition hover:bg-[#243CE0] disabled:opacity-60 disabled:cursor-not-allowed shadow-sm"
         >
           {loading ? 'Signing in...' : 'Sign In'}
         </button>
