@@ -275,7 +275,8 @@ describe('Clinic Onboarding Process & Live Doctor Sync', () => {
 
     await screen.findByText(/Doctor added successfully/i)
 
-    // Switch back to Table and open + New Appointment
+    // Switch back to Appointments tab (Table view) and open + New Appointment
+    fireEvent.click(screen.getByTestId('sidebar-appointments'))
     fireEvent.click(screen.getByRole('button', { name: 'Table' }))
     const addBtn = await screen.findByText('+ New Appointment')
     fireEvent.click(addBtn)

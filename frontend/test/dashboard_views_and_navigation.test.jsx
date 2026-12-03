@@ -371,15 +371,17 @@ describe('Dashboard Views and Navigation (Tasks A4, A5, A6, A7)', () => {
       // Viewer cannot create appointments
       expect(screen.queryByText('+ New Appointment')).not.toBeInTheDocument()
 
-      // Accessible tabs
+      // Switch to Appointments tab to inspect Table, List, Calendar controls
+      fireEvent.click(screen.getByRole('button', { name: 'Appointments' }))
       expect(screen.getByRole('button', { name: 'Table' })).not.toBeDisabled()
       expect(screen.getByRole('button', { name: 'List' })).not.toBeDisabled()
       expect(screen.getByRole('button', { name: 'Calendar' })).not.toBeDisabled()
       expect(screen.getByRole('button', { name: 'Doctors' })).not.toBeDisabled()
 
-      // Clicking Doctors shows read-only doctors directory
+      // Clicking Doctors shows read-only doctors directory and hides Appointment Table/List/Calendar bar
       fireEvent.click(screen.getByRole('button', { name: 'Doctors' }))
       expect(await screen.findByTestId('doctor-management')).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Table' })).not.toBeInTheDocument()
       expect(screen.getByText(/Read-only \(requires doctors\.manage to edit\)/i)).toBeInTheDocument()
 
       // Locked tabs with hints
@@ -540,7 +542,8 @@ describe('Dashboard Views and Navigation (Tasks A4, A5, A6, A7)', () => {
 
       expect(await screen.findByText('+ New Appointment')).toBeInTheDocument()
 
-      // All tabs active and clickable
+      // Switch to Appointments tab to verify Table/List/Calendar tabs, and confirm all admin tabs enabled
+      fireEvent.click(screen.getByRole('button', { name: 'Appointments' }))
       expect(screen.getByRole('button', { name: 'Table' })).not.toBeDisabled()
       expect(screen.getByRole('button', { name: 'List' })).not.toBeDisabled()
       expect(screen.getByRole('button', { name: 'Calendar' })).not.toBeDisabled()

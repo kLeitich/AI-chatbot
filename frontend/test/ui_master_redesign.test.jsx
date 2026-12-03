@@ -193,5 +193,17 @@ describe('AI Doctor Appointment Platform UI Master Suite', () => {
     expect(screen.getByText('Appointment Volume Trend')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '90 Days' }))
     expect(screen.getAllByText(/90d/i).length).toBeGreaterThanOrEqual(1)
+
+    // Billing tab should not display Appointment Table/List/Calendar switcher
+    fireEvent.click(screen.getByTestId('sidebar-billing'))
+    expect(screen.queryByRole('button', { name: 'Table' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'List' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Calendar' })).not.toBeInTheDocument()
+
+    // Appointments tab shows Table/List/Calendar switcher
+    fireEvent.click(screen.getByTestId('sidebar-appointments'))
+    expect(screen.getByRole('button', { name: 'Table' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'List' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Calendar' })).toBeInTheDocument()
   })
 })

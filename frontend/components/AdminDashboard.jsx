@@ -658,8 +658,8 @@ export default function AdminDashboard({ tenant = 'default' }) {
         </div>
       )}
 
-      {/* Contextual Appointment Mode Switcher (Table / List / Calendar + Month/Week/Day) */}
-      {canViewAppointments && (
+      {/* Contextual Appointment Mode Switcher (Table / List / Calendar + Month/Week/Day) - Appointments tab only */}
+      {canViewAppointments && (view === 'table' || view === 'list' || view === 'calendar') && (
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="inline-flex items-center rounded-xl border border-[#E6E7EB] bg-white p-1 shadow-card">
             <button
