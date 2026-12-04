@@ -1,10 +1,47 @@
 "use client"
-import { useEffect, useState, useCallback } from 'react'
-import DashboardNav from '../../../components/DashboardNav'
+
+import { useEffect, useState, useCallback, useMemo } from 'react'
+import { useRouter } from 'next/navigation'
+import {
+  Activity,
+  AlertTriangle,
+  Building2,
+  CalendarDays,
+  ChevronLeft,
+  ChevronRight,
+  CreditCard,
+  History,
+  KeyRound,
+  LogOut,
+  Menu,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Search,
+  ShieldCheck,
+  Sparkles,
+  Stethoscope,
+  Users,
+  X,
+} from 'lucide-react'
 import api from '../../../lib/api'
+import { signOutClerkSession } from '../../../lib/clerkAuth'
+import AppointmentStatusBadge from '../../../components/appointments/AppointmentStatusBadge'
+import { APPOINTMENT_STATUSES } from '../../../mock-data/clinicalData'
 
 export default function PlatformDashboardPage() {
+  const router = useRouter()
   const [tab, setTab] = useState('tenants') // 'tenants' | 'users' | 'doctors' | 'appointments' | 'audit' | 'billing'
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
+  const [searchQuery, setSearchQuery] = useState('')
+
+  // Account menu & password modal
+  const [showProfileMenu, setShowProfileMenu] = useState(false)
+  const [showPasswordModal, setShowPasswordModal] = useState(false)
+  const [passwordData, setPasswordData] = useState({ currentPassword: '', newPassword: '', confirmPassword: '' })
+  const [pwdError, setPwdError] = useState('')
+  const [pwdSuccess, setPwdSuccess] = useState('')
+  const [pwdSaving, setPwdSaving] = useState(false)
 
   // Data states
   const [tenants, setTenants] = useState([])
@@ -41,6 +78,49 @@ export default function PlatformDashboardPage() {
   const [auditActionFilter, setAuditActionFilter] = useState('')
   const [auditEntityFilter, setAuditEntityFilter] = useState('')
   const [auditPage, setAuditPage] = useState(1)
+
+  const handleLogout = async () => {
+    if (typeof window !== 'undefined') {
+      localStorage.removeItem('token')
+      localStorage.removeItem('tenant_id')
+      localStorage.removeItem('tenant')
+      localStorage.removeItem('role')
+    }
+    await signOutClerkSession()
+    router.replace('/login')
+  }
+
+  const handleChangePassword = async () => {
+    setPwdError('')
+    setPwdSuccess('')
+    if (!passwordData.currentPassword || !passwordData.newPassword) {
+      setPwdError('Current and new password required')
+      return
+    }
+    if (passwordData.newPassword !== passwordData.confirmPassword) {
+      setPwdError('New passwords do not match')
+      return
+    }
+    if (passwordData.newPassword.length < 10) {
+      setPwdError('New password must be at least 10 characters long')
+      return
+    }
+
+    setPwdSaving(true)
+    try {
+      await api.post('/auth/change-password', {
+        current_password: passwordData.currentPassword,
+        new_password: passwordData.newPassword,
+      })
+      setPwdSuccess('Password changed successfully!')
+      setPasswordData({ currentPassword: '', newPassword: '', confirmPassword: '' })
+      setTimeout(() => setShowPasswordModal(false), 1200)
+    } catch (err) {
+      setPwdError(err?.response?.data?.message || 'Failed to change password')
+    } finally {
+      setPwdSaving(false)
+    }
+  }
 
   const loadTenants = useCallback(async () => {
     try {
@@ -168,7 +248,7 @@ export default function PlatformDashboardPage() {
       setError('')
       try {
         await Promise.all([loadTenants(), loadUsers(), loadDoctors(), loadAppointments(), loadAuditLogs()])
-      } catch (err) {
+      } catch {
         setError('Failed to load platform data. Please check authentication.')
       } finally {
         setLoading(false)
@@ -193,767 +273,1186 @@ export default function PlatformDashboardPage() {
     if (tab === 'billing') loadBillingTenants()
   }, [loadBillingTenants, tab])
 
-  return (
-    <div className="min-h-screen bg-slate-50">
-      <DashboardNav isPlatform={true} />
+  const filteredTenants = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase()
+    if (!q) return tenants
+    return tenants.filter(
+      (t) =>
+        (t.name || '').toLowerCase().includes(q) ||
+        (t.slug || '').toLowerCase().includes(q) ||
+        String(t.id).includes(q)
+    )
+  }, [tenants, searchQuery])
 
-      <div className="mx-auto max-w-6xl p-6 space-y-6">
-        <div className="rounded-2xl bg-white p-6 shadow-sm border flex items-center justify-between">
-          <div>
-            <h1 className="text-2xl font-bold text-slate-900">Platform Overview (Read-Only)</h1>
-            <p className="mt-1 text-sm text-slate-600">
-              System-wide visibility across all clinics, appointments, users, and audit records.
-            </p>
+  const filteredUsers = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase()
+    if (!q) return users
+    return users.filter(
+      (u) =>
+        (u.email || '').toLowerCase().includes(q) ||
+        (u.role || '').toLowerCase().includes(q) ||
+        String(u.tenant_id || '').includes(q)
+    )
+  }, [users, searchQuery])
+
+  const filteredDoctors = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase()
+    if (!q) return doctors
+    return doctors.filter(
+      (d) =>
+        (d.name || '').toLowerCase().includes(q) ||
+        (d.specialty || '').toLowerCase().includes(q)
+    )
+  }, [doctors, searchQuery])
+
+  const navItems = [
+    { id: 'tenants', label: `Clinics (${tenants.length})`, icon: Building2 },
+    { id: 'users', label: `Users (${users.length})`, icon: Users },
+    { id: 'doctors', label: `Doctors (${doctors.length})`, icon: Stethoscope },
+    { id: 'appointments', label: `Appointments (${appointmentsData.total || 0})`, icon: CalendarDays },
+    { id: 'audit', label: `Audit Logs (${auditData.total || 0})`, icon: History },
+    { id: 'billing', label: `Billing (${billingTenants.length})`, icon: CreditCard },
+  ]
+
+  const sidebarContent = (
+    <div className="flex h-full flex-col bg-[#142157] text-white border-r border-[#1F3073]">
+      <div className="flex h-16 items-center justify-between px-4 border-b border-white/10">
+        <button
+          type="button"
+          onClick={() => setTab('tenants')}
+          className="flex items-center gap-2.5 text-left focus:outline-none"
+        >
+          <div className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#304BFF] text-white shadow-sm ring-1 ring-white/20">
+            <Activity className="h-5 w-5" />
+            <span className="absolute -right-1 -top-1 flex h-3.5 w-3.5 items-center justify-center rounded-full bg-[#D6FF3D] text-[#171923] ring-2 ring-[#142157]">
+              <Sparkles className="h-2 w-2" />
+            </span>
           </div>
-          <span className="text-xs bg-purple-100 text-purple-800 font-semibold px-3 py-1 rounded-full uppercase tracking-wider">
-            Platform Admin
-          </span>
-        </div>
+          {!sidebarCollapsed && (
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5">
+                <span className="text-base font-bold tracking-tight text-white">Booka</span>
+                <span className="rounded bg-[#D6FF3D] px-1.5 py-0.5 text-[10px] font-bold uppercase text-[#171923]">
+                  OS
+                </span>
+              </div>
+              <p className="truncate text-[11px] font-medium text-blue-200/80">Platform Control</p>
+            </div>
+          )}
+        </button>
 
-        {error && (
-          <div className="rounded-xl bg-red-50 border border-red-200 p-4 text-sm text-red-700">
-            {error}
+        <button
+          type="button"
+          onClick={() => setSidebarCollapsed((c) => !c)}
+          className="hidden lg:inline-flex h-8 w-8 items-center justify-center rounded-lg text-blue-200 hover:bg-white/10 hover:text-white transition-colors"
+          aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+        >
+          {sidebarCollapsed ? <PanelLeftOpen className="h-4 w-4" /> : <PanelLeftClose className="h-4 w-4" />}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setMobileMenuOpen(false)}
+          className="inline-flex lg:hidden h-8 w-8 items-center justify-center rounded-lg text-blue-200 hover:bg-white/10"
+          aria-label="Close menu"
+        >
+          <X className="h-4 w-4" />
+        </button>
+      </div>
+
+      {!sidebarCollapsed && (
+        <div className="px-3 pt-3.5 pb-2">
+          <div className="rounded-xl border border-white/15 bg-white/10 p-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-blue-200/80">
+                  Governance Mode
+                </div>
+                <div className="text-xs font-bold text-white">Global Multi-Clinic</div>
+              </div>
+              <span className="rounded-full bg-[#D6FF3D] px-2 py-0.5 text-[10px] font-bold text-[#171923]">
+                Read-Only
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <nav className="flex-1 overflow-y-auto px-3 py-2 space-y-1" aria-label="Platform Navigation">
+        {!sidebarCollapsed && (
+          <div className="px-2.5 pb-1.5 text-[10px] font-semibold uppercase tracking-wider text-blue-200/70">
+            Platform Directory
           </div>
         )}
+        {navItems.map((item) => {
+          const Icon = item.icon
+          const active = tab === item.id
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => {
+                setTab(item.id)
+                setMobileMenuOpen(false)
+              }}
+              className={`w-full flex items-center gap-3 rounded-xl px-3 py-2.5 text-xs font-semibold transition-all ${
+                active
+                  ? 'bg-[#304BFF] text-white shadow-sm ring-1 ring-white/20'
+                  : 'text-blue-100 hover:bg-white/10 hover:text-white'
+              } ${sidebarCollapsed ? 'justify-center px-2' : ''}`}
+            >
+              <Icon className={`h-4 w-4 shrink-0 ${active ? 'text-[#D6FF3D]' : 'text-blue-200'}`} />
+              {!sidebarCollapsed && <span className="flex-1 truncate text-left">{item.label}</span>}
+            </button>
+          )
+        })}
+      </nav>
 
-        {/* Tab Navigation */}
-        <div className="flex border-b border-slate-200 space-x-6 text-sm font-medium">
-          <button
-            onClick={() => setTab('tenants')}
-            className={`pb-3 border-b-2 transition ${
-              tab === 'tenants' ? 'border-blue-600 text-blue-600 font-semibold' : 'border-transparent text-slate-500 hover:text-slate-800'
-            }`}
-          >
-            Clinics ({tenants.length})
-          </button>
-          <button
-            onClick={() => setTab('users')}
-            className={`pb-3 border-b-2 transition ${
-              tab === 'users' ? 'border-blue-600 text-blue-600 font-semibold' : 'border-transparent text-slate-500 hover:text-slate-800'
-            }`}
-          >
-            Users ({users.length})
-          </button>
-          <button
-            onClick={() => setTab('doctors')}
-            className={`pb-3 border-b-2 transition ${
-              tab === 'doctors' ? 'border-blue-600 text-blue-600 font-semibold' : 'border-transparent text-slate-500 hover:text-slate-800'
-            }`}
-          >
-            Doctors ({doctors.length})
-          </button>
-          <button
-            onClick={() => setTab('appointments')}
-            className={`pb-3 border-b-2 transition ${
-              tab === 'appointments' ? 'border-blue-600 text-blue-600 font-semibold' : 'border-transparent text-slate-500 hover:text-slate-800'
-            }`}
-          >
-            Appointments ({appointmentsData.total || 0})
-          </button>
-          <button
-            onClick={() => setTab('audit')}
-            className={`pb-3 border-b-2 transition ${
-              tab === 'audit' ? 'border-blue-600 text-blue-600 font-semibold' : 'border-transparent text-slate-500 hover:text-slate-800'
-            }`}
-          >
-            Audit Logs ({auditData.total || 0})
-          </button>
-          <button
-            onClick={() => setTab('billing')}
-            className={`pb-3 border-b-2 transition ${
-              tab === 'billing' ? 'border-blue-600 text-blue-600 font-semibold' : 'border-transparent text-slate-500 hover:text-slate-800'
-            }`}
-          >
-            Billing ({billingTenants.length})
-          </button>
+      <div className="border-t border-white/10 p-3">
+        <div
+          className={`flex items-center gap-2.5 rounded-xl bg-white/10 p-2.5 ${
+            sidebarCollapsed ? 'justify-center' : ''
+          }`}
+        >
+          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#D6FF3D] text-xs font-bold text-[#171923]">
+            PA
+          </div>
+          {!sidebarCollapsed && (
+            <>
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-xs font-semibold text-white">Platform Admin</div>
+                <div className="truncate text-[11px] font-medium text-blue-200/80">Superuser Scope</div>
+              </div>
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-blue-200 hover:bg-white/15 hover:text-white transition-colors"
+                title="Sign out"
+                aria-label="Sign out"
+              >
+                <LogOut className="h-4 w-4" />
+              </button>
+            </>
+          )}
         </div>
+      </div>
+    </div>
+  )
 
-        {loading ? (
-          <p className="text-center py-12 text-slate-500">Loading platform data...</p>
-        ) : (
-          <div>
-            {/* Tab 1: Clinics */}
-            {tab === 'tenants' && (
-              <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-                {tenants.map((t) => (
-                  <div key={t.id} className="rounded-xl bg-white p-5 border shadow-sm space-y-3">
-                    <div className="flex items-start justify-between">
-                      <h3 className="font-bold text-slate-900 text-base">{t.name}</h3>
-                      <span className="text-xs bg-slate-100 text-slate-700 px-2 py-0.5 rounded font-mono">
-                        ID: {t.id}
-                      </span>
-                    </div>
-                    <p className="text-xs text-slate-500 font-mono">Slug: {t.slug}</p>
-                    <div className="grid grid-cols-2 gap-2 pt-2 border-t text-sm">
-                      <div className="bg-slate-50 p-2 rounded">
-                        <span className="block text-xs text-slate-500">Users</span>
-                        <strong className="text-base text-slate-800">{t.user_count || 0}</strong>
-                      </div>
-                      <div className="bg-slate-50 p-2 rounded">
-                        <span className="block text-xs text-slate-500">Appointments</span>
-                        <strong className="text-base text-slate-800">{t.appointment_count || 0}</strong>
-                      </div>
-                    </div>
-                    {/* Read-Only Emergency Settings Display */}
-                    <div className="pt-2 border-t space-y-1 text-xs">
-                      <div className="flex justify-between items-center text-slate-600">
-                        <span className="text-slate-500 font-medium">Emergency Number:</span>
-                        <span className="font-mono font-semibold text-slate-800">
-                          {t.emergency_number || '999 (default)'}
-                        </span>
-                      </div>
-                      {t.emergency_message && (
-                        <div className="text-slate-600 bg-slate-50 p-2 rounded text-[11px] italic border border-slate-100">
-                          &ldquo;{t.emergency_message}&rdquo;
-                        </div>
-                      )}
-                    </div>
-                    <p className="text-xs text-slate-400">Created: {new Date(t.created_at).toLocaleDateString()}</p>
-                  </div>
-                ))}
+  return (
+    <div className="min-h-screen flex bg-[#F5F5F0] text-[#171923]">
+      {/* Desktop Sidebar */}
+      <aside className={`hidden lg:block shrink-0 transition-all duration-200 ${sidebarCollapsed ? 'w-[76px]' : 'w-64'}`}>
+        <div className="sticky top-0 h-screen">{sidebarContent}</div>
+      </aside>
+
+      {/* Mobile Sidebar Drawer */}
+      {mobileMenuOpen && (
+        <div className="fixed inset-0 z-50 flex lg:hidden" role="dialog" aria-modal="true">
+          <div className="fixed inset-0 bg-[#171923]/55 backdrop-blur-xs" onClick={() => setMobileMenuOpen(false)} />
+          <div className="relative z-10 h-full w-72 max-w-[85vw]">{sidebarContent}</div>
+        </div>
+      )}
+
+      {/* Main Content */}
+      <div className="flex-1 min-w-0 flex flex-col">
+        {/* Top Bar */}
+        <header className="sticky top-0 z-30 border-b border-[#E6E7EB] bg-white/95 backdrop-blur">
+          <div className="flex h-16 items-center justify-between gap-3 px-4 sm:px-6">
+            <div className="flex items-center gap-3 min-w-0">
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen(true)}
+                className="inline-flex lg:hidden h-9 w-9 items-center justify-center rounded-xl border border-[#E6E7EB] bg-white text-[#171923]"
+                aria-label="Open menu"
+              >
+                <Menu className="h-4 w-4" />
+              </button>
+              <div className="min-w-0">
+                <div className="hidden sm:flex items-center gap-1.5 text-[11px] font-medium text-[#707582]">
+                  <span>Booka Platform</span>
+                  <span>/</span>
+                  <span className="font-semibold text-[#304BFF] capitalize">{tab}</span>
+                </div>
+                <div className="text-sm sm:text-base font-bold text-[#171923] truncate">
+                  Multi-Clinic Governance Console
+                </div>
               </div>
-            )}
+            </div>
 
-            {/* Tab 2: Users */}
-            {tab === 'users' && (
-              <div className="overflow-x-auto rounded-xl border bg-white shadow-sm">
-                <table className="min-w-full text-sm">
-                  <thead className="bg-slate-100 text-slate-700">
-                    <tr>
-                      <th className="p-3 text-left">Email</th>
-                      <th className="p-3 text-left">Role</th>
-                      <th className="p-3 text-left">Status</th>
-                      <th className="p-3 text-left">Clinic ID</th>
-                      <th className="p-3 text-left">Joined</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-200">
-                    {users.map((u) => (
-                      <tr key={u.id} className="hover:bg-slate-50">
-                        <td className="p-3 font-medium text-slate-900">{u.email}</td>
-                        <td className="p-3">
-                          <span className="px-2 py-0.5 rounded text-xs font-semibold bg-slate-100 text-slate-800">
-                            {u.role}
-                          </span>
-                        </td>
-                        <td className="p-3">
-                          <span className={`px-2 py-0.5 rounded text-xs font-semibold ${
-                            u.status === 'active' ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-800'
-                          }`}>
-                            {u.status}
-                          </span>
-                        </td>
-                        <td className="p-3 text-slate-600 font-mono text-xs">{u.tenant_id}</td>
-                        <td className="p-3 text-slate-500 text-xs">{new Date(u.created_at).toLocaleDateString()}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+            <div className="hidden md:flex flex-1 max-w-md mx-4">
+              <div className="relative w-full">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#707582]" />
+                <input
+                  type="search"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search clinics, users, doctors..."
+                  className="w-full rounded-xl border border-[#E6E7EB] bg-[#F5F5F0] pl-9 pr-3 py-2 text-xs text-[#171923] placeholder:text-[#707582] focus:border-[#304BFF] focus:bg-white focus:outline-none"
+                />
               </div>
-            )}
+            </div>
 
-            {/* Tab: Doctors (Read-Only) */}
-            {tab === 'doctors' && (
-              <div className="space-y-4">
-                <div className="rounded-xl border bg-white p-4 shadow-sm flex flex-wrap items-center gap-3">
-                  <label className="text-xs font-medium text-slate-600">Filter by Clinic:</label>
-                  <select
-                    value={docTenantFilter}
-                    onChange={(e) => setDocTenantFilter(e.target.value)}
-                    className="border rounded-lg p-2 text-xs bg-white text-slate-800"
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setShowProfileMenu((prev) => !prev)}
+                className="inline-flex items-center gap-2 rounded-xl border border-[#E6E7EB] bg-white px-3 py-1.5 text-xs font-semibold text-[#171923] hover:bg-[#F5F5F0]"
+              >
+                <ShieldCheck className="h-4 w-4 text-[#304BFF]" />
+                <span>Account</span>
+              </button>
+
+              {showProfileMenu && (
+                <div className="absolute right-0 mt-2 w-48 rounded-2xl border border-[#E6E7EB] bg-white py-1.5 shadow-elevated z-50">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowPasswordModal(true)
+                      setShowProfileMenu(false)
+                      setPwdError('')
+                      setPwdSuccess('')
+                    }}
+                    className="flex w-full items-center gap-2 px-3.5 py-2 text-left text-xs font-medium text-[#171923] hover:bg-[#F5F5F0]"
                   >
-                    <option value="">All Clinics</option>
-                    {tenants.map((t) => (
-                      <option key={t.id} value={t.id}>
-                        {t.name} (ID: {t.id})
-                      </option>
-                    ))}
-                  </select>
-                  <span className="text-xs text-slate-400 ml-auto font-mono">
-                    Showing {doctors.length} doctor{doctors.length === 1 ? '' : 's'}
-                  </span>
+                    <KeyRound className="h-3.5 w-3.5 text-[#707582]" />
+                    Change Password
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowProfileMenu(false)
+                      handleLogout()
+                    }}
+                    className="flex w-full items-center gap-2 border-t border-[#E6E7EB] px-3.5 py-2 text-left text-xs font-semibold text-rose-600 hover:bg-rose-50"
+                  >
+                    <LogOut className="h-3.5 w-3.5" />
+                    Log Out
+                  </button>
                 </div>
+              )}
+            </div>
+          </div>
+        </header>
 
-                <div className="overflow-x-auto rounded-xl border bg-white shadow-sm">
-                  <table className="min-w-full text-sm">
-                    <thead className="bg-slate-100 text-slate-700">
-                      <tr>
-                        <th className="p-3 text-left">Doctor ID</th>
-                        <th className="p-3 text-left">Clinic ID</th>
-                        <th className="p-3 text-left">Name</th>
-                        <th className="p-3 text-left">Specialty</th>
-                        <th className="p-3 text-left">Working Days</th>
-                        <th className="p-3 text-left">Hours</th>
-                        <th className="p-3 text-left">Slot</th>
-                        <th className="p-3 text-left">Status</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-200">
-                      {doctors.length === 0 ? (
-                        <tr>
-                          <td colSpan={8} className="p-6 text-center text-slate-500">
-                            No doctors found matching filters.
-                          </td>
-                        </tr>
-                      ) : (
-                        doctors.map((d) => (
-                          <tr key={d.id} className="hover:bg-slate-50">
-                            <td className="p-3 font-mono text-xs text-slate-500">#{d.id}</td>
-                            <td className="p-3 font-mono text-xs text-slate-600">{d.tenant_id}</td>
-                            <td className="p-3 font-medium text-slate-900">{d.name}</td>
-                            <td className="p-3 text-slate-600">{d.specialty || '-'}</td>
-                            <td className="p-3 text-slate-600 text-xs">
-                              {Array.isArray(d.work_days) ? d.work_days.join(', ') : d.work_days || 'Mon - Fri'}
-                            </td>
-                            <td className="p-3 text-slate-600 text-xs">
-                              {d.work_start && d.work_end ? `${d.work_start} - ${d.work_end}` : '09:00 - 17:00'}
-                            </td>
-                            <td className="p-3 text-slate-600 text-xs">{d.slot_minutes || 30}m</td>
-                            <td className="p-3">
-                              <span
-                                className={`px-2 py-0.5 rounded text-xs font-semibold ${
-                                  d.active !== false ? 'bg-green-100 text-green-800' : 'bg-slate-100 text-slate-600'
-                                }`}
-                              >
-                                {d.active !== false ? 'Active' : 'Inactive'}
-                              </span>
-                            </td>
-                          </tr>
-                        ))
-                      )}
-                    </tbody>
-                  </table>
-                </div>
+        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1440px] w-full mx-auto space-y-6">
+          {/* Hero Header Card */}
+          <div className="rounded-2xl bg-white p-5 sm:p-6 shadow-card border border-[#E6E7EB] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div>
+              <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-[#171923]">
+                Platform Overview (Read-Only)
+              </h1>
+              <p className="mt-1 text-xs sm:text-sm text-[#707582]">
+                System-wide visibility across all clinics, doctors, appointments, billing plans, and audit records.
+              </p>
+            </div>
+            <span className="inline-flex items-center gap-1.5 self-start sm:self-center text-xs bg-[#D6FF3D] text-[#171923] font-bold px-3 py-1.5 rounded-full uppercase tracking-wider">
+              <ShieldCheck className="h-3.5 w-3.5" />
+              Platform Admin
+            </span>
+          </div>
+
+          {/* Summary KPI Strip */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+            <div className="rounded-2xl border border-[#E6E7EB] bg-white p-4 shadow-card flex items-center gap-3.5">
+              <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-[#EEF1FF] text-[#304BFF]">
+                <Building2 className="h-5 w-5" />
               </div>
-            )}
-
-            {/* Tab 3: Appointments */}
-            {tab === 'appointments' && (
-              <div className="space-y-4">
-                <div className="rounded-xl border bg-white p-4 shadow-sm space-y-3">
-                  <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
-                    <input
-                      type="number"
-                      placeholder="Clinic ID"
-                      value={apTenantFilter}
-                      onChange={(e) => setApTenantFilter(e.target.value)}
-                      className="border rounded-lg p-2 text-xs"
-                    />
-                    <input
-                      type="number"
-                      placeholder="Doctor ID"
-                      value={apDoctorFilter}
-                      onChange={(e) => setApDoctorFilter(e.target.value)}
-                      className="border rounded-lg p-2 text-xs"
-                    />
-                    <input
-                      type="date"
-                      value={apStartFilter}
-                      onChange={(e) => setApStartFilter(e.target.value)}
-                      className="border rounded-lg p-2 text-xs"
-                    />
-                    <input
-                      type="date"
-                      value={apEndFilter}
-                      onChange={(e) => setApEndFilter(e.target.value)}
-                      className="border rounded-lg p-2 text-xs"
-                    />
-                    <select
-                      value={apStatusFilter}
-                      onChange={(e) => setApStatusFilter(e.target.value)}
-                      className="border rounded-lg p-2 text-xs bg-white"
-                    >
-                      <option value="">All Statuses</option>
-                      <option value="pending">pending</option>
-                      <option value="confirmed">confirmed</option>
-                      <option value="cancelled">cancelled</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div className="overflow-x-auto rounded-xl border bg-white shadow-sm">
-                  <table className="min-w-full text-sm">
-                    <thead className="bg-slate-100 text-slate-700">
-                      <tr>
-                        <th className="p-3 text-left">ID</th>
-                        <th className="p-3 text-left">Clinic ID</th>
-                        <th className="p-3 text-left">Patient</th>
-                        <th className="p-3 text-left">Doctor</th>
-                        <th className="p-3 text-left">Date</th>
-                        <th className="p-3 text-left">Time</th>
-                        <th className="p-3 text-left">Reason</th>
-                        <th className="p-3 text-left">Source</th>
-                        <th className="p-3 text-left">Status</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-200">
-                      {appointmentsData.appointments.length === 0 ? (
-                        <tr>
-                          <td colSpan={9} className="p-6 text-center text-slate-500">
-                            No appointments found matching filters.
-                          </td>
-                        </tr>
-                      ) : (
-                        appointmentsData.appointments.map((a) => (
-                          <tr key={a.id} className="hover:bg-slate-50">
-                            <td className="p-3 font-mono text-xs">{a.id}</td>
-                            <td className="p-3 font-mono text-xs text-slate-600">{a.tenant_id}</td>
-                            <td className="p-3 font-medium text-slate-900">{a.patient_name}</td>
-                            <td className="p-3 text-slate-700">{a.doctor}</td>
-                            <td className="p-3 text-slate-700 whitespace-nowrap">{a.date}</td>
-                            <td className="p-3 text-slate-700 whitespace-nowrap">{a.time}</td>
-                            <td className="p-3 text-slate-600 max-w-xs truncate">{a.reason}</td>
-                            <td className="p-3 text-slate-600 font-mono text-xs">{a.source || '-'}</td>
-                            <td className="p-3">
-                              <span className={`px-2 py-0.5 rounded text-xs font-semibold ${
-                                a.status === 'confirmed' ? 'bg-green-100 text-green-800' :
-                                a.status === 'cancelled' ? 'bg-red-100 text-red-800' :
-                                'bg-yellow-100 text-yellow-800'
-                              }`}>
-                                {a.status}
-                              </span>
-                            </td>
-                          </tr>
-                        ))
-                      )}
-                    </tbody>
-                  </table>
-                </div>
+              <div>
+                <div className="text-2xl font-bold text-[#171923] tabular-nums">{tenants.length}</div>
+                <div className="text-xs font-medium text-[#707582]">Registered Clinics</div>
               </div>
-            )}
-
-            {/* Tab 4: Audit Logs */}
-            {tab === 'audit' && (
-              <div className="space-y-4">
-                <div className="rounded-xl border bg-white p-4 shadow-sm flex gap-3">
-                  <input
-                    type="text"
-                    placeholder="Filter Action (e.g. login_success, read)"
-                    value={auditActionFilter}
-                    onChange={(e) => setAuditActionFilter(e.target.value)}
-                    className="border rounded-lg p-2 text-xs flex-1"
-                  />
-                  <input
-                    type="text"
-                    placeholder="Filter Entity (e.g. user, appointments)"
-                    value={auditEntityFilter}
-                    onChange={(e) => setAuditEntityFilter(e.target.value)}
-                    className="border rounded-lg p-2 text-xs flex-1"
-                  />
-                </div>
-
-                <div className="overflow-x-auto rounded-xl border bg-white shadow-sm">
-                  <table className="min-w-full text-xs">
-                    <thead className="bg-slate-100 text-slate-700">
-                      <tr>
-                        <th className="p-3 text-left">Timestamp</th>
-                        <th className="p-3 text-left">Actor Role</th>
-                        <th className="p-3 text-left">Actor ID</th>
-                        <th className="p-3 text-left">Clinic ID</th>
-                        <th className="p-3 text-left">Action</th>
-                        <th className="p-3 text-left">Entity</th>
-                        <th className="p-3 text-left">Entity ID</th>
-                        <th className="p-3 text-left">IP Address</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-200">
-                      {auditData.logs.length === 0 ? (
-                        <tr>
-                          <td colSpan={8} className="p-6 text-center text-slate-500">
-                            No audit records found.
-                          </td>
-                        </tr>
-                      ) : (
-                        auditData.logs.map((l) => (
-                          <tr key={l.id} className="hover:bg-slate-50">
-                            <td className="p-3 font-mono whitespace-nowrap text-slate-600">
-                              {new Date(l.at).toLocaleString()}
-                            </td>
-                            <td className="p-3">
-                              <span className="font-semibold text-slate-800">{l.actor_role}</span>
-                            </td>
-                            <td className="p-3 font-mono text-slate-600">{l.actor_user_id || '-'}</td>
-                            <td className="p-3 font-mono text-slate-600">{l.tenant_id || 'Platform'}</td>
-                            <td className="p-3">
-                              <span className="bg-slate-100 px-2 py-0.5 rounded font-mono text-slate-800">
-                                {l.action}
-                              </span>
-                            </td>
-                            <td className="p-3 font-medium text-slate-700">{l.entity}</td>
-                            <td className="p-3 font-mono text-slate-600">{l.entity_id || '-'}</td>
-                            <td className="p-3 font-mono text-slate-500">{l.ip || '-'}</td>
-                          </tr>
-                        ))
-                      )}
-                    </tbody>
-                  </table>
-                </div>
+            </div>
+            <div className="rounded-2xl border border-[#E6E7EB] bg-white p-4 shadow-card flex items-center gap-3.5">
+              <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-cyan-50 text-cyan-700">
+                <Users className="h-5 w-5" />
               </div>
-            )}
+              <div>
+                <div className="text-2xl font-bold text-[#171923] tabular-nums">{users.length}</div>
+                <div className="text-xs font-medium text-[#707582]">Platform &amp; Clinic Users</div>
+              </div>
+            </div>
+            <div className="rounded-2xl border border-[#E6E7EB] bg-white p-4 shadow-card flex items-center gap-3.5">
+              <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700">
+                <Stethoscope className="h-5 w-5" />
+              </div>
+              <div>
+                <div className="text-2xl font-bold text-[#171923] tabular-nums">{doctors.length}</div>
+                <div className="text-xs font-medium text-[#707582]">Active Clinicians</div>
+              </div>
+            </div>
+            <div className="rounded-2xl border border-[#E6E7EB] bg-white p-4 shadow-card flex items-center gap-3.5">
+              <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-[#D6FF3D] text-[#171923]">
+                <CalendarDays className="h-5 w-5" />
+              </div>
+              <div>
+                <div className="text-2xl font-bold text-[#171923] tabular-nums">
+                  {appointmentsData.total || 0}
+                </div>
+                <div className="text-xs font-medium text-[#707582]">Total Bookings Logged</div>
+              </div>
+            </div>
+          </div>
 
-            {/* Tab 5: Billing, Subscriptions & Plans */}
-            {tab === 'billing' && (
-              <div className="space-y-4">
-                {billingPlansData.plans.length > 0 && (
-                  <div className="rounded-xl border bg-white p-4 shadow-sm space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <h3 className="text-sm font-bold text-slate-900">Subscription Plans & 7-Day Trial Overview</h3>
-                        <p className="text-xs text-slate-500">
-                          Active plan distribution across all clinics ({billingPlansData.trial_days}-day default trial for new signups).
-                        </p>
-                      </div>
+          {error && (
+            <div className="rounded-2xl bg-rose-50 border border-rose-200 p-4 text-sm text-rose-700">
+              {error}
+            </div>
+          )}
+
+          {loading ? (
+            <p className="text-center py-12 text-sm text-[#707582]">Loading platform data...</p>
+          ) : (
+            <div>
+              {/* Tab 1: Clinics */}
+              {tab === 'tenants' && (
+                <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
+                  {filteredTenants.length === 0 ? (
+                    <div className="col-span-full rounded-2xl border border-[#E6E7EB] bg-white p-8 text-center text-xs text-[#707582]">
+                      No clinics found matching your filter.
                     </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-                      {billingPlansData.plans.map((pl) => (
-                        <div key={pl.id} className="border rounded-lg p-3 bg-slate-50 space-y-1">
-                          <div className="flex items-center justify-between gap-1">
-                            <span className="text-xs font-bold text-slate-900">{pl.name}</span>
-                            <span className="px-2 py-0.5 rounded-full bg-white border text-[10px] font-bold text-slate-700">
-                              {pl.subscriber_count ?? 0} clinics
+                  ) : (
+                    filteredTenants.map((t) => (
+                      <div key={t.id} className="rounded-2xl bg-white p-5 border border-[#E6E7EB] shadow-card space-y-3.5">
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <h3 className="font-bold text-[#171923] text-base">{t.name}</h3>
+                            <p className="text-xs text-[#304BFF] font-mono mt-0.5">/{t.slug}</p>
+                          </div>
+                          <span className="text-[11px] bg-[#EEF1FF] text-[#304BFF] px-2.5 py-0.5 rounded-full font-bold font-mono">
+                            ID: {t.id}
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-2 gap-2.5 pt-2 border-t border-[#E6E7EB] text-sm">
+                          <div className="bg-[#F5F5F0] p-2.5 rounded-xl">
+                            <span className="block text-[11px] text-[#707582]">Users</span>
+                            <strong className="text-base font-bold text-[#171923] tabular-nums">
+                              {t.user_count || 0}
+                            </strong>
+                          </div>
+                          <div className="bg-[#F5F5F0] p-2.5 rounded-xl">
+                            <span className="block text-[11px] text-[#707582]">Appointments</span>
+                            <strong className="text-base font-bold text-[#171923] tabular-nums">
+                              {t.appointment_count || 0}
+                            </strong>
+                          </div>
+                        </div>
+                        <div className="pt-2 border-t border-[#E6E7EB] space-y-1.5 text-xs">
+                          <div className="flex justify-between items-center text-[#707582]">
+                            <span className="font-medium">Emergency Line:</span>
+                            <span className="font-mono font-semibold text-[#171923]">
+                              {t.emergency_number || '999 (default)'}
                             </span>
                           </div>
-                          <div className="text-[11px] text-slate-600">
-                            {pl.manual_only ? 'Custom monthly credits' : `${pl.monthly_credits} credits`}
-                          </div>
-                          <div className="text-xs font-mono font-semibold text-slate-800">
-                            {pl.manual_only ? 'Custom KES' : pl.price_kes > 0 ? `KES ${pl.price_kes}/mo` : `${pl.trial_days || 7}-day trial`}
-                          </div>
+                          {t.emergency_message && (
+                            <div className="text-[#707582] bg-[#F5F5F0] p-2.5 rounded-xl text-[11px] italic border border-[#E6E7EB]">
+                              &ldquo;{t.emergency_message}&rdquo;
+                            </div>
+                          )}
                         </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                <div className="rounded-xl border bg-white p-3 shadow-sm flex flex-wrap items-center gap-3">
-                  <label htmlFor="platform-bill-plan-filter" className="text-xs font-medium text-slate-600">Filter Plan:</label>
-                  <select
-                    id="platform-bill-plan-filter"
-                    value={billPlanFilter}
-                    onChange={(e) => setBillPlanFilter(e.target.value)}
-                    className="border rounded-lg p-1.5 text-xs bg-white text-slate-800"
-                  >
-                    <option value="">All Plans</option>
-                    <option value="free">Free / Trial</option>
-                    <option value="starter">Starter</option>
-                    <option value="growth">Growth</option>
-                    <option value="clinic">Clinic</option>
-                    <option value="group">Group</option>
-                  </select>
-
-                  <label htmlFor="platform-bill-status-filter" className="text-xs font-medium text-slate-600">Filter Status:</label>
-                  <select
-                    id="platform-bill-status-filter"
-                    value={billStatusFilter}
-                    onChange={(e) => setBillStatusFilter(e.target.value)}
-                    className="border rounded-lg p-1.5 text-xs bg-white text-slate-800"
-                  >
-                    <option value="">All Statuses</option>
-                    <option value="trialing">Trialing</option>
-                    <option value="active">Active</option>
-                    <option value="past_due">Past Due</option>
-                    <option value="suspended">Suspended</option>
-                    <option value="cancelled">Cancelled</option>
-                  </select>
+                        <p className="text-[11px] text-[#707582]">
+                          Created: {new Date(t.created_at).toLocaleDateString()}
+                        </p>
+                      </div>
+                    ))
+                  )}
                 </div>
+              )}
 
-                <div className="overflow-x-auto rounded-xl border bg-white shadow-sm">
-                  <table className="min-w-full text-xs">
-                    <thead className="bg-slate-100 text-slate-700">
+              {/* Tab 2: Users */}
+              {tab === 'users' && (
+                <div className="overflow-x-auto rounded-2xl border border-[#E6E7EB] bg-white shadow-card">
+                  <table className="min-w-full text-sm">
+                    <thead className="bg-[#F5F5F0] border-b border-[#E6E7EB] text-[#707582]">
                       <tr>
-                        <th className="p-3 text-left">Clinic</th>
-                        <th className="p-3 text-left">Plan</th>
-                        <th className="p-3 text-left">Status</th>
-                        <th className="p-3 text-left">Trial / Period Ends</th>
-                        <th className="p-3 text-left">Balance</th>
-                        <th className="p-3 text-left">Grace Debt</th>
-                        <th className="p-3 text-left">WhatsApp</th>
-                        <th className="p-3 text-left">Actions</th>
+                        <th className="px-4 py-3 text-left text-xs font-semibold uppercase">Email</th>
+                        <th className="px-4 py-3 text-left text-xs font-semibold uppercase">Role</th>
+                        <th className="px-4 py-3 text-left text-xs font-semibold uppercase">Status</th>
+                        <th className="px-4 py-3 text-left text-xs font-semibold uppercase">Clinic ID</th>
+                        <th className="px-4 py-3 text-left text-xs font-semibold uppercase">Joined</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-200">
-                      {(() => {
-                        const visibleTenants = billingTenants.filter((bt) => {
-                          if (billPlanFilter && (bt.plan || 'free') !== billPlanFilter) return false
-                          if (billStatusFilter && bt.status !== billStatusFilter) return false
-                          return true
-                        })
-                        if (visibleTenants.length === 0) {
-                          return (
-                            <tr>
-                              <td colSpan={8} className="p-6 text-center text-slate-500">
-                                No clinic billing records found.
-                              </td>
-                            </tr>
-                          )
-                        }
-                        return visibleTenants.map((bt) => (
-                          <tr key={bt.tenant_id} className="hover:bg-slate-50">
-                            <td className="p-3">
-                              <div className="font-semibold text-slate-900">{bt.name}</div>
-                              <div className="text-[11px] font-mono text-slate-500">{bt.slug}</div>
-                            </td>
-                            <td className="p-3 capitalize font-medium">{bt.plan || 'free'}</td>
-                            <td className="p-3">
-                              <span
-                                className={`px-2 py-0.5 rounded font-bold uppercase text-[10px] ${
-                                  bt.status === 'active'
-                                    ? 'bg-emerald-100 text-emerald-800'
-                                    : bt.status === 'trialing'
-                                      ? 'bg-blue-100 text-blue-800'
-                                      : bt.status === 'past_due'
-                                        ? 'bg-amber-100 text-amber-800'
-                                        : 'bg-red-100 text-red-800'
-                                }`}
-                              >
-                                {bt.status}
-                              </span>
-                            </td>
-                            <td className="p-3 font-mono text-slate-600 whitespace-nowrap">
-                              {bt.status === 'trialing' && bt.trial_ends_at
-                                ? new Date(bt.trial_ends_at).toLocaleDateString()
-                                : bt.period_end
-                                  ? new Date(bt.period_end).toLocaleDateString()
-                                  : '-'}
-                            </td>
-                            <td className="p-3 font-mono font-bold text-slate-900">{bt.balance}</td>
-                            <td className="p-3 font-mono text-slate-600">{bt.grace_debt}</td>
-                            <td className="p-3">
-                              <span className={`px-2 py-0.5 rounded text-[10px] font-semibold ${bt.whatsapp_connected ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500'}`}>
-                                {bt.whatsapp_connected ? 'Connected' : 'Not set'}
-                              </span>
-                            </td>
-                            <td className="p-3">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setAdjustError('')
-                                  setAdjustSuccess('')
-                                  setAdjustForm({
-                                    type: 'grant_credits',
-                                    quantity: 20,
-                                    plan: bt.plan || 'starter',
-                                    status: bt.status || 'active',
-                                    reason: '',
-                                  })
-                                  setAdjustTarget(bt)
-                                }}
-                                className="px-2.5 py-1 rounded bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold"
-                              >
-                                Adjust
-                              </button>
-                            </td>
-                          </tr>
-                        ))
-                      })()}
+                    <tbody className="divide-y divide-[#E6E7EB]">
+                      {filteredUsers.map((u) => (
+                        <tr key={u.id} className="hover:bg-[#F5F5F0]/60">
+                          <td className="px-4 py-3 font-semibold text-[#171923]">{u.email}</td>
+                          <td className="px-4 py-3">
+                            <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-[#EEF1FF] text-[#304BFF]">
+                              {u.role}
+                            </span>
+                          </td>
+                          <td className="px-4 py-3">
+                            <span
+                              className={`px-2.5 py-0.5 rounded-full text-xs font-semibold ${
+                                u.status === 'active'
+                                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                  : 'bg-rose-50 text-rose-700 border border-rose-200'
+                              }`}
+                            >
+                              {u.status}
+                            </span>
+                          </td>
+                          <td className="px-4 py-3 text-[#707582] font-mono text-xs">{u.tenant_id}</td>
+                          <td className="px-4 py-3 text-[#707582] text-xs">
+                            {new Date(u.created_at).toLocaleDateString()}
+                          </td>
+                        </tr>
+                      ))}
                     </tbody>
                   </table>
                 </div>
+              )}
 
-                {adjustTarget && (
-                  <div className="fixed inset-0 bg-black/40 grid place-items-center p-4 z-50">
-                    <form onSubmit={submitBillingAdjust} className="bg-white rounded-xl shadow-xl w-full max-w-md p-5 space-y-4">
-                      <h3 className="text-base font-bold text-slate-900">
-                        Adjust Billing: {adjustTarget.name}
-                      </h3>
+              {/* Tab 3: Doctors */}
+              {tab === 'doctors' && (
+                <div className="space-y-4">
+                  <div className="rounded-2xl border border-[#E6E7EB] bg-white p-4 shadow-card flex flex-wrap items-center gap-3">
+                    <label className="text-xs font-semibold text-[#707582]">Filter by Clinic:</label>
+                    <select
+                      value={docTenantFilter}
+                      onChange={(e) => setDocTenantFilter(e.target.value)}
+                      className="border border-[#E6E7EB] rounded-xl p-2 text-xs bg-white text-[#171923] focus:border-[#304BFF] focus:outline-none"
+                    >
+                      <option value="">All Clinics</option>
+                      {tenants.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.name} (ID: {t.id})
+                        </option>
+                      ))}
+                    </select>
+                    <span className="text-xs text-[#707582] ml-auto font-mono">
+                      Showing {filteredDoctors.length} doctor{filteredDoctors.length === 1 ? '' : 's'}
+                    </span>
+                  </div>
 
-                      {adjustError && (
-                        <div className="p-2.5 rounded bg-red-50 border border-red-200 text-xs text-red-700">
-                          {adjustError}
-                        </div>
-                      )}
-                      {adjustSuccess && (
-                        <div className="p-2.5 rounded bg-emerald-50 border border-emerald-200 text-xs text-emerald-700">
-                          {adjustSuccess}
-                        </div>
-                      )}
+                  <div className="overflow-x-auto rounded-2xl border border-[#E6E7EB] bg-white shadow-card">
+                    <table className="min-w-full text-sm">
+                      <thead className="bg-[#F5F5F0] border-b border-[#E6E7EB] text-[#707582]">
+                        <tr>
+                          <th className="px-4 py-3 text-left text-xs font-semibold uppercase">Doctor ID</th>
+                          <th className="px-4 py-3 text-left text-xs font-semibold uppercase">Clinic ID</th>
+                          <th className="px-4 py-3 text-left text-xs font-semibold uppercase">Name</th>
+                          <th className="px-4 py-3 text-left text-xs font-semibold uppercase">Specialty</th>
+                          <th className="px-4 py-3 text-left text-xs font-semibold uppercase">Working Days</th>
+                          <th className="px-4 py-3 text-left text-xs font-semibold uppercase">Hours</th>
+                          <th className="px-4 py-3 text-left text-xs font-semibold uppercase">Slot</th>
+                          <th className="px-4 py-3 text-left text-xs font-semibold uppercase">Status</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#E6E7EB]">
+                        {filteredDoctors.length === 0 ? (
+                          <tr>
+                            <td colSpan={8} className="p-6 text-center text-xs text-[#707582]">
+                              No doctors found matching filters.
+                            </td>
+                          </tr>
+                        ) : (
+                          filteredDoctors.map((d) => (
+                            <tr key={d.id} className="hover:bg-[#F5F5F0]/60">
+                              <td className="px-4 py-3 font-mono text-xs text-[#707582]">#{d.id}</td>
+                              <td className="px-4 py-3 font-mono text-xs text-[#707582]">{d.tenant_id}</td>
+                              <td className="px-4 py-3 font-semibold text-[#171923]">{d.name}</td>
+                              <td className="px-4 py-3 text-[#707582]">{d.specialty || '-'}</td>
+                              <td className="px-4 py-3 text-[#707582] text-xs">
+                                {Array.isArray(d.work_days) ? d.work_days.join(', ') : d.work_days || 'Mon - Fri'}
+                              </td>
+                              <td className="px-4 py-3 text-[#707582] text-xs">
+                                {d.work_start && d.work_end ? `${d.work_start} - ${d.work_end}` : '09:00 - 17:00'}
+                              </td>
+                              <td className="px-4 py-3 text-[#707582] text-xs">{d.slot_minutes || 30}m</td>
+                              <td className="px-4 py-3">
+                                <span
+                                  className={`px-2.5 py-0.5 rounded-full text-xs font-semibold ${
+                                    d.active !== false
+                                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                      : 'bg-slate-100 text-[#707582] border border-[#E6E7EB]'
+                                  }`}
+                                >
+                                  {d.active !== false ? 'Active' : 'Inactive'}
+                                </span>
+                              </td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
 
-                      <div>
-                        <label htmlFor="platform-adjust-type" className="block text-xs font-medium text-slate-700 mb-1">
-                          Adjustment Type
-                        </label>
-                        <select
-                          id="platform-adjust-type"
-                          className="w-full border rounded-lg p-2 text-sm bg-white"
-                          value={adjustForm.type}
-                          onChange={(e) => {
-                            const nextType = e.target.value
-                            setAdjustForm({
-                              ...adjustForm,
-                              type: nextType,
-                              quantity: nextType === 'set_trial' ? 7 : nextType === 'extend_period' ? 14 : adjustForm.quantity,
-                            })
-                          }}
-                        >
-                          <option value="grant_credits">Grant Credits</option>
-                          <option value="set_plan">Set Subscription Plan</option>
-                          <option value="set_trial">Start / Reset 7-Day Trial</option>
-                          <option value="set_status">Set Subscription Status</option>
-                          <option value="extend_period">Extend Period / Trial (Days)</option>
-                        </select>
-                      </div>
+              {/* Tab 4: Appointments */}
+              {tab === 'appointments' && (
+                <div className="space-y-4">
+                  <div className="rounded-2xl border border-[#E6E7EB] bg-white p-4 shadow-card">
+                    <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+                      <input
+                        type="number"
+                        placeholder="Clinic ID"
+                        value={apTenantFilter}
+                        onChange={(e) => {
+                          setApPage(1)
+                          setApTenantFilter(e.target.value)
+                        }}
+                        className="border border-[#E6E7EB] rounded-xl p-2 text-xs focus:border-[#304BFF] focus:outline-none"
+                      />
+                      <input
+                        type="number"
+                        placeholder="Doctor ID"
+                        value={apDoctorFilter}
+                        onChange={(e) => {
+                          setApPage(1)
+                          setApDoctorFilter(e.target.value)
+                        }}
+                        className="border border-[#E6E7EB] rounded-xl p-2 text-xs focus:border-[#304BFF] focus:outline-none"
+                      />
+                      <input
+                        type="date"
+                        value={apStartFilter}
+                        onChange={(e) => {
+                          setApPage(1)
+                          setApStartFilter(e.target.value)
+                        }}
+                        className="border border-[#E6E7EB] rounded-xl p-2 text-xs focus:border-[#304BFF] focus:outline-none"
+                      />
+                      <input
+                        type="date"
+                        value={apEndFilter}
+                        onChange={(e) => {
+                          setApPage(1)
+                          setApEndFilter(e.target.value)
+                        }}
+                        className="border border-[#E6E7EB] rounded-xl p-2 text-xs focus:border-[#304BFF] focus:outline-none"
+                      />
+                      <select
+                        value={apStatusFilter}
+                        onChange={(e) => {
+                          setApPage(1)
+                          setApStatusFilter(e.target.value)
+                        }}
+                        className="border border-[#E6E7EB] rounded-xl p-2 text-xs bg-white focus:border-[#304BFF] focus:outline-none"
+                      >
+                        <option value="">All Statuses</option>
+                        {APPOINTMENT_STATUSES.map((s) => (
+                          <option key={s.key} value={s.key}>
+                            {s.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
 
-                      {adjustForm.type === 'set_plan' && (
-                        <div>
-                          <label htmlFor="platform-adjust-plan" className="block text-xs font-medium text-slate-700 mb-1">
-                            Plan
-                          </label>
-                          <select
-                            id="platform-adjust-plan"
-                            className="w-full border rounded-lg p-2 text-sm bg-white"
-                            value={adjustForm.plan}
-                            onChange={(e) => setAdjustForm({ ...adjustForm, plan: e.target.value })}
-                          >
-                            <option value="starter">Starter (50 credits)</option>
-                            <option value="growth">Growth (150 credits)</option>
-                            <option value="clinic">Clinic (400 credits)</option>
-                            <option value="group">Group (Custom)</option>
-                          </select>
-                        </div>
-                      )}
+                  <div className="overflow-x-auto rounded-2xl border border-[#E6E7EB] bg-white shadow-card">
+                    <table className="min-w-full text-sm">
+                      <thead className="bg-[#F5F5F0] border-b border-[#E6E7EB] text-[#707582]">
+                        <tr>
+                          <th className="px-4 py-3 text-left text-xs font-semibold uppercase">ID</th>
+                          <th className="px-4 py-3 text-left text-xs font-semibold uppercase">Clinic ID</th>
+                          <th className="px-4 py-3 text-left text-xs font-semibold uppercase">Patient</th>
+                          <th className="px-4 py-3 text-left text-xs font-semibold uppercase">Doctor</th>
+                          <th className="px-4 py-3 text-left text-xs font-semibold uppercase">Date</th>
+                          <th className="px-4 py-3 text-left text-xs font-semibold uppercase">Time</th>
+                          <th className="px-4 py-3 text-left text-xs font-semibold uppercase">Reason</th>
+                          <th className="px-4 py-3 text-left text-xs font-semibold uppercase">Source</th>
+                          <th className="px-4 py-3 text-left text-xs font-semibold uppercase">Status</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#E6E7EB]">
+                        {appointmentsData.appointments.length === 0 ? (
+                          <tr>
+                            <td colSpan={9} className="p-6 text-center text-xs text-[#707582]">
+                              No appointments found matching filters.
+                            </td>
+                          </tr>
+                        ) : (
+                          appointmentsData.appointments.map((a) => (
+                            <tr key={a.id} className="hover:bg-[#F5F5F0]/60">
+                              <td className="px-4 py-3 font-mono text-xs text-[#707582]">#{a.id}</td>
+                              <td className="px-4 py-3 font-mono text-xs text-[#707582]">{a.tenant_id}</td>
+                              <td className="px-4 py-3 font-semibold text-[#171923]">{a.patient_name}</td>
+                              <td className="px-4 py-3 text-[#171923]">{a.doctor}</td>
+                              <td className="px-4 py-3 text-[#707582] whitespace-nowrap tabular-nums">{a.date}</td>
+                              <td className="px-4 py-3 font-semibold text-[#304BFF] whitespace-nowrap tabular-nums">
+                                {a.time}
+                              </td>
+                              <td className="px-4 py-3 text-[#707582] max-w-xs truncate">{a.reason}</td>
+                              <td className="px-4 py-3 text-[#707582] font-mono text-xs">{a.source || '-'}</td>
+                              <td className="px-4 py-3">
+                                <AppointmentStatusBadge status={a.status} size="xs" />
+                              </td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
 
-                      {adjustForm.type === 'set_status' && (
-                        <div>
-                          <label htmlFor="platform-adjust-status" className="block text-xs font-medium text-slate-700 mb-1">
-                            Subscription Status
-                          </label>
-                          <select
-                            id="platform-adjust-status"
-                            className="w-full border rounded-lg p-2 text-sm bg-white"
-                            value={adjustForm.status}
-                            onChange={(e) => setAdjustForm({ ...adjustForm, status: e.target.value })}
-                          >
-                            <option value="trialing">Trialing</option>
-                            <option value="active">Active</option>
-                            <option value="past_due">Past Due</option>
-                            <option value="suspended">Suspended (Read-Only)</option>
-                            <option value="cancelled">Cancelled</option>
-                          </select>
-                        </div>
-                      )}
-
-                      {(adjustForm.type === 'grant_credits' ||
-                        adjustForm.type === 'extend_period' ||
-                        adjustForm.type === 'set_trial' ||
-                        (adjustForm.type === 'set_plan' && adjustForm.plan === 'group')) && (
-                        <div>
-                          <label htmlFor="platform-adjust-qty" className="block text-xs font-medium text-slate-700 mb-1">
-                            {adjustForm.type === 'extend_period'
-                              ? 'Days to Extend'
-                              : adjustForm.type === 'set_trial'
-                                ? 'Trial Length (Days)'
-                                : 'Credits Quantity'}
-                          </label>
-                          <input
-                            id="platform-adjust-qty"
-                            type="number"
-                            min={1}
-                            required
-                            className="w-full border rounded-lg p-2 text-sm"
-                            value={adjustForm.quantity}
-                            onChange={(e) => setAdjustForm({ ...adjustForm, quantity: e.target.value })}
-                          />
-                        </div>
-                      )}
-
-                      <div>
-                        <label htmlFor="platform-adjust-reason" className="block text-xs font-medium text-slate-700 mb-1">
-                          Reason * (min 10 characters)
-                        </label>
-                        <textarea
-                          id="platform-adjust-reason"
-                          rows={2}
-                          required
-                          minLength={10}
-                          placeholder="e.g. Goodwill credit adjustment for pilot onboarding"
-                          className="w-full border rounded-lg p-2 text-sm"
-                          value={adjustForm.reason}
-                          onChange={(e) => setAdjustForm({ ...adjustForm, reason: e.target.value })}
-                        />
-                      </div>
-
-                      <div className="flex justify-end gap-2 pt-2 border-t">
+                  {appointmentsData.total > appointmentsData.limit && (
+                    <div className="flex items-center justify-between text-xs text-[#707582]">
+                      <span>
+                        Page {apPage} of {Math.ceil(appointmentsData.total / appointmentsData.limit)}
+                      </span>
+                      <div className="flex gap-2">
                         <button
                           type="button"
-                          onClick={() => setAdjustTarget(null)}
-                          className="px-3 py-1.5 rounded-lg border text-xs font-medium text-slate-700 hover:bg-slate-50"
+                          disabled={apPage <= 1}
+                          onClick={() => setApPage((p) => Math.max(1, p - 1))}
+                          className="inline-flex items-center gap-1 rounded-xl border border-[#E6E7EB] bg-white px-3 py-1.5 font-semibold text-[#171923] disabled:opacity-50"
                         >
-                          Cancel
+                          <ChevronLeft className="h-3.5 w-3.5" /> Previous
                         </button>
                         <button
-                          type="submit"
-                          disabled={adjustBusy}
-                          className="px-4 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold disabled:opacity-50"
+                          type="button"
+                          disabled={apPage * appointmentsData.limit >= appointmentsData.total}
+                          onClick={() => setApPage((p) => p + 1)}
+                          className="inline-flex items-center gap-1 rounded-xl border border-[#E6E7EB] bg-white px-3 py-1.5 font-semibold text-[#171923] disabled:opacity-50"
                         >
-                          {adjustBusy ? 'Applying...' : 'Apply Adjustment'}
+                          Next <ChevronRight className="h-3.5 w-3.5" />
                         </button>
                       </div>
-                    </form>
-                  </div>
-                )}
-
-                {mismatchPayments.length > 0 && (
-                  <div className="rounded-xl border border-red-200 bg-white p-4 shadow-sm space-y-2">
-                    <h3 className="text-sm font-bold text-red-900">Amount Mismatch Payments ({mismatchPayments.length})</h3>
-                    <div className="overflow-x-auto">
-                      <table className="min-w-full text-xs">
-                        <thead className="bg-red-50 text-red-900">
-                          <tr>
-                            <th className="p-2 text-left">Payment ID</th>
-                            <th className="p-2 text-left">Tenant ID</th>
-                            <th className="p-2 text-left">Item</th>
-                            <th className="p-2 text-left">Expected (KES)</th>
-                            <th className="p-2 text-left">Details</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y">
-                          {mismatchPayments.map((mp) => (
-                            <tr key={mp.id}>
-                              <td className="p-2 font-mono">{mp.id}</td>
-                              <td className="p-2 font-mono">{mp.tenant_id}</td>
-                              <td className="p-2">{mp.item}</td>
-                              <td className="p-2 font-mono">{mp.amount_kes}</td>
-                              <td className="p-2 text-red-700">{mp.result_desc}</td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
                     </div>
-                  </div>
-                )}
+                  )}
+                </div>
+              )}
 
-                {unallocatedPayments.length > 0 && (
-                  <div className="rounded-xl border border-amber-200 bg-white p-4 shadow-sm space-y-2">
-                    <h3 className="text-sm font-bold text-amber-900">Unallocated C2B Payments ({unallocatedPayments.length})</h3>
-                    <div className="overflow-x-auto">
-                      <table className="min-w-full text-xs">
-                        <thead className="bg-amber-50 text-amber-900">
-                          <tr>
-                            <th className="p-2 text-left">TransID</th>
-                            <th className="p-2 text-left">BillRef</th>
-                            <th className="p-2 text-left">Amount (KES)</th>
-                            <th className="p-2 text-left">Masked Phone</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y">
-                          {unallocatedPayments.map((up) => (
-                            <tr key={up.id}>
-                              <td className="p-2 font-mono">{up.trans_id}</td>
-                              <td className="p-2 font-mono">{up.bill_ref_number || '-'}</td>
-                              <td className="p-2 font-mono">{up.amount_kes}</td>
-                              <td className="p-2 font-mono">{up.masked_phone || '-'}</td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
+              {/* Tab 5: Audit Logs */}
+              {tab === 'audit' && (
+                <div className="space-y-4">
+                  <div className="rounded-2xl border border-[#E6E7EB] bg-white p-4 shadow-card flex flex-wrap gap-3">
+                    <input
+                      type="text"
+                      placeholder="Filter Action (e.g. login_success, read)"
+                      value={auditActionFilter}
+                      onChange={(e) => {
+                        setAuditPage(1)
+                        setAuditActionFilter(e.target.value)
+                      }}
+                      className="border border-[#E6E7EB] rounded-xl p-2 text-xs flex-1 min-w-[200px] focus:border-[#304BFF] focus:outline-none"
+                    />
+                    <input
+                      type="text"
+                      placeholder="Filter Entity (e.g. user, appointments)"
+                      value={auditEntityFilter}
+                      onChange={(e) => {
+                        setAuditPage(1)
+                        setAuditEntityFilter(e.target.value)
+                      }}
+                      className="border border-[#E6E7EB] rounded-xl p-2 text-xs flex-1 min-w-[200px] focus:border-[#304BFF] focus:outline-none"
+                    />
                   </div>
-                )}
+
+                  <div className="overflow-x-auto rounded-2xl border border-[#E6E7EB] bg-white shadow-card">
+                    <table className="min-w-full text-xs">
+                      <thead className="bg-[#F5F5F0] border-b border-[#E6E7EB] text-[#707582]">
+                        <tr>
+                          <th className="px-4 py-3 text-left font-semibold uppercase">Timestamp</th>
+                          <th className="px-4 py-3 text-left font-semibold uppercase">Actor Role</th>
+                          <th className="px-4 py-3 text-left font-semibold uppercase">Actor ID</th>
+                          <th className="px-4 py-3 text-left font-semibold uppercase">Clinic ID</th>
+                          <th className="px-4 py-3 text-left font-semibold uppercase">Action</th>
+                          <th className="px-4 py-3 text-left font-semibold uppercase">Entity</th>
+                          <th className="px-4 py-3 text-left font-semibold uppercase">Entity ID</th>
+                          <th className="px-4 py-3 text-left font-semibold uppercase">IP Address</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#E6E7EB]">
+                        {auditData.logs.length === 0 ? (
+                          <tr>
+                            <td colSpan={8} className="p-6 text-center text-[#707582]">
+                              No audit records found.
+                            </td>
+                          </tr>
+                        ) : (
+                          auditData.logs.map((l) => (
+                            <tr key={l.id} className="hover:bg-[#F5F5F0]/60">
+                              <td className="px-4 py-3 font-mono whitespace-nowrap text-[#707582]">
+                                {new Date(l.at).toLocaleString()}
+                              </td>
+                              <td className="px-4 py-3">
+                                <span className="font-semibold text-[#171923]">{l.actor_role}</span>
+                              </td>
+                              <td className="px-4 py-3 font-mono text-[#707582]">{l.actor_user_id || '-'}</td>
+                              <td className="px-4 py-3 font-mono text-[#707582]">{l.tenant_id || 'Platform'}</td>
+                              <td className="px-4 py-3">
+                                <span className="bg-[#EEF1FF] px-2 py-0.5 rounded font-mono font-semibold text-[#304BFF]">
+                                  {l.action}
+                                </span>
+                              </td>
+                              <td className="px-4 py-3 font-medium text-[#171923]">{l.entity}</td>
+                              <td className="px-4 py-3 font-mono text-[#707582]">{l.entity_id || '-'}</td>
+                              <td className="px-4 py-3 font-mono text-[#707582]">{l.ip || '-'}</td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
+              {/* Tab 6: Billing, Subscriptions & Plans */}
+              {tab === 'billing' && (
+                <div className="space-y-5">
+                  {billingPlansData.plans.length > 0 && (
+                    <div className="rounded-2xl border border-[#E6E7EB] bg-white p-5 shadow-card space-y-3.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <h3 className="text-sm font-bold text-[#171923]">
+                            Subscription Plans &amp; 7-Day Trial Overview
+                          </h3>
+                          <p className="text-xs text-[#707582]">
+                            Active plan distribution across all clinics ({billingPlansData.trial_days}-day default trial for new signups).
+                          </p>
+                        </div>
+                        <span className="rounded-full bg-[#D6FF3D] px-2.5 py-0.5 text-[11px] font-bold text-[#171923]">
+                          {billingPlansData.trial_days}-Day Trial Policy
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+                        {billingPlansData.plans.map((pl) => (
+                          <div
+                            key={pl.id}
+                            className="border border-[#E6E7EB] rounded-xl p-3.5 bg-[#F5F5F0] space-y-1.5"
+                          >
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="text-xs font-bold text-[#171923]">{pl.name}</span>
+                              <span className="px-2 py-0.5 rounded-full bg-white border border-[#E6E7EB] text-[10px] font-bold text-[#304BFF]">
+                                {pl.subscriber_count ?? 0} clinics
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-[#707582]">
+                              {pl.manual_only ? 'Custom monthly credits' : `${pl.monthly_credits} credits`}
+                            </div>
+                            <div className="text-xs font-mono font-bold text-[#171923]">
+                              {pl.manual_only
+                                ? 'Custom KES'
+                                : pl.price_kes > 0
+                                  ? `KES ${pl.price_kes}/mo`
+                                  : `${pl.trial_days || 7}-day trial`}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="rounded-2xl border border-[#E6E7EB] bg-white p-4 shadow-card flex flex-wrap items-center gap-3">
+                    <label htmlFor="platform-bill-plan-filter" className="text-xs font-semibold text-[#707582]">
+                      Filter Plan:
+                    </label>
+                    <select
+                      id="platform-bill-plan-filter"
+                      value={billPlanFilter}
+                      onChange={(e) => setBillPlanFilter(e.target.value)}
+                      className="border border-[#E6E7EB] rounded-xl p-2 text-xs bg-white text-[#171923] focus:border-[#304BFF] focus:outline-none"
+                    >
+                      <option value="">All Plans</option>
+                      <option value="free">Free / Trial</option>
+                      <option value="starter">Starter</option>
+                      <option value="growth">Growth</option>
+                      <option value="clinic">Clinic</option>
+                      <option value="group">Group</option>
+                    </select>
+
+                    <label htmlFor="platform-bill-status-filter" className="text-xs font-semibold text-[#707582]">
+                      Filter Status:
+                    </label>
+                    <select
+                      id="platform-bill-status-filter"
+                      value={billStatusFilter}
+                      onChange={(e) => setBillStatusFilter(e.target.value)}
+                      className="border border-[#E6E7EB] rounded-xl p-2 text-xs bg-white text-[#171923] focus:border-[#304BFF] focus:outline-none"
+                    >
+                      <option value="">All Statuses</option>
+                      <option value="trialing">Trialing</option>
+                      <option value="active">Active</option>
+                      <option value="past_due">Past Due</option>
+                      <option value="suspended">Suspended</option>
+                      <option value="cancelled">Cancelled</option>
+                    </select>
+                  </div>
+
+                  <div className="overflow-x-auto rounded-2xl border border-[#E6E7EB] bg-white shadow-card">
+                    <table className="min-w-full text-xs">
+                      <thead className="bg-[#F5F5F0] border-b border-[#E6E7EB] text-[#707582]">
+                        <tr>
+                          <th className="px-4 py-3 text-left font-semibold uppercase">Clinic</th>
+                          <th className="px-4 py-3 text-left font-semibold uppercase">Plan</th>
+                          <th className="px-4 py-3 text-left font-semibold uppercase">Status</th>
+                          <th className="px-4 py-3 text-left font-semibold uppercase">Trial / Period Ends</th>
+                          <th className="px-4 py-3 text-left font-semibold uppercase">Balance</th>
+                          <th className="px-4 py-3 text-left font-semibold uppercase">Grace Debt</th>
+                          <th className="px-4 py-3 text-left font-semibold uppercase">WhatsApp</th>
+                          <th className="px-4 py-3 text-left font-semibold uppercase">Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#E6E7EB]">
+                        {(() => {
+                          const visibleTenants = billingTenants.filter((bt) => {
+                            if (billPlanFilter && (bt.plan || 'free') !== billPlanFilter) return false
+                            if (billStatusFilter && bt.status !== billStatusFilter) return false
+                            return true
+                          })
+                          if (visibleTenants.length === 0) {
+                            return (
+                              <tr>
+                                <td colSpan={8} className="p-6 text-center text-[#707582]">
+                                  No clinic billing records found.
+                                </td>
+                              </tr>
+                            )
+                          }
+                          return visibleTenants.map((bt) => (
+                            <tr key={bt.tenant_id} className="hover:bg-[#F5F5F0]/60">
+                              <td className="px-4 py-3">
+                                <div className="font-bold text-[#171923]">{bt.name}</div>
+                                <div className="text-[11px] font-mono text-[#707582]">{bt.slug}</div>
+                              </td>
+                              <td className="px-4 py-3 capitalize font-semibold text-[#171923]">
+                                {bt.plan || 'free'}
+                              </td>
+                              <td className="px-4 py-3">
+                                <span
+                                  className={`px-2.5 py-0.5 rounded-full font-bold uppercase text-[10px] ${
+                                    bt.status === 'active'
+                                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                      : bt.status === 'trialing'
+                                        ? 'bg-[#EEF1FF] text-[#304BFF] border border-[#BECBFF]'
+                                        : bt.status === 'past_due'
+                                          ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                                          : 'bg-rose-50 text-rose-700 border border-rose-200'
+                                  }`}
+                                >
+                                  {bt.status}
+                                </span>
+                              </td>
+                              <td className="px-4 py-3 font-mono text-[#707582] whitespace-nowrap">
+                                {bt.status === 'trialing' && bt.trial_ends_at
+                                  ? new Date(bt.trial_ends_at).toLocaleDateString()
+                                  : bt.period_end
+                                    ? new Date(bt.period_end).toLocaleDateString()
+                                    : '-'}
+                              </td>
+                              <td className="px-4 py-3 font-mono font-bold text-[#171923] tabular-nums">
+                                {bt.balance}
+                              </td>
+                              <td className="px-4 py-3 font-mono text-[#707582] tabular-nums">{bt.grace_debt}</td>
+                              <td className="px-4 py-3">
+                                <span
+                                  className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                                    bt.whatsapp_connected
+                                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                      : 'bg-[#F5F5F0] text-[#707582] border border-[#E6E7EB]'
+                                  }`}
+                                >
+                                  {bt.whatsapp_connected ? 'Connected' : 'Not set'}
+                                </span>
+                              </td>
+                              <td className="px-4 py-3">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setAdjustError('')
+                                    setAdjustSuccess('')
+                                    setAdjustForm({
+                                      type: 'grant_credits',
+                                      quantity: 20,
+                                      plan: bt.plan || 'starter',
+                                      status: bt.status || 'active',
+                                      reason: '',
+                                    })
+                                    setAdjustTarget(bt)
+                                  }}
+                                  className="px-3 py-1.5 rounded-xl bg-[#304BFF] hover:bg-[#243CE0] text-white text-xs font-semibold shadow-xs transition-colors"
+                                >
+                                  Adjust
+                                </button>
+                              </td>
+                            </tr>
+                          ))
+                        })()}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  {mismatchPayments.length > 0 && (
+                    <div className="rounded-2xl border border-rose-200 bg-white p-5 shadow-card space-y-3">
+                      <div className="flex items-center gap-2 text-sm font-bold text-rose-900">
+                        <AlertTriangle className="h-4 w-4 text-rose-600" />
+                        Amount Mismatch Payments ({mismatchPayments.length})
+                      </div>
+                      <div className="overflow-x-auto">
+                        <table className="min-w-full text-xs">
+                          <thead className="bg-rose-50 text-rose-900">
+                            <tr>
+                              <th className="p-2.5 text-left">Payment ID</th>
+                              <th className="p-2.5 text-left">Tenant ID</th>
+                              <th className="p-2.5 text-left">Item</th>
+                              <th className="p-2.5 text-left">Expected (KES)</th>
+                              <th className="p-2.5 text-left">Details</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-rose-100">
+                            {mismatchPayments.map((mp) => (
+                              <tr key={mp.id}>
+                                <td className="p-2.5 font-mono">{mp.id}</td>
+                                <td className="p-2.5 font-mono">{mp.tenant_id}</td>
+                                <td className="p-2.5">{mp.item}</td>
+                                <td className="p-2.5 font-mono">{mp.amount_kes}</td>
+                                <td className="p-2.5 text-rose-700">{mp.result_desc}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  )}
+
+                  {unallocatedPayments.length > 0 && (
+                    <div className="rounded-2xl border border-amber-200 bg-white p-5 shadow-card space-y-3">
+                      <h3 className="text-sm font-bold text-amber-900">
+                        Unallocated C2B Payments ({unallocatedPayments.length})
+                      </h3>
+                      <div className="overflow-x-auto">
+                        <table className="min-w-full text-xs">
+                          <thead className="bg-amber-50 text-amber-900">
+                            <tr>
+                              <th className="p-2.5 text-left">TransID</th>
+                              <th className="p-2.5 text-left">BillRef</th>
+                              <th className="p-2.5 text-left">Amount (KES)</th>
+                              <th className="p-2.5 text-left">Masked Phone</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-amber-100">
+                            {unallocatedPayments.map((up) => (
+                              <tr key={up.id}>
+                                <td className="p-2.5 font-mono">{up.trans_id}</td>
+                                <td className="p-2.5 font-mono">{up.bill_ref_number || '-'}</td>
+                                <td className="p-2.5 font-mono">{up.amount_kes}</td>
+                                <td className="p-2.5 font-mono">{up.masked_phone || '-'}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </main>
+      </div>
+
+      {/* Adjust Billing Modal */}
+      {adjustTarget && (
+        <div className="fixed inset-0 bg-[#171923]/50 backdrop-blur-xs grid place-items-center p-4 z-50">
+          <form
+            onSubmit={submitBillingAdjust}
+            className="bg-white border border-[#E6E7EB] rounded-2xl shadow-elevated w-full max-w-md p-6 space-y-4"
+          >
+            <h3 className="text-lg font-bold text-[#171923]">
+              Adjust Billing: {adjustTarget.name}
+            </h3>
+
+            {adjustError && (
+              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700">
+                {adjustError}
               </div>
             )}
+            {adjustSuccess && (
+              <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-700">
+                {adjustSuccess}
+              </div>
+            )}
+
+            <div>
+              <label htmlFor="platform-adjust-type" className="block text-xs font-semibold text-[#171923] mb-1">
+                Adjustment Type
+              </label>
+              <select
+                id="platform-adjust-type"
+                className="w-full border border-[#E6E7EB] rounded-xl p-2.5 text-sm bg-white focus:border-[#304BFF] focus:outline-none"
+                value={adjustForm.type}
+                onChange={(e) => {
+                  const nextType = e.target.value
+                  setAdjustForm({
+                    ...adjustForm,
+                    type: nextType,
+                    quantity: nextType === 'set_trial' ? 7 : nextType === 'extend_period' ? 14 : adjustForm.quantity,
+                  })
+                }}
+              >
+                <option value="grant_credits">Grant Credits</option>
+                <option value="set_plan">Set Subscription Plan</option>
+                <option value="set_trial">Start / Reset 7-Day Trial</option>
+                <option value="set_status">Set Subscription Status</option>
+                <option value="extend_period">Extend Period / Trial (Days)</option>
+              </select>
+            </div>
+
+            {adjustForm.type === 'set_plan' && (
+              <div>
+                <label htmlFor="platform-adjust-plan" className="block text-xs font-semibold text-[#171923] mb-1">
+                  Plan
+                </label>
+                <select
+                  id="platform-adjust-plan"
+                  className="w-full border border-[#E6E7EB] rounded-xl p-2.5 text-sm bg-white focus:border-[#304BFF] focus:outline-none"
+                  value={adjustForm.plan}
+                  onChange={(e) => setAdjustForm({ ...adjustForm, plan: e.target.value })}
+                >
+                  <option value="starter">Starter (50 credits)</option>
+                  <option value="growth">Growth (150 credits)</option>
+                  <option value="clinic">Clinic (400 credits)</option>
+                  <option value="group">Group (Custom)</option>
+                </select>
+              </div>
+            )}
+
+            {adjustForm.type === 'set_status' && (
+              <div>
+                <label htmlFor="platform-adjust-status" className="block text-xs font-semibold text-[#171923] mb-1">
+                  Subscription Status
+                </label>
+                <select
+                  id="platform-adjust-status"
+                  className="w-full border border-[#E6E7EB] rounded-xl p-2.5 text-sm bg-white focus:border-[#304BFF] focus:outline-none"
+                  value={adjustForm.status}
+                  onChange={(e) => setAdjustForm({ ...adjustForm, status: e.target.value })}
+                >
+                  <option value="trialing">Trialing</option>
+                  <option value="active">Active</option>
+                  <option value="past_due">Past Due</option>
+                  <option value="suspended">Suspended (Read-Only)</option>
+                  <option value="cancelled">Cancelled</option>
+                </select>
+              </div>
+            )}
+
+            {(adjustForm.type === 'grant_credits' ||
+              adjustForm.type === 'extend_period' ||
+              adjustForm.type === 'set_trial' ||
+              (adjustForm.type === 'set_plan' && adjustForm.plan === 'group')) && (
+              <div>
+                <label htmlFor="platform-adjust-qty" className="block text-xs font-semibold text-[#171923] mb-1">
+                  {adjustForm.type === 'extend_period'
+                    ? 'Days to Extend'
+                    : adjustForm.type === 'set_trial'
+                      ? 'Trial Length (Days)'
+                      : 'Credits Quantity'}
+                </label>
+                <input
+                  id="platform-adjust-qty"
+                  type="number"
+                  min={1}
+                  required
+                  className="w-full border border-[#E6E7EB] rounded-xl p-2.5 text-sm focus:border-[#304BFF] focus:outline-none"
+                  value={adjustForm.quantity}
+                  onChange={(e) => setAdjustForm({ ...adjustForm, quantity: e.target.value })}
+                />
+              </div>
+            )}
+
+            <div>
+              <label htmlFor="platform-adjust-reason" className="block text-xs font-semibold text-[#171923] mb-1">
+                Reason * (min 10 characters)
+              </label>
+              <textarea
+                id="platform-adjust-reason"
+                rows={2}
+                required
+                minLength={10}
+                placeholder="e.g. Goodwill credit adjustment for pilot onboarding"
+                className="w-full border border-[#E6E7EB] rounded-xl p-2.5 text-sm focus:border-[#304BFF] focus:outline-none"
+                value={adjustForm.reason}
+                onChange={(e) => setAdjustForm({ ...adjustForm, reason: e.target.value })}
+              />
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-[#E6E7EB]">
+              <button
+                type="button"
+                onClick={() => setAdjustTarget(null)}
+                className="px-4 py-2 rounded-xl border border-[#E6E7EB] text-xs font-semibold text-[#171923] hover:bg-[#F5F5F0]"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={adjustBusy}
+                className="px-4 py-2 rounded-xl bg-[#304BFF] hover:bg-[#243CE0] text-white text-xs font-semibold disabled:opacity-50"
+              >
+                {adjustBusy ? 'Applying...' : 'Apply Adjustment'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Password Modal */}
+      {showPasswordModal && (
+        <div className="fixed inset-0 bg-[#171923]/50 backdrop-blur-xs grid place-items-center p-4 z-50">
+          <div className="bg-white border border-[#E6E7EB] rounded-2xl shadow-elevated w-full max-w-md p-6 space-y-4">
+            <h2 className="text-lg font-bold text-[#171923]">Change Password</h2>
+            {pwdError && (
+              <div className="text-xs text-rose-700 bg-rose-50 border border-rose-200 p-3 rounded-xl">
+                {pwdError}
+              </div>
+            )}
+            {pwdSuccess && (
+              <div className="text-xs text-emerald-700 bg-emerald-50 border border-emerald-200 p-3 rounded-xl">
+                {pwdSuccess}
+              </div>
+            )}
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-semibold text-[#171923] mb-1">Current Password</label>
+                <input
+                  type="password"
+                  value={passwordData.currentPassword}
+                  onChange={(e) => setPasswordData({ ...passwordData, currentPassword: e.target.value })}
+                  className="w-full border border-[#E6E7EB] rounded-xl px-3 py-2 text-sm focus:border-[#304BFF] focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-[#171923] mb-1">New Password</label>
+                <input
+                  type="password"
+                  value={passwordData.newPassword}
+                  onChange={(e) => setPasswordData({ ...passwordData, newPassword: e.target.value })}
+                  className="w-full border border-[#E6E7EB] rounded-xl px-3 py-2 text-sm focus:border-[#304BFF] focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-[#171923] mb-1">Confirm Password</label>
+                <input
+                  type="password"
+                  value={passwordData.confirmPassword}
+                  onChange={(e) => setPasswordData({ ...passwordData, confirmPassword: e.target.value })}
+                  className="w-full border border-[#E6E7EB] rounded-xl px-3 py-2 text-sm focus:border-[#304BFF] focus:outline-none"
+                />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowPasswordModal(false)}
+                className="rounded-xl border border-[#E6E7EB] px-4 py-2 text-xs font-semibold text-[#171923] hover:bg-[#F5F5F0]"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={pwdSaving}
+                onClick={handleChangePassword}
+                className="rounded-xl bg-[#304BFF] px-4 py-2 text-xs font-semibold text-white hover:bg-[#243CE0] disabled:opacity-50"
+              >
+                {pwdSaving ? 'Updating...' : 'Save Password'}
+              </button>
+            </div>
           </div>
-        )}
-      </div>
+        </div>
+      )}
     </div>
   )
 }
