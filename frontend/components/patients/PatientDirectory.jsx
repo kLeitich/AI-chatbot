@@ -12,6 +12,7 @@ export default function PatientDirectory({
   selectedPatient,
   onSelectPatient,
   onPatientCreated,
+  onPatientUpdated,
   onBookForPatient,
   canCreatePatient = false,
   canViewClinicalRecords = true,
@@ -19,7 +20,7 @@ export default function PatientDirectory({
   const [search, setSearch] = useState('')
   const [genderFilter, setGenderFilter] = useState('all')
   const [showCreateModal, setShowCreateModal] = useState(false)
-  const [form, setForm] = useState({ name: '', phone: '', email: '' })
+  const [form, setForm] = useState({ name: '', phone: '', email: '', gender: '', dob: '', blood_type: '', insurance: '' })
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
 
@@ -52,14 +53,18 @@ export default function PatientDirectory({
         name: form.name.trim(),
         phone: form.phone.trim(),
         email: form.email.trim(),
+        gender: form.gender,
+        dob: form.dob,
+        blood_type: form.blood_type,
+        insurance: form.insurance.trim(),
       })
       onPatientCreated?.({
         ...created,
         appointment_count: 0,
-        gender: 'Unspecified',
+        gender: created.gender || form.gender || 'Unspecified',
         source: 'directory',
       })
-      setForm({ name: '', phone: '', email: '' })
+      setForm({ name: '', phone: '', email: '', gender: '', dob: '', blood_type: '', insurance: '' })
       setShowCreateModal(false)
     } catch (err) {
       setError(err?.response?.data?.message || 'Failed to register patient')
@@ -71,9 +76,14 @@ export default function PatientDirectory({
   if (selectedPatient) {
     return (
       <PatientProfile360
+        tenant={tenant}
         patient={selectedPatient}
         appointments={appointments}
         onBack={() => onSelectPatient?.(null)}
+        onPatientUpdated={(updated) => {
+          onSelectPatient?.(updated)
+          onPatientUpdated?.(updated)
+        }}
         onBookForPatient={onBookForPatient}
         canViewClinicalRecords={canViewClinicalRecords}
       />
@@ -263,6 +273,56 @@ export default function PatientDirectory({
                   placeholder="patient@example.com"
                   className="w-full rounded-xl border border-[#E6E7EB] px-3 py-2 text-sm focus:border-[#304BFF] focus:outline-none"
                 />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-[#171923] mb-1">Gender</label>
+                  <select
+                    value={form.gender}
+                    onChange={(e) => setForm({ ...form, gender: e.target.value })}
+                    className="w-full rounded-xl border border-[#E6E7EB] bg-white px-3 py-2 text-sm focus:border-[#304BFF] focus:outline-none"
+                  >
+                    <option value="">Select...</option>
+                    <option value="Female">Female</option>
+                    <option value="Male">Male</option>
+                    <option value="Other">Other</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#171923] mb-1">Blood Type</label>
+                  <select
+                    value={form.blood_type}
+                    onChange={(e) => setForm({ ...form, blood_type: e.target.value })}
+                    className="w-full rounded-xl border border-[#E6E7EB] bg-white px-3 py-2 text-sm focus:border-[#304BFF] focus:outline-none"
+                  >
+                    <option value="">Unknown</option>
+                    {['O+', 'O-', 'A+', 'A-', 'B+', 'B-', 'AB+', 'AB-'].map((b) => (
+                      <option key={b} value={b}>
+                        {b}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-[#171923] mb-1">Date of Birth</label>
+                  <input
+                    type="date"
+                    value={form.dob}
+                    onChange={(e) => setForm({ ...form, dob: e.target.value })}
+                    className="w-full rounded-xl border border-[#E6E7EB] px-3 py-2 text-sm focus:border-[#304BFF] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#171923] mb-1">Insurance</label>
+                  <input
+                    value={form.insurance}
+                    onChange={(e) => setForm({ ...form, insurance: e.target.value })}
+                    placeholder="SHA / NHIF / AAR"
+                    className="w-full rounded-xl border border-[#E6E7EB] px-3 py-2 text-sm focus:border-[#304BFF] focus:outline-none"
+                  />
+                </div>
               </div>
             </div>
             <div className="flex justify-end gap-2 pt-2">

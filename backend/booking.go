@@ -195,6 +195,13 @@ func availableTimeSlots(tenantID uint, date string, doctorName string) ([]string
 		return nil, err
 	}
 
+	var timeOffCount int64
+	if err := db.Model(&DoctorTimeOff{}).
+		Where("tenant_id = ? AND doctor_id = ? AND date = ?", tenantID, doc.ID, date).
+		Count(&timeOffCount).Error; err == nil && timeOffCount > 0 {
+		return []string{}, nil
+	}
+
 	slots, err := generateDoctorSlots(doc, date)
 	if err != nil {
 		return nil, err

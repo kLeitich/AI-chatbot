@@ -870,11 +870,21 @@ export default function AdminDashboard({ tenant = 'default' }) {
           selectedPatient={selectedPatient}
           onSelectPatient={setSelectedPatient}
           onPatientCreated={(created) => setPatients((prev) => [created, ...prev])}
+          onPatientUpdated={(updated) =>
+            setPatients((prev) =>
+              prev.map((item) =>
+                item.id === updated.id || (item.phone && item.phone === updated.phone)
+                  ? { ...item, ...updated }
+                  : item
+              )
+            )
+          }
           onBookForPatient={(pt) => {
             loadDoctors()
             setEditing({
               patient_name: pt.name || '',
-              phone: pt.phone || '',
+              patient_phone: pt.phone || '',
+              patient_email: pt.email || '',
               doctor: activeDoctors[0]?.name || '',
               date: todayInNairobi,
               time: '10:30',
@@ -887,6 +897,7 @@ export default function AdminDashboard({ tenant = 'default' }) {
         />
       ) : view === 'records' ? (
         <VisitsRecordsView
+          tenant={tenant}
           appointments={appointments}
           doctors={activeDoctors}
           onSelectAppointment={(ap) => setInspectedAppointment(ap)}
@@ -912,6 +923,7 @@ export default function AdminDashboard({ tenant = 'default' }) {
             loadDoctors()
             setEditing({
               patient_name: draft.patient_name || '',
+              patient_phone: draft.phone || '',
               doctor: draft.doctor || '',
               date: draft.date || todayInNairobi,
               time: draft.time || '10:30',
@@ -922,6 +934,7 @@ export default function AdminDashboard({ tenant = 'default' }) {
         />
       ) : view === 'analytics' ? (
         <ReportsAnalyticsView
+          tenant={tenant}
           appointments={appointments}
           doctors={activeDoctors}
           patients={patients}
@@ -1086,6 +1099,7 @@ export default function AdminDashboard({ tenant = 'default' }) {
       />
 
       <DoctorDetailDrawer
+        tenant={tenant}
         doctor={inspectedDoctor}
         appointments={appointments}
         onClose={() => setInspectedDoctor(null)}
@@ -1217,6 +1231,25 @@ export default function AdminDashboard({ tenant = 'default' }) {
                 {!loadingSlots && editing.doctor && editing.date && availableSlots.length === 0 && (
                   <span className="text-[10px] text-amber-600">No free slots on this date</span>
                 )}
+              </L>
+
+              <L label="Patient Phone">
+                <input
+                  className="border border-[#E6E7EB] rounded-xl p-2 w-full text-sm focus:border-[#304BFF] focus:outline-none"
+                  value={editing.patient_phone || editing.phone || ''}
+                  onChange={(e) => setEditing({ ...editing, patient_phone: e.target.value })}
+                  placeholder="+254 712 345 678"
+                />
+              </L>
+
+              <L label="Patient Email">
+                <input
+                  type="email"
+                  className="border border-[#E6E7EB] rounded-xl p-2 w-full text-sm focus:border-[#304BFF] focus:outline-none"
+                  value={editing.patient_email || editing.email || ''}
+                  onChange={(e) => setEditing({ ...editing, patient_email: e.target.value })}
+                  placeholder="patient@example.com"
+                />
               </L>
 
               <L label="Reason" className="col-span-2">

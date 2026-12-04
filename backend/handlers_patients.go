@@ -16,6 +16,10 @@ type PatientDirectoryItem struct {
 	Name              string    `json:"name"`
 	Phone             string    `json:"phone"`
 	Email             string    `json:"email,omitempty"`
+	Gender            string    `json:"gender,omitempty"`
+	DOB               string    `json:"dob,omitempty"`
+	BloodType         string    `json:"blood_type,omitempty"`
+	Insurance         string    `json:"insurance,omitempty"`
 	ChatwootContactID *int      `json:"chatwoot_contact_id,omitempty"`
 	AppointmentCount  int       `json:"appointment_count"`
 	LastVisit         string    `json:"last_visit,omitempty"`
@@ -53,6 +57,10 @@ func listPatientsHandler(c *fiber.Ctx) error {
 			Name:              p.Name,
 			Phone:             p.Phone,
 			Email:             p.Email,
+			Gender:            p.Gender,
+			DOB:               p.DOB,
+			BloodType:         p.BloodType,
+			Insurance:         p.Insurance,
 			ChatwootContactID: p.ChatwootContactID,
 			Source:            "directory",
 			CreatedAt:         p.CreatedAt,
@@ -106,7 +114,8 @@ func listPatientsHandler(c *fiber.Ctx) error {
 			if strings.Contains(strings.ToLower(item.Name), search) ||
 				strings.Contains(strings.ToLower(item.Phone), search) ||
 				strings.Contains(strings.ToLower(item.Email), search) ||
-				strings.Contains(fmt.Sprintf("p-%d", item.ID), search) {
+				strings.Contains(fmt.Sprintf("p-%d", item.ID), search) ||
+				strings.Contains(fmt.Sprintf("bk-%d", 1040+(item.ID%8900)), search) {
 				filtered = append(filtered, item)
 			}
 		}
@@ -127,25 +136,32 @@ func createPatientHandler(c *fiber.Ctx) error {
 	}
 
 	var req struct {
-		Name  string `json:"name"`
-		Phone string `json:"phone"`
-		Email string `json:"email"`
+		Name      string `json:"name"`
+		Phone     string `json:"phone"`
+		Email     string `json:"email"`
+		Gender    string `json:"gender"`
+		DOB       string `json:"dob"`
+		BloodType string `json:"blood_type"`
+		Insurance string `json:"insurance"`
 	}
 	if err := c.BodyParser(&req); err != nil {
 		return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "invalid request body")
 	}
 	name := strings.TrimSpace(req.Name)
 	phone := strings.TrimSpace(req.Phone)
-	email := strings.TrimSpace(req.Email)
 	if name == "" || phone == "" {
 		return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "patient name and phone are required")
 	}
 
 	patient := Patient{
-		TenantID: tenantID,
-		Name:     name,
-		Phone:    phone,
-		Email:    email,
+		TenantID:  tenantID,
+		Name:      name,
+		Phone:     phone,
+		Email:     strings.TrimSpace(req.Email),
+		Gender:    strings.TrimSpace(req.Gender),
+		DOB:       strings.TrimSpace(req.DOB),
+		BloodType: strings.TrimSpace(req.BloodType),
+		Insurance: strings.TrimSpace(req.Insurance),
 	}
 	if err := db.Create(&patient).Error; err != nil {
 		return sendError(c, fiber.StatusInternalServerError, ErrCodeServerError, "failed to create patient")
@@ -168,9 +184,13 @@ func patchPatientHandler(c *fiber.Ctx) error {
 	}
 
 	var req struct {
-		Name  *string `json:"name"`
-		Phone *string `json:"phone"`
-		Email *string `json:"email"`
+		Name      *string `json:"name"`
+		Phone     *string `json:"phone"`
+		Email     *string `json:"email"`
+		Gender    *string `json:"gender"`
+		DOB       *string `json:"dob"`
+		BloodType *string `json:"blood_type"`
+		Insurance *string `json:"insurance"`
 	}
 	if err := c.BodyParser(&req); err != nil {
 		return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "invalid request body")
@@ -183,6 +203,18 @@ func patchPatientHandler(c *fiber.Ctx) error {
 	}
 	if req.Email != nil {
 		patient.Email = strings.TrimSpace(*req.Email)
+	}
+	if req.Gender != nil {
+		patient.Gender = strings.TrimSpace(*req.Gender)
+	}
+	if req.DOB != nil {
+		patient.DOB = strings.TrimSpace(*req.DOB)
+	}
+	if req.BloodType != nil {
+		patient.BloodType = strings.TrimSpace(*req.BloodType)
+	}
+	if req.Insurance != nil {
+		patient.Insurance = strings.TrimSpace(*req.Insurance)
 	}
 	if err := db.Save(&patient).Error; err != nil {
 		return sendError(c, fiber.StatusInternalServerError, ErrCodeServerError, "failed to update patient")

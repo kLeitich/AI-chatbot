@@ -1,11 +1,68 @@
 "use client"
 
-import { Calendar, Clock, DollarSign, MapPin, Stethoscope, X } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { Calendar, CalendarOff, Clock, DollarSign, MapPin, Plus, Stethoscope, Trash2, X } from 'lucide-react'
+import { clinicApi } from '../../services/clinicApi'
 
-export default function DoctorDetailDrawer({ doctor, appointments = [], onClose, onBookWithDoctor }) {
+export default function DoctorDetailDrawer({ tenant, doctor, appointments = [], onClose, onBookWithDoctor }) {
+  const [timeOffList, setTimeOffList] = useState([])
+  const [newOffDate, setNewOffDate] = useState('')
+  const [newOffReason, setNewOffReason] = useState('')
+  const [savingOff, setSavingOff] = useState(false)
+
+  const doctorId = doctor?.id
+
+  useEffect(() => {
+    if (!tenant || !doctorId) {
+      setTimeOffList([])
+      return
+    }
+    let cancelled = false
+    clinicApi
+      .listDoctorTimeOff(tenant, doctorId)
+      .then((rows) => {
+        if (!cancelled) setTimeOffList(rows)
+      })
+      .catch(() => {
+        if (!cancelled) setTimeOffList([])
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [tenant, doctorId])
+
   if (!doctor) return null
 
   const doctorAppts = appointments.filter((a) => a.doctor === doctor.name).slice(0, 5)
+  const blockedDates = new Set(timeOffList.map((t) => t.date))
+
+  const handleAddTimeOff = async (e) => {
+    e.preventDefault()
+    if (!newOffDate) return
+    setSavingOff(true)
+    try {
+      const created = await clinicApi.createDoctorTimeOff(tenant, doctor.id, {
+        date: newOffDate,
+        reason: newOffReason.trim() || 'Leave / Unavailable',
+      })
+      setTimeOffList((prev) => [...prev, created])
+      setNewOffDate('')
+      setNewOffReason('')
+    } catch {
+      // ignore validation/network issue quietly
+    } finally {
+      setSavingOff(false)
+    }
+  }
+
+  const handleDeleteTimeOff = async (offId) => {
+    try {
+      await clinicApi.deleteDoctorTimeOff(tenant, doctor.id, offId)
+      setTimeOffList((prev) => prev.filter((item) => item.id !== offId))
+    } catch {
+      // ignore
+    }
+  }
 
   return (
     <div className="fixed inset-0 z-50 flex justify-end" role="dialog" aria-modal="true" aria-label="Doctor schedule details">
@@ -84,11 +141,11 @@ export default function DoctorDetailDrawer({ doctor, appointments = [], onClose,
             </div>
           </div>
 
-          {/* Monthly Availability Dot Grid (Image 4 #6 inspired) */}
+          {/* Monthly Availability Dot Grid + Blocked Dates */}
           <div className="rounded-2xl border border-[#E6E7EB] bg-[#F5F5F0] p-4 space-y-2.5">
             <div className="flex items-center justify-between text-xs">
-              <span className="font-bold text-[#171923]">Monthly Availability Matrix</span>
-              <span className="text-[11px] font-semibold text-emerald-700">Open Slots</span>
+              <span className="font-bold text-[#171923]">Next 28 Days Matrix</span>
+              <span className="text-[11px] font-semibold text-emerald-700">Open vs Off-Duty</span>
             </div>
             <div className="grid grid-cols-7 gap-2 text-center text-[10px] font-bold text-[#707582]">
               {['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'].map((d) => (
@@ -97,29 +154,88 @@ export default function DoctorDetailDrawer({ doctor, appointments = [], onClose,
             </div>
             <div className="grid grid-cols-7 gap-2">
               {Array.from({ length: 28 }, (_, idx) => {
-                const weekdayNames = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
-                const dayName = weekdayNames[idx % 7]
+                const dt = new Date()
+                dt.setDate(dt.getDate() + idx)
+                const iso = dt.toISOString().slice(0, 10)
+                const dayName = dt.toLocaleDateString('en-US', { weekday: 'short' })
                 const workDaysStr = doctor.work_days || 'Mon,Tue,Wed,Thu,Fri'
-                const available = workDaysStr.toLowerCase().includes(dayName.toLowerCase())
+                const available = workDaysStr.toLowerCase().includes(dayName.toLowerCase()) && !blockedDates.has(iso)
                 return (
                   <div
-                    key={idx}
-                    title={`${dayName} — ${available ? 'Available' : 'Off Duty'}`}
+                    key={iso}
+                    title={`${iso} (${dayName}) — ${blockedDates.has(iso) ? 'Blocked Leave' : available ? 'Available' : 'Off Duty'}`}
                     className={`h-6 rounded-lg flex items-center justify-center text-[10px] font-bold ${
-                      available
-                        ? 'bg-white border border-[#BECBFF] text-[#304BFF]'
-                        : 'bg-[#E6E7EB]/60 text-[#707582]/60'
+                      blockedDates.has(iso)
+                        ? 'bg-rose-100 border border-rose-200'
+                        : available
+                          ? 'bg-white border border-[#BECBFF] text-[#304BFF]'
+                          : 'bg-[#E6E7EB]/60 text-[#707582]/60'
                     }`}
                   >
                     <span
                       className={`h-2 w-2 rounded-full ${
-                        available ? 'bg-[#304BFF]' : 'bg-[#707582]/40'
+                        blockedDates.has(iso) ? 'bg-rose-500' : available ? 'bg-[#304BFF]' : 'bg-[#707582]/40'
                       }`}
                     />
                   </div>
                 )
               })}
             </div>
+          </div>
+
+          {/* Blocked Dates / Leave Manager */}
+          <div className="rounded-2xl border border-[#E6E7EB] bg-white p-4 space-y-3">
+            <div className="flex items-center gap-1.5 text-xs font-bold text-[#171923]">
+              <CalendarOff className="h-4 w-4 text-[#304BFF]" />
+              Blocked Leave Dates
+            </div>
+            <form onSubmit={handleAddTimeOff} className="flex gap-2">
+              <input
+                type="date"
+                required
+                value={newOffDate}
+                onChange={(e) => setNewOffDate(e.target.value)}
+                className="flex-1 rounded-lg border border-[#E6E7EB] px-2 py-1.5 text-xs focus:border-[#304BFF] focus:outline-none"
+              />
+              <input
+                type="text"
+                value={newOffReason}
+                onChange={(e) => setNewOffReason(e.target.value)}
+                placeholder="Reason"
+                className="w-28 rounded-lg border border-[#E6E7EB] px-2 py-1.5 text-xs focus:border-[#304BFF] focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={savingOff}
+                className="inline-flex items-center gap-1 rounded-lg bg-[#304BFF] px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-[#243CE0]"
+                aria-label="Block date"
+              >
+                <Plus className="h-3.5 w-3.5" />
+              </button>
+            </form>
+            {timeOffList.length > 0 && (
+              <div className="space-y-1.5">
+                {timeOffList.map((item) => (
+                  <div
+                    key={item.id}
+                    className="flex items-center justify-between rounded-lg bg-[#F5F5F0] px-2.5 py-1.5 text-xs"
+                  >
+                    <div>
+                      <span className="font-bold text-[#171923] tabular-nums">{item.date}</span>
+                      {item.reason && <span className="text-[#707582] ml-2">• {item.reason}</span>}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteTimeOff(item.id)}
+                      className="text-rose-600 hover:text-rose-800"
+                      aria-label="Unblock date"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
 
           <div>

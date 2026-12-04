@@ -451,6 +451,9 @@ func executeChatwootWebhookMessage(tenant Tenant, payload ChatwootWebhookPayload
 		return fiber.Map{"status": "error"}
 	}
 
+	appendChatMessage(tenant.ID, session.SessionID, "patient", messageText, payload.ID)
+	session.UnreadCount++
+
 	// If AI receptionist is disabled for this tenant or conversation is handed off to a human agent:
 	if !tenant.AIReceptionistEnabled || session.HumanHandover {
 		session.LastUserMessage = messageText
@@ -468,6 +471,7 @@ func executeChatwootWebhookMessage(tenant Tenant, payload ChatwootWebhookPayload
 		session.LastUserMessage = messageText
 		session.LastAIMessage = emergMsg
 		_ = db.Save(session).Error
+		appendChatMessage(tenant.ID, session.SessionID, "ai", emergMsg, 0)
 
 		_ = SendChatwootMessage(baseURL, apiToken, accountID, convID, emergMsg)
 		_ = SendChatwootPrivateNote(baseURL, apiToken, accountID, convID,
@@ -492,6 +496,7 @@ func executeChatwootWebhookMessage(tenant Tenant, payload ChatwootWebhookPayload
 			session.LastUserMessage = messageText
 			session.LastAIMessage = handoffMsg
 			_ = db.Save(session).Error
+			appendChatMessage(tenant.ID, session.SessionID, "ai", handoffMsg, 0)
 
 			_ = SendChatwootMessage(baseURL, apiToken, accountID, convID, handoffMsg)
 			_ = SendChatwootPrivateNote(baseURL, apiToken, accountID, convID,
@@ -510,6 +515,7 @@ func executeChatwootWebhookMessage(tenant Tenant, payload ChatwootWebhookPayload
 	session.LastUserMessage = messageText
 	if replyText != "" {
 		session.LastAIMessage = replyText
+		appendChatMessage(tenant.ID, session.SessionID, "ai", replyText, 0)
 	}
 	_ = db.Save(session).Error
 
@@ -607,6 +613,138 @@ func handoverChatwootSessionHandler(c *fiber.Ctx) error {
 		return sendError(c, fiber.StatusInternalServerError, ErrCodeServerError, "failed to switch session to human handover")
 	}
 
+	return c.JSON(session)
+}
+
+func appendChatMessage(tenantID uint, sessionID, sender, text string, extID int) {
+	if strings.TrimSpace(text) == "" || strings.TrimSpace(sessionID) == "" || db == nil {
+		return
+	}
+	msg := ChatMessage{
+		TenantID:          tenantID,
+		SessionID:         sessionID,
+		Sender:            sender,
+		Text:              strings.TrimSpace(text),
+		ExternalMessageID: extID,
+	}
+	_ = db.Create(&msg).Error
+}
+
+// listChatwootSessionMessagesHandler returns persisted multi-turn messages for a ChatSession.
+func listChatwootSessionMessagesHandler(c *fiber.Ctx) error {
+	tenantID, ok := c.Locals("tenant_id").(uint)
+	if !ok || tenantID == 0 {
+		return sendError(c, fiber.StatusUnauthorized, ErrCodeTokenExpired, "tenant not found in token")
+	}
+	sessionID := strings.TrimSpace(c.Params("sessionID"))
+	var session ChatSession
+	if err := db.Where("session_id = ? AND tenant_id = ?", sessionID, tenantID).First(&session).Error; err != nil {
+		return sendError(c, fiber.StatusNotFound, ErrCodeNotFound, "session not found")
+	}
+
+	var messages []ChatMessage
+	if err := db.Where("session_id = ? AND tenant_id = ?", sessionID, tenantID).Order("created_at ASC, id ASC").Find(&messages).Error; err != nil {
+		return sendError(c, fiber.StatusInternalServerError, ErrCodeServerError, "failed to load messages")
+	}
+	if len(messages) == 0 {
+		if strings.TrimSpace(session.LastUserMessage) != "" {
+			messages = append(messages, ChatMessage{
+				TenantID:  tenantID,
+				SessionID: sessionID,
+				Sender:    "patient",
+				Text:      session.LastUserMessage,
+				CreatedAt: session.UpdatedAt,
+			})
+		}
+		if strings.TrimSpace(session.LastAIMessage) != "" {
+			sender := "ai"
+			if session.HumanHandover {
+				sender = "human"
+			}
+			messages = append(messages, ChatMessage{
+				TenantID:  tenantID,
+				SessionID: sessionID,
+				Sender:    sender,
+				Text:      session.LastAIMessage,
+				CreatedAt: session.UpdatedAt,
+			})
+		}
+	}
+	return c.JSON(messages)
+}
+
+// replyChatwootSessionHandler persists a staff reply, switches session to human mode, clears unread, and forwards to Chatwoot if configured.
+func replyChatwootSessionHandler(c *fiber.Ctx) error {
+	tenantID, ok := c.Locals("tenant_id").(uint)
+	if !ok || tenantID == 0 {
+		return sendError(c, fiber.StatusUnauthorized, ErrCodeTokenExpired, "tenant not found in token")
+	}
+	sessionID := strings.TrimSpace(c.Params("sessionID"))
+	var session ChatSession
+	if err := db.Where("session_id = ? AND tenant_id = ?", sessionID, tenantID).First(&session).Error; err != nil {
+		return sendError(c, fiber.StatusNotFound, ErrCodeNotFound, "session not found")
+	}
+
+	var req struct {
+		Text string `json:"text"`
+	}
+	if err := c.BodyParser(&req); err != nil || strings.TrimSpace(req.Text) == "" {
+		return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "reply text is required")
+	}
+	replyText := strings.TrimSpace(req.Text)
+
+	msg := ChatMessage{
+		TenantID:  tenantID,
+		SessionID: session.SessionID,
+		Sender:    "human",
+		Text:      replyText,
+	}
+	if err := db.Create(&msg).Error; err != nil {
+		return sendError(c, fiber.StatusInternalServerError, ErrCodeServerError, "failed to store reply message")
+	}
+
+	session.HumanHandover = true
+	session.AIEnabled = false
+	session.UnreadCount = 0
+	session.LastAIMessage = replyText
+	_ = db.Save(&session).Error
+
+	dispatched := false
+	var tenant Tenant
+	if err := db.Where("id = ?", tenantID).First(&tenant).Error; err == nil && session.ChatwootConversationID > 0 {
+		baseURL := choose(tenant.ChatwootBaseURL, getEnv("CHATWOOT_BASE_URL", "https://app.chatwoot.com"))
+		apiToken := choose(tenant.ChatwootAPIToken, os.Getenv("CHATWOOT_API_TOKEN"))
+		accountID := session.ChatwootAccountID
+		if accountID == 0 {
+			accountID = tenant.ChatwootAccountID
+		}
+		if apiToken != "" && accountID > 0 {
+			if err := SendChatwootMessage(baseURL, apiToken, accountID, session.ChatwootConversationID, replyText); err == nil {
+				dispatched = true
+			}
+		}
+	}
+
+	return c.Status(fiber.StatusCreated).JSON(fiber.Map{
+		"message":    msg,
+		"session":    session,
+		"dispatched": dispatched,
+	})
+}
+
+// markChatwootSessionReadHandler resets unread_count to zero when opened by clinic staff.
+func markChatwootSessionReadHandler(c *fiber.Ctx) error {
+	tenantID, ok := c.Locals("tenant_id").(uint)
+	if !ok || tenantID == 0 {
+		return sendError(c, fiber.StatusUnauthorized, ErrCodeTokenExpired, "tenant not found in token")
+	}
+	sessionID := strings.TrimSpace(c.Params("sessionID"))
+	var session ChatSession
+	if err := db.Where("session_id = ? AND tenant_id = ?", sessionID, tenantID).First(&session).Error; err != nil {
+		return sendError(c, fiber.StatusNotFound, ErrCodeNotFound, "session not found")
+	}
+	session.UnreadCount = 0
+	_ = db.Save(&session).Error
 	return c.JSON(session)
 }
 

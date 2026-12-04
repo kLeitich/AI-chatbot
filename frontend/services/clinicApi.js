@@ -20,9 +20,81 @@ export const clinicApi = {
     return res.data
   },
 
+  async getPatientRecords(tenant, patientId) {
+    const res = await api.get(`/t/${tenant}/admin/patients/${patientId}/records`)
+    return res.data
+  },
+
+  async createPatientAllergy(tenant, patientId, payload) {
+    const res = await api.post(`/t/${tenant}/admin/patients/${patientId}/allergies`, payload)
+    return res.data
+  },
+
+  async updatePatientAllergy(tenant, patientId, allergyId, payload) {
+    const res = await api.patch(`/t/${tenant}/admin/patients/${patientId}/allergies/${allergyId}`, payload)
+    return res.data
+  },
+
+  async deletePatientAllergy(tenant, patientId, allergyId) {
+    const res = await api.delete(`/t/${tenant}/admin/patients/${patientId}/allergies/${allergyId}`)
+    return res.data
+  },
+
+  async createPatientPrescription(tenant, patientId, payload) {
+    const res = await api.post(`/t/${tenant}/admin/patients/${patientId}/prescriptions`, payload)
+    return res.data
+  },
+
+  async listVisits(tenant, params = {}) {
+    const res = await api.get(`/t/${tenant}/admin/visits`, { params })
+    return Array.isArray(res.data) ? res.data : []
+  },
+
+  async createVisit(tenant, payload) {
+    const res = await api.post(`/t/${tenant}/admin/visits`, payload)
+    return res.data
+  },
+
+  async updateVisit(tenant, visitId, payload) {
+    const res = await api.patch(`/t/${tenant}/admin/visits/${visitId}`, payload)
+    return res.data
+  },
+
+  async listDoctorTimeOff(tenant, doctorId) {
+    const res = await api.get(`/t/${tenant}/admin/doctors/${doctorId}/time-off`)
+    return Array.isArray(res.data) ? res.data : []
+  },
+
+  async createDoctorTimeOff(tenant, doctorId, payload) {
+    const res = await api.post(`/t/${tenant}/admin/doctors/${doctorId}/time-off`, payload)
+    return res.data
+  },
+
+  async deleteDoctorTimeOff(tenant, doctorId, offId) {
+    const res = await api.delete(`/t/${tenant}/admin/doctors/${doctorId}/time-off/${offId}`)
+    return res.data
+  },
+
   async listChatwootSessions(tenant) {
     const res = await api.get(`/t/${tenant}/admin/integrations/chatwoot/sessions`)
     return Array.isArray(res.data) ? res.data : []
+  },
+
+  async listChatwootMessages(tenant, sessionId) {
+    const res = await api.get(`/t/${tenant}/admin/integrations/chatwoot/sessions/${sessionId}/messages`)
+    return Array.isArray(res.data) ? res.data : []
+  },
+
+  async replyChatwootSession(tenant, sessionId, text) {
+    const res = await api.post(`/t/${tenant}/admin/integrations/chatwoot/sessions/${sessionId}/reply`, {
+      text,
+    })
+    return res.data
+  },
+
+  async markChatwootSessionRead(tenant, sessionId) {
+    const res = await api.post(`/t/${tenant}/admin/integrations/chatwoot/sessions/${sessionId}/read`)
+    return res.data
   },
 
   async resumeAISession(tenant, sessionId) {
@@ -47,6 +119,11 @@ export const clinicApi = {
 
   async updateAppointmentStatus(tenant, appointmentId, payload) {
     const res = await api.put(`/t/${tenant}/admin/appointments/${appointmentId}`, payload)
+    return res.data
+  },
+
+  async getAnalyticsSummary(tenant, range = '30d') {
+    const res = await api.get(`/t/${tenant}/admin/analytics/summary`, { params: { range } })
     return res.data
   },
 }

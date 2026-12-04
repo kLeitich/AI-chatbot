@@ -1,6 +1,6 @@
 "use client"
 
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   Activity,
   CalendarDays,
@@ -8,9 +8,11 @@ import {
   ClipboardCheck,
   FileText,
   Pill,
+  Plus,
   Stethoscope,
 } from 'lucide-react'
 import AppointmentStatusBadge from '../appointments/AppointmentStatusBadge'
+import { clinicApi } from '../../services/clinicApi'
 import { QUICK_SLOTS } from '../../mock-data/clinicalData'
 
 function buildUpcomingDays(count = 7) {
@@ -30,6 +32,7 @@ function buildUpcomingDays(count = 7) {
 }
 
 export default function VisitsRecordsView({
+  tenant,
   appointments = [],
   doctors = [],
   onSelectAppointment,
@@ -40,11 +43,38 @@ export default function VisitsRecordsView({
   const [selectedDay, setSelectedDay] = useState(days[0]?.iso || '')
   const [selectedDoctor, setSelectedDoctor] = useState(doctors[0]?.name || '')
   const [selectedSlot, setSelectedSlot] = useState('10:30')
+  const [dbVisits, setDbVisits] = useState([])
+  const [showRecordModal, setShowRecordModal] = useState(false)
+  const [visitForm, setVisitForm] = useState({
+    patient_name: '',
+    doctor: doctors[0]?.name || '',
+    diagnosis: '',
+    bp: '120/78 mmHg',
+    hr: '70 bpm',
+    temp: '36.7 °C',
+    spo2: '99%',
+    clinical_note: '',
+  })
+  const [savingVisit, setSavingVisit] = useState(false)
   const [checklist, setChecklist] = useState({
     fasting: true,
     meds: true,
     triage: false,
   })
+
+  useEffect(() => {
+    if (!tenant) return
+    let cancelled = false
+    clinicApi
+      .listVisits(tenant)
+      .then((rows) => {
+        if (!cancelled && Array.isArray(rows)) setDbVisits(rows)
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [tenant])
 
   const nextVisit = useMemo(() => {
     const active = appointments.filter((a) => a.status !== 'cancelled' && a.status !== 'completed')
@@ -52,17 +82,54 @@ export default function VisitsRecordsView({
   }, [appointments])
 
   const clinicalVisits = useMemo(() => {
+    if (dbVisits.length > 0) {
+      return dbVisits.map((v) => ({
+        ...v,
+        vitals: `${v.bp || '120/78 mmHg'} • ${v.hr || '70 bpm'} • ${v.temp || '36.7°C'}`,
+        rxSummary: v.diagnosis || v.clinical_note || 'Recorded Encounter',
+      }))
+    }
     return appointments.slice(0, 12).map((ap, idx) => ({
       ...ap,
       vitals: idx % 2 === 0 ? '118/76 mmHg • 68 bpm • 36.7°C' : '122/80 mmHg • 74 bpm • 36.8°C',
       diagnosis: ap.reason || 'General Preventive Consultation',
       rxSummary: idx % 2 === 0 ? 'Vitamin D3 2,000 IU QD' : 'Paracetamol 500mg PRN',
     }))
-  }, [appointments])
+  }, [dbVisits, appointments])
+
+  const handleSaveVisit = async (e) => {
+    e.preventDefault()
+    if (!visitForm.patient_name.trim()) return
+    setSavingVisit(true)
+    try {
+      const created = await clinicApi.createVisit(tenant, {
+        ...visitForm,
+        date: days[0]?.iso || new Date().toISOString().slice(0, 10),
+        time: new Date().toTimeString().slice(0, 5),
+        checklist_json: JSON.stringify(checklist),
+      })
+      setDbVisits((prev) => [created, ...prev])
+      setVisitForm({
+        patient_name: '',
+        doctor: doctors[0]?.name || '',
+        diagnosis: '',
+        bp: '120/78 mmHg',
+        hr: '70 bpm',
+        temp: '36.7 °C',
+        spo2: '99%',
+        clinical_note: '',
+      })
+      setShowRecordModal(false)
+    } catch {
+      setShowRecordModal(false)
+    } finally {
+      setSavingVisit(false)
+    }
+  }
 
   return (
     <div className="space-y-6" data-testid="visits-records-view">
-      {/* KURATO Visits Split Header: Next Visit Countdown & Checklist + 2-Week Book Slot Grid */}
+      {/* Split Header: Next Visit Countdown & Checklist + Follow-up Slot Grid */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
         <div className="xl:col-span-5 rounded-2xl border border-[#E6E7EB] bg-white p-5 sm:p-6 shadow-card space-y-5">
           <div className="flex items-start justify-between gap-3">
@@ -198,12 +265,24 @@ export default function VisitsRecordsView({
 
       {/* Encounter & Medical Records Table */}
       <div className="rounded-2xl border border-[#E6E7EB] bg-white shadow-card overflow-hidden">
-        <div className="flex items-center justify-between border-b border-[#E6E7EB] px-5 py-4">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E6E7EB] px-5 py-4">
           <div className="flex items-center gap-2">
             <FileText className="h-4 w-4 text-[#304BFF]" />
-            <h3 className="text-sm font-bold text-[#171923]">Recent Clinical Encounters & Vitals</h3>
+            <h3 className="text-sm font-bold text-[#171923]">Recent Clinical Encounters &amp; Vitals</h3>
           </div>
-          <span className="text-xs font-medium text-[#707582]">{clinicalVisits.length} encounters</span>
+          <div className="flex items-center gap-3">
+            <span className="text-xs font-medium text-[#707582]">{clinicalVisits.length} encounters</span>
+            {canCreateAppointment && (
+              <button
+                type="button"
+                onClick={() => setShowRecordModal(true)}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[#304BFF] hover:bg-[#243CE0] px-3 py-1.5 text-xs font-semibold text-white"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Record Visit &amp; Vitals
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="divide-y divide-[#E6E7EB]">
@@ -213,13 +292,13 @@ export default function VisitsRecordsView({
             clinicalVisits.map((visit) => (
               <div
                 key={visit.id}
-                onClick={() => onSelectAppointment?.(visit)}
+                onClick={() => !visit.clinical_note && onSelectAppointment?.(visit)}
                 className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 px-5 py-4 hover:bg-[#F5F5F0]/70 cursor-pointer transition-colors"
               >
                 <div className="space-y-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="text-sm font-bold text-[#171923]">{visit.patient_name}</span>
-                    <AppointmentStatusBadge status={visit.status} size="xs" />
+                    {visit.status && <AppointmentStatusBadge status={visit.status} size="xs" />}
                   </div>
                   <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[#707582]">
                     <span className="inline-flex items-center gap-1">
@@ -244,6 +323,106 @@ export default function VisitsRecordsView({
           )}
         </div>
       </div>
+
+      {/* Record Clinical Visit & Vitals Modal */}
+      {showRecordModal && (
+        <div className="fixed inset-0 z-50 grid place-items-center bg-[#171923]/45 p-4">
+          <form
+            onSubmit={handleSaveVisit}
+            className="w-full max-w-lg rounded-2xl border border-[#E6E7EB] bg-white p-6 shadow-elevated space-y-4"
+          >
+            <h3 className="text-lg font-bold text-[#171923]">Record Clinical Visit &amp; Vitals</h3>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-[#171923] mb-1">Patient Name</label>
+                <input
+                  required
+                  value={visitForm.patient_name}
+                  onChange={(e) => setVisitForm({ ...visitForm, patient_name: e.target.value })}
+                  placeholder="Amara Okafor"
+                  className="w-full rounded-xl border border-[#E6E7EB] px-3 py-2 text-sm focus:border-[#304BFF] focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-[#171923] mb-1">Doctor</label>
+                <input
+                  value={visitForm.doctor}
+                  onChange={(e) => setVisitForm({ ...visitForm, doctor: e.target.value })}
+                  placeholder="Dr. Sarah Jenkins"
+                  className="w-full rounded-xl border border-[#E6E7EB] px-3 py-2 text-sm focus:border-[#304BFF] focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-[#171923] mb-1">Blood Pressure</label>
+                <input
+                  value={visitForm.bp}
+                  onChange={(e) => setVisitForm({ ...visitForm, bp: e.target.value })}
+                  className="w-full rounded-xl border border-[#E6E7EB] px-3 py-2 text-sm focus:border-[#304BFF] focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-[#171923] mb-1">Heart Rate</label>
+                <input
+                  value={visitForm.hr}
+                  onChange={(e) => setVisitForm({ ...visitForm, hr: e.target.value })}
+                  className="w-full rounded-xl border border-[#E6E7EB] px-3 py-2 text-sm focus:border-[#304BFF] focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-[#171923] mb-1">Temperature</label>
+                <input
+                  value={visitForm.temp}
+                  onChange={(e) => setVisitForm({ ...visitForm, temp: e.target.value })}
+                  className="w-full rounded-xl border border-[#E6E7EB] px-3 py-2 text-sm focus:border-[#304BFF] focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-[#171923] mb-1">SpO₂</label>
+                <input
+                  value={visitForm.spo2}
+                  onChange={(e) => setVisitForm({ ...visitForm, spo2: e.target.value })}
+                  className="w-full rounded-xl border border-[#E6E7EB] px-3 py-2 text-sm focus:border-[#304BFF] focus:outline-none"
+                />
+              </div>
+              <div className="col-span-2">
+                <label className="block text-xs font-semibold text-[#171923] mb-1">Diagnosis</label>
+                <input
+                  value={visitForm.diagnosis}
+                  onChange={(e) => setVisitForm({ ...visitForm, diagnosis: e.target.value })}
+                  placeholder="Primary clinical diagnosis"
+                  className="w-full rounded-xl border border-[#E6E7EB] px-3 py-2 text-sm focus:border-[#304BFF] focus:outline-none"
+                />
+              </div>
+              <div className="col-span-2">
+                <label className="block text-xs font-semibold text-[#171923] mb-1">Clinical Notes</label>
+                <textarea
+                  rows={2}
+                  value={visitForm.clinical_note}
+                  onChange={(e) => setVisitForm({ ...visitForm, clinical_note: e.target.value })}
+                  placeholder="Symptoms, examination findings, and care plan"
+                  className="w-full rounded-xl border border-[#E6E7EB] px-3 py-2 text-sm focus:border-[#304BFF] focus:outline-none"
+                />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowRecordModal(false)}
+                className="rounded-xl border border-[#E6E7EB] px-4 py-2 text-xs font-semibold text-[#171923]"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingVisit}
+                className="rounded-xl bg-[#304BFF] px-4 py-2 text-xs font-semibold text-white hover:bg-[#243CE0]"
+              >
+                {savingVisit ? 'Saving...' : 'Save Encounter'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   )
 }

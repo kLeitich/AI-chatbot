@@ -58,8 +58,10 @@ export default function AIConversationsInbox({
   const [search, setSearch] = useState('')
   const [localDemoSessions, setLocalDemoSessions] = useState(DEMO_CONVERSATIONS)
   const [customReplies, setCustomReplies] = useState({})
+  const [liveMessagesMap, setLiveMessagesMap] = useState({})
   const [composerText, setComposerText] = useState('')
   const [busySessionId, setBusySessionId] = useState(null)
+  const [sendingReply, setSendingReply] = useState(false)
   const [selectedSlot, setSelectedSlot] = useState('')
 
   const usingDemo = liveSessions.length === 0
@@ -74,6 +76,23 @@ export default function AIConversationsInbox({
       setSelectedId(sessions[0].session_id)
     }
   }, [sessions, selectedId])
+
+  useEffect(() => {
+    if (usingDemo || !tenant || !selectedId) return
+    let cancelled = false
+    clinicApi
+      .listChatwootMessages(tenant, selectedId)
+      .then((msgs) => {
+        if (!cancelled && Array.isArray(msgs) && msgs.length > 0) {
+          setLiveMessagesMap((prev) => ({ ...prev, [selectedId]: msgs }))
+        }
+      })
+      .catch(() => {})
+    clinicApi.markChatwootSessionRead(tenant, selectedId).catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [usingDemo, tenant, selectedId])
 
   const filteredSessions = useMemo(() => {
     const q = search.trim().toLowerCase()
@@ -97,10 +116,16 @@ export default function AIConversationsInbox({
 
   const activeMessages = useMemo(() => {
     if (!activeSession) return []
-    const base = buildThreadMessages(activeSession)
+    const dbMsgs = liveMessagesMap[activeSession.session_id]
+    const base = Array.isArray(dbMsgs) && dbMsgs.length > 0 ? dbMsgs.map((m) => ({
+      id: m.id,
+      sender: m.sender,
+      text: m.text,
+      time: m.created_at ? new Date(m.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Now',
+    })) : buildThreadMessages(activeSession)
     const extra = customReplies[activeSession.session_id] || []
     return [...base, ...extra]
-  }, [activeSession, customReplies])
+  }, [activeSession, liveMessagesMap, customReplies])
 
   const handleToggleHandover = async (session) => {
     const isCurrentlyHandover = !!session.human_handover
@@ -136,20 +161,64 @@ export default function AIConversationsInbox({
     }
   }
 
-  const handleSendReply = (e) => {
+  const handleSendReply = async (e) => {
     e.preventDefault()
-    if (!activeSession || !composerText.trim()) return
-    const msg = {
-      id: `reply-${Date.now()}`,
-      sender: 'human',
-      text: composerText.trim(),
-      time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-    }
-    setCustomReplies((prev) => ({
-      ...prev,
-      [activeSession.session_id]: [...(prev[activeSession.session_id] || []), msg],
-    }))
+    if (!activeSession || !composerText.trim() || sendingReply) return
+    const text = composerText.trim()
     setComposerText('')
+
+    if (usingDemo) {
+      const msg = {
+        id: `reply-${Date.now()}`,
+        sender: 'human',
+        text,
+        time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      }
+      setCustomReplies((prev) => ({
+        ...prev,
+        [activeSession.session_id]: [...(prev[activeSession.session_id] || []), msg],
+      }))
+      return
+    }
+
+    setSendingReply(true)
+    try {
+      const res = await clinicApi.replyChatwootSession(tenant, activeSession.session_id, text)
+      const savedMsg = res?.message
+      const updatedSess = res?.session
+      const uiMsg = {
+        id: savedMsg?.id || `reply-${Date.now()}`,
+        sender: savedMsg?.sender || 'human',
+        text: savedMsg?.text || text,
+        time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      }
+      setCustomReplies((prev) => ({
+        ...prev,
+        [activeSession.session_id]: [...(prev[activeSession.session_id] || []), uiMsg],
+      }))
+      if (updatedSess) {
+        onSessionsChange?.(
+          liveSessions.map((item) =>
+            item.session_id === activeSession.session_id ? updatedSess : item
+          )
+        )
+      }
+    } catch {
+      setCustomReplies((prev) => ({
+        ...prev,
+        [activeSession.session_id]: [
+          ...(prev[activeSession.session_id] || []),
+          {
+            id: `reply-${Date.now()}`,
+            sender: 'human',
+            text,
+            time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          },
+        ],
+      }))
+    } finally {
+      setSendingReply(false)
+    }
   }
 
   const handleSuggestReply = () => {

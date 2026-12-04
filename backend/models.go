@@ -185,6 +185,10 @@ type Patient struct {
 	Name              string    `gorm:"size:255;not null" json:"name"`
 	Phone             string    `gorm:"index:idx_patient_phone_tenant;size:50;not null" json:"phone"`
 	Email             string    `gorm:"size:255" json:"email,omitempty"`
+	Gender            string    `gorm:"size:32" json:"gender,omitempty"`
+	DOB               string    `gorm:"size:20" json:"dob,omitempty"`
+	BloodType         string    `gorm:"size:12" json:"blood_type,omitempty"`
+	Insurance         string    `gorm:"size:120" json:"insurance,omitempty"`
 	ChatwootContactID *int      `gorm:"index" json:"chatwoot_contact_id,omitempty"`
 	CreatedAt         time.Time `json:"created_at"`
 	UpdatedAt         time.Time `json:"updated_at"`
@@ -221,6 +225,7 @@ type ChatSession struct {
 	LastUserMessage        string    `gorm:"type:text" json:"last_user_message,omitempty"`
 	LastAIMessage          string    `gorm:"type:text" json:"last_ai_message,omitempty"`
 	LastProcessedMessageID int       `json:"last_processed_message_id,omitempty"`
+	UnreadCount            int       `gorm:"default:0" json:"unread_count"`
 	UpdatedAt              time.Time `json:"updated_at"`
 	CreatedAt              time.Time `json:"created_at"`
 }
@@ -298,4 +303,78 @@ type ConversationState struct {
 	AwaitingConfirmation  bool
 	Expecting             string // "name" | "doctor" | "date" | "time" | "reason" | ""
 	UpdatedAt             time.Time
+}
+
+// PatientAllergy stores clinically documented or patient-reported allergies.
+type PatientAllergy struct {
+	ID           uint      `gorm:"primaryKey" json:"id"`
+	TenantID     uint      `gorm:"index;not null" json:"tenant_id"`
+	PatientID    uint      `gorm:"index;not null" json:"patient_id"`
+	Allergen     string    `gorm:"size:255;not null" json:"allergen"`
+	Reaction     string    `gorm:"size:500" json:"reaction"`
+	Severity     string    `gorm:"size:32;default:'Moderate'" json:"severity"`
+	Verified     bool      `gorm:"default:false" json:"verified"`
+	DocumentedBy string    `gorm:"size:255" json:"documented_by,omitempty"`
+	RecordedAt   string    `gorm:"size:20" json:"recorded_at"`
+	CreatedAt    time.Time `json:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at"`
+}
+
+// PatientPrescription tracks medications prescribed to a clinic patient.
+type PatientPrescription struct {
+	ID          uint      `gorm:"primaryKey" json:"id"`
+	TenantID    uint      `gorm:"index;not null" json:"tenant_id"`
+	PatientID   uint      `gorm:"index;not null" json:"patient_id"`
+	Medication  string    `gorm:"size:255;not null" json:"medication"`
+	Dosage      string    `gorm:"size:255" json:"dosage"`
+	Prescriber  string    `gorm:"size:255" json:"prescriber"`
+	IssuedAt    string    `gorm:"size:20" json:"issued_at"`
+	RefillsLeft int       `gorm:"default:0" json:"refills_left"`
+	Status      string    `gorm:"size:40;default:'Active'" json:"status"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
+}
+
+// VisitRecord captures clinical encounters, vitals, diagnoses, notes, and visit prep checklists.
+type VisitRecord struct {
+	ID            uint      `gorm:"primaryKey" json:"id"`
+	TenantID      uint      `gorm:"index;not null" json:"tenant_id"`
+	PatientID     *uint     `gorm:"index" json:"patient_id,omitempty"`
+	PatientName   string    `gorm:"size:255" json:"patient_name"`
+	AppointmentID *uint     `gorm:"index" json:"appointment_id,omitempty"`
+	Doctor        string    `gorm:"size:255" json:"doctor"`
+	BranchName    string    `gorm:"size:255" json:"branch_name,omitempty"`
+	Date          string    `gorm:"size:20" json:"date"`
+	Time          string    `gorm:"size:10" json:"time"`
+	Diagnosis     string    `gorm:"size:500" json:"diagnosis"`
+	BloodPressure string    `gorm:"size:40" json:"bp,omitempty"`
+	HeartRate     string    `gorm:"size:40" json:"hr,omitempty"`
+	Temperature   string    `gorm:"size:40" json:"temp,omitempty"`
+	SpO2          string    `gorm:"size:40" json:"spo2,omitempty"`
+	FastingGlucose string   `gorm:"size:40" json:"fast_glucose,omitempty"`
+	ClinicalNote  string    `gorm:"type:text" json:"clinical_note"`
+	ChecklistJSON string    `gorm:"type:text" json:"checklist_json,omitempty"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
+}
+
+// DoctorTimeOff stores date-specific blocked days / leave for doctors.
+type DoctorTimeOff struct {
+	ID        uint      `gorm:"primaryKey" json:"id"`
+	TenantID  uint      `gorm:"index;not null" json:"tenant_id"`
+	DoctorID  uint      `gorm:"index;not null" json:"doctor_id"`
+	Date      string    `gorm:"size:20;index;not null" json:"date"`
+	Reason    string    `gorm:"size:255" json:"reason,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// ChatMessage persists full multi-turn WhatsApp/Chatwoot messages per ChatSession.
+type ChatMessage struct {
+	ID                uint      `gorm:"primaryKey" json:"id"`
+	TenantID          uint      `gorm:"index;not null" json:"tenant_id"`
+	SessionID         string    `gorm:"index;size:120;not null" json:"session_id"`
+	Sender            string    `gorm:"size:20;not null" json:"sender"` // "patient" | "ai" | "human"
+	Text              string    `gorm:"type:text;not null" json:"text"`
+	ExternalMessageID int       `gorm:"index" json:"external_message_id,omitempty"`
+	CreatedAt         time.Time `json:"created_at"`
 }

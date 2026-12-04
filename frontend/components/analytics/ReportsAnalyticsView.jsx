@@ -1,6 +1,6 @@
 "use client"
 
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   BarChart3,
   Bot,
@@ -10,6 +10,7 @@ import {
   TrendingUp,
   Users,
 } from 'lucide-react'
+import { clinicApi } from '../../services/clinicApi'
 
 function buildSmoothPath(points, width, height, maxY) {
   if (!points.length) return ''
@@ -30,14 +31,48 @@ function buildSmoothPath(points, width, height, maxY) {
 }
 
 export default function ReportsAnalyticsView({
+  tenant,
   appointments = [],
   doctors = [],
   patients = [],
   sessions = [],
 }) {
   const [range, setRange] = useState('30d')
+  const [serverSummary, setServerSummary] = useState(null)
+
+  useEffect(() => {
+    if (!tenant) return
+    let cancelled = false
+    clinicApi
+      .getAnalyticsSummary(tenant, range)
+      .then((res) => {
+        if (!cancelled && res && typeof res === 'object' && Array.isArray(res.total_series)) {
+          setServerSummary(res)
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setServerSummary(null)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [tenant, range])
 
   const stats = useMemo(() => {
+    if (serverSummary) {
+      return {
+        total: serverSummary.total ?? appointments.length,
+        completed: serverSummary.completed ?? 0,
+        confirmed: serverSummary.confirmed ?? 0,
+        cancelled: serverSummary.cancelled ?? 0,
+        noShow: serverSummary.no_show ?? 0,
+        completionRate: serverSummary.completion_rate ?? 0,
+        aiConversionRate: serverSummary.ai_conversion_rate ?? 0,
+        patientCount: serverSummary.patient_count ?? patients.length,
+        sessionCount: serverSummary.session_count ?? sessions.length,
+      }
+    }
+
     const total = appointments.length
     const completed = appointments.filter((a) => a.status === 'completed').length
     const confirmed = appointments.filter((a) => a.status === 'confirmed').length
@@ -65,27 +100,37 @@ export default function ReportsAnalyticsView({
       confirmed,
       cancelled,
       noShow,
-      aiBookings,
       completionRate,
       aiConversionRate,
+      patientCount: patients.length,
+      sessionCount: sessions.length,
     }
-  }, [appointments, sessions])
+  }, [serverSummary, appointments, patients.length, sessions])
 
-  // Smooth Dual-Series Trend Chart Data (Total vs Completed, matching Image 4 #7)
   const chartData = useMemo(() => {
     const totalPts =
-      range === '7d'
-        ? [14, 19, 17, 23, 26, 21, 28 + stats.total]
-        : range === '90d'
-          ? [65, 82, 91, 108, 124, 142 + stats.total]
-          : [32, 41, 38, 49, 54, 62 + stats.total]
-    const completedPts = totalPts.map((v, i) => Math.max(Math.round(v * (0.84 + (i % 2) * 0.04)), 1))
+      serverSummary?.total_series?.length > 0
+        ? serverSummary.total_series
+        : range === '7d'
+          ? [14, 19, 17, 23, 26, 21, 28 + stats.total]
+          : range === '90d'
+            ? [65, 82, 91, 108, 124, 142 + stats.total]
+            : [32, 41, 38, 49, 54, 62 + stats.total]
+
+    const completedPts =
+      serverSummary?.completed_series?.length > 0
+        ? serverSummary.completed_series
+        : totalPts.map((v, i) => Math.max(Math.round(v * (0.84 + (i % 2) * 0.04)), 1))
+
     const labels =
-      range === '7d'
-        ? ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
-        : range === '90d'
-          ? ['Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
-          : ['W1', 'W2', 'W3', 'W4', 'W5', 'W6']
+      serverSummary?.labels?.length > 0
+        ? serverSummary.labels
+        : range === '7d'
+          ? ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
+          : range === '90d'
+            ? ['Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+            : ['W1', 'W2', 'W3', 'W4', 'W5', 'W6']
+
     const maxY = Math.max(...totalPts, 10)
     const width = 520
     const height = 160
@@ -101,32 +146,40 @@ export default function ReportsAnalyticsView({
       width,
       height,
     }
-  }, [range, stats.total])
+  }, [serverSummary, range, stats.total])
 
-  // Booking Sources Donut Breakdown (Image 4 #7)
   const bookingSources = useMemo(() => {
-    const whatsapp = appointments.filter((a) =>
-      String(a.source || '').toLowerCase().includes('whatsapp')
-    ).length
-    const portal = appointments.filter((a) =>
-      String(a.source || '').toLowerCase().includes('web') ||
-      String(a.source || '').toLowerCase().includes('portal') ||
-      String(a.source || '').toLowerCase().includes('widget')
-    ).length
-    const walkin = Math.max(appointments.length - whatsapp - portal, 0)
-    const sum = whatsapp + portal + walkin
     const raw =
-      sum > 0
-        ? [
-            { name: 'WhatsApp AI', pct: Math.round((whatsapp / sum) * 100), color: '#304BFF' },
-            { name: 'Web Portal / Widget', pct: Math.round((portal / sum) * 100), color: '#D6FF3D' },
-            { name: 'Walk-in / Desk', pct: Math.max(0, 100 - Math.round((whatsapp / sum) * 100) - Math.round((portal / sum) * 100)), color: '#171923' },
-          ]
-        : [
-            { name: 'WhatsApp AI', pct: 62, color: '#304BFF' },
-            { name: 'Web Portal / Widget', pct: 28, color: '#D6FF3D' },
-            { name: 'Walk-in / Desk', pct: 10, color: '#171923' },
-          ]
+      serverSummary?.booking_sources?.length > 0
+        ? serverSummary.booking_sources
+        : (() => {
+            const whatsapp = appointments.filter((a) =>
+              String(a.source || '').toLowerCase().includes('whatsapp')
+            ).length
+            const portal = appointments.filter(
+              (a) =>
+                String(a.source || '').toLowerCase().includes('web') ||
+                String(a.source || '').toLowerCase().includes('portal') ||
+                String(a.source || '').toLowerCase().includes('widget')
+            ).length
+            const walkin = Math.max(appointments.length - whatsapp - portal, 0)
+            const sum = whatsapp + portal + walkin
+            return sum > 0
+              ? [
+                  { name: 'WhatsApp AI', pct: Math.round((whatsapp / sum) * 100), color: '#304BFF' },
+                  { name: 'Web Portal / Widget', pct: Math.round((portal / sum) * 100), color: '#D6FF3D' },
+                  {
+                    name: 'Walk-in / Desk',
+                    pct: Math.max(0, 100 - Math.round((whatsapp / sum) * 100) - Math.round((portal / sum) * 100)),
+                    color: '#171923',
+                  },
+                ]
+              : [
+                  { name: 'WhatsApp AI', pct: 62, color: '#304BFF' },
+                  { name: 'Web Portal / Widget', pct: 28, color: '#D6FF3D' },
+                  { name: 'Walk-in / Desk', pct: 10, color: '#171923' },
+                ]
+          })()
 
     const radius = 38
     const circ = 2 * Math.PI * radius
@@ -137,15 +190,24 @@ export default function ReportsAnalyticsView({
       offset += dash
       return seg
     })
-  }, [appointments])
+  }, [serverSummary, appointments])
 
   const doctorPerf = useMemo(() => {
+    if (serverSummary?.doctor_workload?.length > 0) {
+      return serverSummary.doctor_workload.map((d) => ({
+        id: d.doctor_id,
+        name: d.name,
+        specialty: d.specialty,
+        count: d.count,
+        done: d.done,
+      }))
+    }
     return doctors.map((doc) => {
       const docAppts = appointments.filter((a) => a.doctor === doc.name)
       const done = docAppts.filter((a) => a.status === 'completed' || a.status === 'confirmed').length
       return { ...doc, count: docAppts.length, done }
     })
-  }, [doctors, appointments])
+  }, [serverSummary, doctors, appointments])
 
   return (
     <div className="space-y-6" data-testid="reports-analytics-view">
@@ -216,7 +278,7 @@ export default function ReportsAnalyticsView({
             <span>Active Patients</span>
             <Users className="h-4 w-4 text-[#304BFF]" />
           </div>
-          <div className="mt-2 text-2xl font-bold text-[#171923] tabular-nums">{patients.length}</div>
+          <div className="mt-2 text-2xl font-bold text-[#171923] tabular-nums">{stats.patientCount}</div>
           <div className="mt-1 inline-flex items-center gap-1 text-[11px] font-semibold text-[#304BFF]">
             <TrendingUp className="h-3 w-3" /> Steady retention
           </div>
@@ -233,11 +295,11 @@ export default function ReportsAnalyticsView({
               WhatsApp AI
             </span>
           </div>
-          <div className="mt-1 text-[11px] text-[#707582]">{sessions.length} tracked AI threads</div>
+          <div className="mt-1 text-[11px] text-[#707582]">{stats.sessionCount} tracked AI threads</div>
         </div>
       </div>
 
-      {/* Main Analytics Charts Row (Smooth Area Chart + Donut Chart) */}
+      {/* Main Analytics Charts Row */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         <section className="lg:col-span-7 rounded-2xl border border-[#E6E7EB] bg-white p-5 shadow-card">
           <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
@@ -275,13 +337,7 @@ export default function ReportsAnalyticsView({
                 />
               ))}
               <path d={chartData.areaPath} fill="url(#analyticsAreaGrad)" />
-              <path
-                d={chartData.totalPath}
-                fill="none"
-                stroke="#304BFF"
-                strokeWidth="3"
-                strokeLinecap="round"
-              />
+              <path d={chartData.totalPath} fill="none" stroke="#304BFF" strokeWidth="3" strokeLinecap="round" />
               <path
                 d={chartData.completedPath}
                 fill="none"
@@ -294,7 +350,7 @@ export default function ReportsAnalyticsView({
                 const x = (idx / Math.max(chartData.labels.length - 1, 1)) * chartData.width
                 return (
                   <text
-                    key={lbl}
+                    key={`${lbl}-${idx}`}
                     x={idx === 0 ? 12 : idx === chartData.labels.length - 1 ? chartData.width - 14 : x}
                     y={chartData.height + 16}
                     textAnchor="middle"
@@ -310,7 +366,6 @@ export default function ReportsAnalyticsView({
           </div>
         </section>
 
-        {/* Booking Sources Donut + Doctor Utilization */}
         <section className="lg:col-span-5 space-y-5">
           <div className="rounded-2xl border border-[#E6E7EB] bg-white p-5 shadow-card">
             <h3 className="text-sm font-bold text-[#171923] mb-4">Booking Sources</h3>
@@ -341,10 +396,7 @@ export default function ReportsAnalyticsView({
                 {bookingSources.map((src) => (
                   <div key={src.name} className="flex items-center justify-between text-xs">
                     <span className="flex items-center gap-2 font-medium text-[#171923]">
-                      <span
-                        className="h-2.5 w-2.5 rounded-full"
-                        style={{ backgroundColor: src.color }}
-                      />
+                      <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: src.color }} />
                       {src.name}
                     </span>
                     <span className="font-bold text-[#171923] tabular-nums">{src.pct}%</span>
