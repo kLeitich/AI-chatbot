@@ -42,8 +42,8 @@ function EmbedPageContent() {
   if (loading) {
     return (
       <div className="h-screen w-full flex items-center justify-center p-4 bg-white">
-        <div className="flex items-center gap-2 text-slate-500 font-medium text-xs">
-          <span className="w-2 h-2 bg-blue-600 rounded-full animate-bounce" />
+        <div className="flex items-center gap-2 text-[#707582] font-medium text-xs">
+          <span className="w-2 h-2 bg-[#304BFF] rounded-full animate-bounce" />
           Loading...
         </div>
       </div>
@@ -54,8 +54,8 @@ function EmbedPageContent() {
     return (
       <div className="h-screen w-full flex flex-col items-center justify-center p-6 text-center bg-white space-y-2">
         <div className="text-3xl" aria-hidden="true">🏥</div>
-        <h1 className="text-lg font-bold text-slate-800">Clinic not found</h1>
-        <p className="text-xs text-slate-500">The requested clinic link is unavailable.</p>
+        <h1 className="text-lg font-bold text-[#171923]">Clinic not found</h1>
+        <p className="text-xs text-[#707582]">The requested clinic link is unavailable.</p>
       </div>
     )
   }
@@ -64,14 +64,14 @@ function EmbedPageContent() {
     return (
       <div className="h-screen w-full flex flex-col items-center justify-center p-6 text-center bg-white space-y-3">
         <div className="text-3xl" aria-hidden="true">📅</div>
-        <h1 className="text-lg font-bold text-slate-800">Online booking is unavailable</h1>
-        <p className="text-xs text-slate-600 max-w-xs">
+        <h1 className="text-lg font-bold text-[#171923]">Online booking is unavailable</h1>
+        <p className="text-xs text-[#707582] max-w-xs">
           Online booking is currently disabled for {config?.name || 'this clinic'}.
         </p>
         {config?.emergency_number && (
           <a
             href={`tel:${config.emergency_number}`}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-red-600 hover:bg-red-700 text-white font-bold rounded-lg text-xs transition shadow-sm"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-red-600 hover:bg-red-700 text-white font-bold rounded-xl text-xs transition shadow-sm"
           >
             📞 Call {config.emergency_number}
           </a>

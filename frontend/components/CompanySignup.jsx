@@ -200,77 +200,97 @@ export default function CompanySignup() {
   }
 
   return (
-    <div className="min-h-screen grid place-items-center p-4 bg-gray-50">
-      <form onSubmit={handleSubmit} className="bg-white border rounded p-6 w-full max-w-md shadow space-y-4">
-        <h2 className="text-2xl font-semibold text-gray-900">Register Your Company</h2>
-        <p className="text-sm text-gray-600">Create an account to use the AI Doctor Appointment Chatbot</p>
+    <div className="min-h-screen grid place-items-center p-4 bg-[#F5F5F0]">
+      <form
+        onSubmit={handleSubmit}
+        className="bg-white border border-[#E6E7EB] rounded-2xl p-8 w-full max-w-md shadow-elevated space-y-5"
+      >
+        <div className="space-y-2 text-center">
+          <div className="inline-flex items-center justify-center w-12 h-12 rounded-2xl bg-[#304BFF] text-white shadow-sm mb-1">
+            <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
+              <path strokeLinecap="round" strokeLinejoin="round" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
+            </svg>
+          </div>
+          <h2 className="text-2xl font-bold text-[#171923]">Create your clinic</h2>
+          <p className="text-sm text-[#707582]">
+            Set up your Booka clinic workspace, scheduling, and WhatsApp booking desk
+          </p>
+        </div>
 
         <div>
-          <label className="block text-sm font-medium text-gray-700 mb-1">Company Name</label>
+          <label className="block text-xs font-semibold text-[#171923] mb-1">Clinic / Practice Name</label>
           <input
             type="text"
             name="company_name"
             value={formData.company_name}
             onChange={handleChange}
-            placeholder="Your Company Name"
-            className="w-full border rounded p-3 focus:outline-none focus:ring-2 focus:ring-blue-500"
+            placeholder="Your Clinic Name"
+            className="w-full border border-[#E6E7EB] bg-[#F5F5F0]/50 rounded-xl p-3 text-sm text-[#171923] focus:bg-white focus:outline-none focus:border-[#304BFF] focus:ring-2 focus:ring-[#304BFF]/15"
           />
         </div>
 
         <div>
-          <label className="block text-sm font-medium text-gray-700 mb-1">Admin Email</label>
+          <label className="block text-xs font-semibold text-[#171923] mb-1">Admin Email</label>
           <input
             type="email"
             name="admin_email"
             value={formData.admin_email}
             onChange={handleChange}
-            placeholder="admin@company.com"
-            className="w-full border rounded p-3 focus:outline-none focus:ring-2 focus:ring-blue-500"
+            placeholder="admin@clinic.com"
+            className="w-full border border-[#E6E7EB] bg-[#F5F5F0]/50 rounded-xl p-3 text-sm text-[#171923] focus:bg-white focus:outline-none focus:border-[#304BFF] focus:ring-2 focus:ring-[#304BFF]/15"
           />
         </div>
 
         <div>
-          <label className="block text-sm font-medium text-gray-700 mb-1">Password</label>
+          <label className="block text-xs font-semibold text-[#171923] mb-1">Password</label>
           <input
             type="password"
             name="admin_password"
             value={formData.admin_password}
             onChange={handleChange}
             placeholder="At least 10 characters"
-            className="w-full border rounded p-3 focus:outline-none focus:ring-2 focus:ring-blue-500"
+            className="w-full border border-[#E6E7EB] bg-[#F5F5F0]/50 rounded-xl p-3 text-sm text-[#171923] focus:bg-white focus:outline-none focus:border-[#304BFF] focus:ring-2 focus:ring-[#304BFF]/15"
           />
-          <p className="text-xs text-gray-500 mt-1">Must be at least 10 characters long.</p>
+          <p className="text-xs text-[#707582] mt-1">Must be at least 10 characters long.</p>
         </div>
 
         <div>
-          <label className="block text-sm font-medium text-gray-700 mb-1">Confirm Password</label>
+          <label className="block text-xs font-semibold text-[#171923] mb-1">Confirm Password</label>
           <input
             type="password"
             name="admin_password_confirm"
             value={formData.admin_password_confirm}
             onChange={handleChange}
             placeholder="Confirm your password"
-            className="w-full border rounded p-3 focus:outline-none focus:ring-2 focus:ring-blue-500"
+            className="w-full border border-[#E6E7EB] bg-[#F5F5F0]/50 rounded-xl p-3 text-sm text-[#171923] focus:bg-white focus:outline-none focus:border-[#304BFF] focus:ring-2 focus:ring-[#304BFF]/15"
           />
         </div>
 
-        {error && <p className="text-red-600 text-sm bg-red-50 p-3 rounded">{error}</p>}
-        {successMessage && <p className="text-green-600 text-sm bg-green-50 p-3 rounded">{successMessage}</p>}
+        {error && (
+          <div className="rounded-xl bg-rose-50 border border-rose-200 p-3 text-xs text-rose-700 font-medium">
+            {error}
+          </div>
+        )}
+        {successMessage && (
+          <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-3 text-xs text-emerald-700 font-medium">
+            {successMessage}
+          </div>
+        )}
 
         <button
           type="submit"
           disabled={loading}
-          className="w-full bg-blue-600 text-white rounded p-3 font-medium hover:bg-blue-700 disabled:opacity-60 disabled:cursor-not-allowed"
+          className="w-full bg-[#304BFF] text-white rounded-xl p-3 text-sm font-semibold hover:bg-[#243CE0] transition shadow-sm disabled:opacity-60 disabled:cursor-not-allowed"
         >
           {loading ? 'Creating Account...' : 'Create Account'}
         </button>
 
         <div className="relative my-2">
           <div className="absolute inset-0 flex items-center">
-            <div className="w-full border-t border-gray-200" />
+            <div className="w-full border-t border-[#E6E7EB]" />
           </div>
           <div className="relative flex justify-center text-xs uppercase">
-            <span className="bg-white px-2 text-gray-500 font-medium">Or continue with</span>
+            <span className="bg-white px-2 text-[#707582] font-medium">Or continue with</span>
           </div>
         </div>
 
@@ -278,7 +298,7 @@ export default function CompanySignup() {
           type="button"
           onClick={handleGoogleSignUp}
           disabled={loading}
-          className="w-full flex items-center justify-center gap-2 rounded-xl border border-gray-300 bg-white p-3 text-sm font-semibold text-gray-700 transition hover:bg-gray-50 shadow-sm disabled:opacity-60"
+          className="w-full flex items-center justify-center gap-2 rounded-xl border border-[#E6E7EB] bg-white p-3 text-sm font-semibold text-[#171923] transition hover:bg-[#F5F5F0] shadow-sm disabled:opacity-60"
         >
           <svg className="w-4 h-4" viewBox="0 0 24 24">
             <path
@@ -301,9 +321,9 @@ export default function CompanySignup() {
           Sign up with Google
         </button>
 
-        <div className="text-center text-sm text-gray-600">
+        <div className="text-center text-xs text-[#707582]">
           Already have an account?{' '}
-          <a href="/login" className="text-blue-600 hover:underline">
+          <a href="/login" className="text-[#304BFF] font-semibold hover:underline">
             Sign In
           </a>
         </div>

@@ -20,16 +20,16 @@ export default function AccountLinkPrompt({
   }
 
   return (
-    <div className="min-h-screen flex flex-col justify-between bg-slate-50 p-4">
+    <div className="min-h-screen flex flex-col justify-between bg-[#F5F5F0] p-4">
       <div className="flex-1 grid place-items-center">
         <form
           onSubmit={handleSubmit}
-          className="bg-white border border-slate-200 rounded-2xl p-8 sm:p-10 w-full max-w-md shadow-sm space-y-6"
+          className="bg-white border border-[#E6E7EB] rounded-2xl p-8 sm:p-10 w-full max-w-md shadow-elevated space-y-6"
         >
           {/* Brand Pair Header: Booka x Google */}
           <div className="flex items-center justify-center gap-3">
             <div
-              className="inline-flex items-center justify-center w-9 h-9 rounded-lg bg-blue-600 text-white shadow-sm"
+              className="inline-flex items-center justify-center w-9 h-9 rounded-xl bg-[#304BFF] text-white shadow-sm"
               aria-hidden="true"
             >
               <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.3}>
@@ -63,24 +63,24 @@ export default function AccountLinkPrompt({
           </div>
 
           <div className="space-y-2.5 text-left">
-            <h1 className="text-xl font-bold text-slate-900">Account already exists</h1>
-            <p className="text-sm text-slate-600 leading-relaxed">
+            <h1 className="text-xl font-bold text-[#171923]">Account already exists</h1>
+            <p className="text-sm text-[#707582] leading-relaxed">
               We found a Booka account already existing with the email address{' '}
-              <strong className="font-semibold text-slate-900">{email || 'your email'}</strong>
+              <strong className="font-semibold text-[#171923]">{email || 'your email'}</strong>
               {tenantName ? ` (${tenantName})` : ''}. Do you want to link your{' '}
-              <strong className="font-semibold text-slate-900">Google</strong> account with your Booka account?
+              <strong className="font-semibold text-[#171923]">Google</strong> account with your Booka account?
             </p>
           </div>
 
           {error && (
-            <div className="rounded-lg bg-red-50 border border-red-200 p-3 text-xs text-red-700 font-medium">
+            <div className="rounded-xl bg-rose-50 border border-rose-200 p-3 text-xs text-rose-700 font-medium">
               {error}
             </div>
           )}
 
           {requiresPassword && (
             <div>
-              <label htmlFor="link-account-password" className="block text-xs font-medium text-slate-700 mb-1">
+              <label htmlFor="link-account-password" className="block text-xs font-semibold text-[#171923] mb-1">
                 Confirm your Booka password to verify ownership
               </label>
               <input
@@ -91,7 +91,7 @@ export default function AccountLinkPrompt({
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="Enter your password"
                 autoComplete="current-password"
-                className="w-full border border-slate-300 rounded-lg p-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                className="w-full border border-[#E6E7EB] bg-[#F5F5F0]/50 rounded-xl p-2.5 text-sm text-[#171923] focus:bg-white focus:outline-none focus:border-[#304BFF] focus:ring-2 focus:ring-[#304BFF]/15"
               />
             </div>
           )}
@@ -100,7 +100,7 @@ export default function AccountLinkPrompt({
             <button
               type="submit"
               disabled={loading}
-              className="px-6 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold transition disabled:opacity-60 disabled:cursor-not-allowed"
+              className="px-6 py-2.5 rounded-xl bg-[#304BFF] hover:bg-[#243CE0] text-white text-sm font-semibold transition shadow-sm disabled:opacity-60 disabled:cursor-not-allowed"
             >
               {loading ? 'Linking...' : 'Continue'}
             </button>
@@ -108,7 +108,7 @@ export default function AccountLinkPrompt({
               type="button"
               disabled={loading}
               onClick={() => onCancel && onCancel()}
-              className="px-6 py-2.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-sm font-medium transition disabled:opacity-60"
+              className="px-6 py-2.5 rounded-xl border border-[#E6E7EB] bg-white hover:bg-[#F5F5F0] text-[#171923] text-sm font-medium transition disabled:opacity-60"
             >
               Cancel
             </button>
@@ -116,7 +116,7 @@ export default function AccountLinkPrompt({
         </form>
       </div>
 
-      <footer className="text-center text-xs text-slate-400 py-2">
+      <footer className="text-center text-xs text-[#707582] py-2">
         © {new Date().getFullYear()} Booka. All Rights Reserved.
       </footer>
     </div>
