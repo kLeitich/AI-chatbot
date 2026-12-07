@@ -1,8 +1,8 @@
 "use client"
 
 import Link from 'next/link'
+import ClinicLogo from '../common/ClinicLogo'
 import {
-  Activity,
   ArrowRightLeft,
   BarChart3,
   CalendarDays,
@@ -20,7 +20,6 @@ import {
   Settings,
   Share2,
   ShieldCheck,
-  Sparkles,
   Stethoscope,
   Users,
   Wrench,
@@ -126,6 +125,7 @@ export default function Sidebar({
   onCloseMobile,
   tenant,
   clinicName,
+  clinicLogoUrl = '',
   permissions = {},
   userEmail = '',
   userRole = '',
@@ -164,14 +164,13 @@ export default function Sidebar({
           onClick={() => onSelectSection('dashboard')}
           className="flex items-center gap-2.5 text-left focus:outline-none"
         >
-          <div className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#304BFF] text-white shadow-sm ring-1 ring-white/20">
-            <Activity className="h-5 w-5" />
-            <span
-              className="absolute -right-1 -top-1 flex h-3.5 w-3.5 items-center justify-center rounded-full bg-[#D6FF3D] text-[#171923] ring-2 ring-[#142157]"
-              title="AI Receptionist Active"
-            >
-              <Sparkles className="h-2 w-2" />
-            </span>
+          <div className="relative flex shrink-0 items-center justify-center">
+            <ClinicLogo
+              logoUrl={clinicLogoUrl}
+              clinicName={clinicName || tenant || 'Booka'}
+              className="h-9 w-9 rounded-xl ring-1 ring-white/20"
+              iconClassName="h-5 w-5"
+            />
           </div>
           {!collapsed && (
             <div className="min-w-0">

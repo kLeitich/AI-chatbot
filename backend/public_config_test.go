@@ -176,4 +176,27 @@ func TestPublicConfigEndpoint(t *testing.T) {
 			t.Errorf("Expected error code %s, got %v", ErrCodeNotFound, errBody["code"])
 		}
 	})
+
+	t.Run("Includes logo_url in public-config when configured", func(t *testing.T) {
+		logoClinic := Tenant{
+			Slug:               "branded-clinic",
+			Name:               "Branded Clinic",
+			LogoURL:            "https://cdn.example.com/branded-logo.png",
+			BookingLinkEnabled: true,
+		}
+		if err := db.Create(&logoClinic).Error; err != nil {
+			t.Fatalf("Failed to create branded clinic: %v", err)
+		}
+
+		req := httptest.NewRequest("GET", "/t/branded-clinic/public-config", nil)
+		resp, err := app.Test(req, 5000)
+		if err != nil || resp.StatusCode != http.StatusOK {
+			t.Fatalf("Expected status 200, err=%v status=%d", err, resp.StatusCode)
+		}
+		var rawMap map[string]interface{}
+		_ = json.NewDecoder(resp.Body).Decode(&rawMap)
+		if rawMap["logo_url"] != "https://cdn.example.com/branded-logo.png" {
+			t.Fatalf("Expected logo_url to be exposed in public-config, got %v", rawMap["logo_url"])
+		}
+	})
 }

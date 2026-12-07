@@ -1144,6 +1144,7 @@ type TenantPublicConfigResponse struct {
 	BookingEnabled      bool     `json:"booking_enabled"`
 	EmergencyNumber     string   `json:"emergency_number"`
 	PrivacyURL          string   `json:"privacy_url"`
+	LogoURL             string   `json:"logo_url,omitempty"`
 	AllowedEmbedOrigins []string `json:"allowed_embed_origins"`
 	ChatwootEnabled     bool     `json:"chatwoot_enabled"`
 	ChatwootBaseURL     string   `json:"chatwoot_base_url,omitempty"`
@@ -1267,6 +1268,41 @@ func validateOrigin(raw string, isDev bool) (string, error) {
 		return fmt.Sprintf("https://%s:%s", host, portStr), nil
 	}
 	return fmt.Sprintf("https://%s", host), nil
+}
+
+func validateLogoURL(raw string, isDev bool) error {
+	if raw == "" {
+		return nil
+	}
+	if len(raw) > 200000 {
+		return errors.New("logo_url exceeds maximum size of 200KB")
+	}
+	lower := strings.ToLower(raw)
+	for _, prefix := range []string{
+		"data:image/png;base64,",
+		"data:image/jpeg;base64,",
+		"data:image/jpg;base64,",
+		"data:image/webp;base64,",
+		"data:image/gif;base64,",
+	} {
+		if strings.HasPrefix(lower, prefix) {
+			if len(raw) == len(prefix) {
+				return errors.New("logo_url image data cannot be empty")
+			}
+			return nil
+		}
+	}
+	if len(raw) > 1000 {
+		return errors.New("logo_url URL must be at most 1000 characters")
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Host == "" {
+		return errors.New("logo_url must be a valid https URL or uploaded image")
+	}
+	if parsed.Scheme == "https" || (isDev && parsed.Scheme == "http") {
+		return nil
+	}
+	return errors.New("logo_url must use https or a supported image upload")
 }
 
 func buildTenantSettingsResponse(tenant Tenant) TenantSettingsResponse {
@@ -1479,7 +1515,11 @@ func updateTenantSettingsHandler(c *fiber.Ctx) error {
 		tenant.Description = stripControlChars(*req.Description)
 	}
 	if req.LogoURL != nil {
-		tenant.LogoURL = strings.TrimSpace(*req.LogoURL)
+		logoVal := strings.TrimSpace(*req.LogoURL)
+		if err := validateLogoURL(logoVal, isDevelopmentEnv()); err != nil {
+			return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, err.Error())
+		}
+		tenant.LogoURL = logoVal
 	}
 	if req.Address != nil {
 		tenant.Address = strings.TrimSpace(*req.Address)
@@ -1651,6 +1691,7 @@ func getTenantPublicConfigHandler(c *fiber.Ctx) error {
 		BookingEnabled:      bookingEnabled,
 		EmergencyNumber:     emergNum,
 		PrivacyURL:          tenant.PrivacyURL,
+		LogoURL:             tenant.LogoURL,
 		AllowedEmbedOrigins: tenant.GetAllowedEmbedOrigins(),
 		ChatwootEnabled:     tenant.ChatwootEnabled,
 		ChatwootBaseURL:     tenant.ChatwootBaseURL,

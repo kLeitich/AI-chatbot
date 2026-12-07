@@ -18,6 +18,7 @@ import {
 } from 'lucide-react'
 import { clinicApi } from '../../services/clinicApi'
 import { DEMO_CONVERSATIONS, QUICK_SLOTS } from '../../mock-data/clinicalData'
+import ClinicLogo from '../common/ClinicLogo'
 
 function buildThreadMessages(session) {
   if (Array.isArray(session.messages) && session.messages.length > 0) {
@@ -50,6 +51,8 @@ function buildThreadMessages(session) {
 
 export default function AIConversationsInbox({
   tenant,
+  clinicName = '',
+  clinicLogoUrl = '',
   liveSessions = [],
   onSessionsChange,
   onCreateBookingFromIntent,
@@ -451,6 +454,14 @@ export default function AIConversationsInbox({
                       className={`flex flex-col ${isPatient ? 'items-start' : 'items-end'}`}
                     >
                       <div className="mb-1 flex items-center gap-1.5 text-[10px] font-semibold text-[#707582]">
+                        {!isPatient && clinicLogoUrl && (
+                          <ClinicLogo
+                            logoUrl={clinicLogoUrl}
+                            clinicName={clinicName || 'Clinic'}
+                            className="h-4 w-4 rounded-md"
+                            iconClassName="h-2.5 w-2.5"
+                          />
+                        )}
                         {!isPatient && msg.sender === 'ai' && (
                           <span className="rounded bg-[#D6FF3D] px-1.5 py-0.5 text-[9px] font-bold text-[#171923]">
                             AI Draft
@@ -460,7 +471,7 @@ export default function AIConversationsInbox({
                           {isPatient
                             ? activeSession.patient_name || 'Patient'
                             : msg.sender === 'ai'
-                              ? 'Booka AI'
+                              ? clinicName || 'Booka AI'
                               : 'Staff Agent'}
                         </span>
                         <span>• {msg.time}</span>

@@ -3,6 +3,7 @@ import React, { Suspense, useEffect, useState } from 'react'
 import { useParams, useSearchParams } from 'next/navigation'
 import api from '../../../lib/api'
 import Chatbot from '../../../components/Chatbot'
+import { useClinicFavicon } from '../../../lib/useClinicFavicon'
 
 function BookPageContent() {
   const params = useParams()
@@ -12,6 +13,7 @@ function BookPageContent() {
   const [config, setConfig] = useState(null)
   const [loading, setLoading] = useState(true)
   const [notFound, setNotFound] = useState(false)
+  useClinicFavicon(config?.logo_url || '')
 
   const doctor = searchParams?.get('doctor')
   const reason = searchParams?.get('reason')

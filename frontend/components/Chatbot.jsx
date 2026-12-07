@@ -1,7 +1,9 @@
 "use client"
 import { useEffect, useRef, useState } from 'react'
-import { Activity, RotateCcw, Send, ShieldCheck } from 'lucide-react'
+import { RotateCcw, Send, ShieldCheck } from 'lucide-react'
 import api from '../lib/api'
+import ClinicLogo from './common/ClinicLogo'
+import { useClinicFavicon } from '../lib/useClinicFavicon'
 
 const QUICK_PROMPTS = [
   'Book a consultation tomorrow morning',
@@ -81,7 +83,7 @@ function EmergencyCard({ text, emergencyNumber }) {
   )
 }
 
-function MessageBubble({ role, text, emergency, emergencyNumber }) {
+function MessageBubble({ role, text, emergency, emergencyNumber, clinicLogoUrl, clinicName }) {
   const isUser = role === 'user'
 
   if (emergency) {
@@ -102,8 +104,16 @@ function MessageBubble({ role, text, emergency, emergencyNumber }) {
         }`}
       >
         {!isUser && (
-          <div className="mb-1 text-[10px] font-bold uppercase tracking-wider text-[#707582]">
-            Clinic Desk
+          <div className="mb-1.5 flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-[#707582]">
+            {clinicLogoUrl && (
+              <ClinicLogo
+                logoUrl={clinicLogoUrl}
+                clinicName={clinicName}
+                className="h-4 w-4 rounded-md"
+                iconClassName="h-2.5 w-2.5"
+              />
+            )}
+            <span>Clinic Desk</span>
           </div>
         )}
         <div className="whitespace-pre-line">{text}</div>
@@ -155,7 +165,9 @@ export default function Chatbot({
   isEmbed = false,
 }) {
   const clinicName = publicConfig?.name || 'our clinic'
+  const clinicLogoUrl = publicConfig?.logo_url || ''
   const privacyUrl = publicConfig?.privacy_url
+  useClinicFavicon(isEmbed ? '' : clinicLogoUrl)
   const greetingText = publicConfig?.name
     ? `Hi! Welcome to ${publicConfig.name}. I can book a doctor appointment for you. Tell me your details.`
     : 'Hi! I can book a doctor appointment. Tell me details.'
@@ -305,9 +317,12 @@ export default function Chatbot({
         {/* Header */}
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E6E7EB] bg-white px-5 py-4">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#304BFF] text-white shadow-xs">
-              <Activity className="h-5 w-5" />
-            </div>
+            <ClinicLogo
+              logoUrl={clinicLogoUrl}
+              clinicName={publicConfig?.name || 'Clinic Appointment Desk'}
+              className="h-10 w-10 rounded-xl"
+              iconClassName="h-5 w-5"
+            />
             <div className="min-w-0">
               <h1 className="truncate text-base sm:text-lg font-bold tracking-tight text-[#171923]">
                 {publicConfig?.name ? publicConfig.name : 'Clinic Appointment Desk'}
@@ -344,6 +359,8 @@ export default function Chatbot({
               text={m.text}
               emergency={m.emergency}
               emergencyNumber={m.emergencyNumber}
+              clinicLogoUrl={clinicLogoUrl}
+              clinicName={clinicName}
             />
           ))}
 

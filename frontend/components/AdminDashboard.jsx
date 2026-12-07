@@ -24,6 +24,7 @@ import DoctorManagement from './DoctorManagement'
 import ClinicOnboarding from './ClinicOnboarding'
 import BillingTab from './BillingTab'
 import { clinicApi } from '../services/clinicApi'
+import { useClinicFavicon } from '../lib/useClinicFavicon'
 import {
   APPOINTMENT_STATUSES,
   buildDemoPatientsFromAppointments,
@@ -57,6 +58,8 @@ export default function AdminDashboard({ tenant = 'default' }) {
   const [aiSessions, setAiSessions] = useState([])
   const [globalSearch, setGlobalSearch] = useState('')
   const [clinicName, setClinicName] = useState('')
+  const [clinicLogoUrl, setClinicLogoUrl] = useState('')
+  useClinicFavicon(clinicLogoUrl)
 
   // Onboarding & billing summary state
   const [onboardingStatus, setOnboardingStatus] = useState(null)
@@ -286,17 +289,33 @@ export default function AdminDashboard({ tenant = 'default' }) {
     }
   }, [view, loadDoctors])
 
-  // Load clinic public name + AI sessions + patients gracefully
+  // Load clinic public name + logo + AI sessions + patients gracefully
   useEffect(() => {
     let cancelled = false
     api
       .get(`/t/${tenant}/public-config`)
       .then((res) => {
-        if (!cancelled && res?.data?.name) setClinicName(res.data.name)
+        if (cancelled) return
+        if (res?.data?.name) setClinicName(res.data.name)
+        if (typeof res?.data?.logo_url === 'string') setClinicLogoUrl(res.data.logo_url)
       })
       .catch(() => {})
+    const onBrandingUpdated = (evt) => {
+      if (typeof evt?.detail?.logo_url === 'string') {
+        setClinicLogoUrl(evt.detail.logo_url)
+      }
+      if (typeof evt?.detail?.name === 'string' && evt.detail.name) {
+        setClinicName(evt.detail.name)
+      }
+    }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('booka:clinic-branding-updated', onBrandingUpdated)
+    }
     return () => {
       cancelled = true
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('booka:clinic-branding-updated', onBrandingUpdated)
+      }
     }
   }, [tenant])
 
@@ -576,6 +595,7 @@ export default function AdminDashboard({ tenant = 'default' }) {
       onSelectSection={handleSidebarSelect}
       tenant={tenant}
       clinicName={clinicName}
+      clinicLogoUrl={clinicLogoUrl}
       permissions={{
         canViewAppointments,
         canViewDoctors: canAccessDoctors,
@@ -927,6 +947,8 @@ export default function AdminDashboard({ tenant = 'default' }) {
       ) : view === 'conversations' ? (
         <AIConversationsInbox
           tenant={tenant}
+          clinicName={clinicName}
+          clinicLogoUrl={clinicLogoUrl}
           liveSessions={aiSessions}
           onSessionsChange={setAiSessions}
           onCreateBookingFromIntent={(draft) => {

@@ -2,6 +2,8 @@
 import React, { useEffect, useState, useCallback } from 'react'
 import api from '../lib/api'
 import { usePermissions } from '../context/PermissionContext'
+import ClinicLogo from './common/ClinicLogo'
+import { compressLogoFile, notifyClinicBrandingUpdated } from '../lib/useClinicFavicon'
 import {
   SPECIALTY_OPTIONS,
   SUGGESTED_VISIT_REASONS,
@@ -60,6 +62,7 @@ export default function ClinicOnboarding({
     business_hours: initialData?.settings?.business_hours || 'Mon-Fri 08:00 - 17:00',
     timezone: initialData?.settings?.timezone || 'Africa/Nairobi',
     description: initialData?.settings?.description || '',
+    logo_url: initialData?.settings?.logo_url || '',
     emergency_number: initialData?.settings?.emergency_number || '',
     emergency_message: initialData?.settings?.emergency_message || '',
     booking_link_enabled: initialData?.settings?.booking_link_enabled ?? true,
@@ -114,6 +117,7 @@ export default function ClinicOnboarding({
           business_hours: s.business_hours || 'Mon-Fri 08:00 - 17:00',
           timezone: s.timezone || 'Africa/Nairobi',
           description: s.description || '',
+          logo_url: s.logo_url || '',
           emergency_number: s.emergency_number || '',
           emergency_message: s.emergency_message || '',
           booking_link_enabled: s.booking_link_enabled ?? true,
@@ -174,8 +178,10 @@ export default function ClinicOnboarding({
           business_hours: profile.business_hours.trim(),
           timezone: profile.timezone,
           description: profile.description.trim(),
+          logo_url: (profile.logo_url || '').trim(),
           onboarding_step: 2,
         })
+        notifyClinicBrandingUpdated({ logo_url: (profile.logo_url || '').trim() })
       }
       setStep(2)
       setSuccess('Clinic profile saved.')
@@ -654,6 +660,55 @@ export default function ClinicOnboarding({
                     </option>
                   ))}
                 </select>
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-[#E6E7EB] bg-[#F5F5F0]/60 p-3.5 flex flex-col sm:flex-row sm:items-center gap-3">
+              <ClinicLogo
+                logoUrl={profile.logo_url}
+                clinicName={profile.name || tenant}
+                className="h-14 w-14 rounded-2xl"
+                iconClassName="h-6 w-6"
+              />
+              <div className="flex-1 space-y-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-[#EEF1FF] px-3 py-1.5 text-xs font-semibold text-[#304BFF] hover:bg-[#DCE3FF] transition">
+                    <span>Upload Clinic Logo</span>
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp,image/gif"
+                      onChange={async (e) => {
+                        const file = e.target.files?.[0]
+                        e.target.value = ''
+                        if (!file) return
+                        try {
+                          const dataUrl = await compressLogoFile(file)
+                          setProfile((prev) => ({ ...prev, logo_url: dataUrl }))
+                        } catch (err) {
+                          setError(err?.message || 'Unable to process image file')
+                        }
+                      }}
+                      className="hidden"
+                    />
+                  </label>
+                  {profile.logo_url && (
+                    <button
+                      type="button"
+                      onClick={() => setProfile((prev) => ({ ...prev, logo_url: '' }))}
+                      className="rounded-xl border border-[#E6E7EB] bg-white px-2.5 py-1.5 text-xs font-medium text-[#707582] hover:bg-[#F5F5F0]"
+                    >
+                      Remove
+                    </button>
+                  )}
+                </div>
+                <input
+                  id="onboard-logo-url"
+                  type="text"
+                  className="w-full border rounded-lg px-2.5 py-1.5 text-xs bg-white"
+                  value={profile.logo_url || ''}
+                  onChange={(e) => setProfile({ ...prev, logo_url: e.target.value })}
+                  placeholder="Or paste HTTPS logo URL (https://...)"
+                />
               </div>
             </div>
 

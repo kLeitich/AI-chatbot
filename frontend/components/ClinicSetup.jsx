@@ -4,6 +4,8 @@ import api from '../lib/api'
 import { usePermissions } from '../context/PermissionContext'
 import ShareAndEmbed from './ShareAndEmbed'
 import IntegrationsSettings from './IntegrationsSettings'
+import ClinicLogo from './common/ClinicLogo'
+import { compressLogoFile, notifyClinicBrandingUpdated } from '../lib/useClinicFavicon'
 import { SUGGESTED_VISIT_REASONS } from '../lib/doctorOptions'
 
 export default function ClinicSetup({ tenant = 'default', includeDoctors = true }) {
@@ -39,9 +41,12 @@ export default function ClinicSetup({ tenant = 'default', includeDoctors = true 
   const [settings, setSettings] = useState({
     emergency_number: '',
     emergency_message: '',
+    logo_url: '',
   })
   const [loadingSettings, setLoadingSettings] = useState(false)
   const [settingsMsg, setSettingsMsg] = useState({ error: '', success: '' })
+  const [brandingMsg, setBrandingMsg] = useState({ error: '', success: '' })
+  const [savingLogo, setSavingLogo] = useState(false)
 
   // --- Fetchers ---
   const fetchDoctors = useCallback(async () => {
@@ -78,6 +83,7 @@ export default function ClinicSetup({ tenant = 'default', includeDoctors = true 
       setSettings({
         emergency_number: res.data?.emergency_number || '',
         emergency_message: res.data?.emergency_message || '',
+        logo_url: res.data?.logo_url || '',
       })
     } catch (err) {
       setSettingsMsg({ error: err?.response?.data?.message || 'Failed to load settings', success: '' })
@@ -207,6 +213,43 @@ export default function ClinicSetup({ tenant = 'default', includeDoctors = true 
   }
 
   // --- Settings Handlers ---
+  const handleSaveBranding = async (e, overrideUrl = undefined) => {
+    if (e) e.preventDefault()
+    setBrandingMsg({ error: '', success: '' })
+    setSavingLogo(true)
+    const nextLogo = typeof overrideUrl === 'string' ? overrideUrl : (settings.logo_url || '').trim()
+    try {
+      const res = await api.patch(`/t/${tenant}/admin/settings`, {
+        logo_url: nextLogo,
+      })
+      const savedUrl = res?.data?.logo_url ?? nextLogo
+      setSettings((prev) => ({ ...prev, logo_url: savedUrl }))
+      notifyClinicBrandingUpdated({ logo_url: savedUrl })
+      setBrandingMsg({
+        error: '',
+        success: savedUrl ? 'Clinic logo updated! Shown on conversations and browser favicon.' : 'Clinic logo removed.',
+      })
+    } catch (err) {
+      setBrandingMsg({ error: err?.response?.data?.message || 'Failed to save clinic logo', success: '' })
+    } finally {
+      setSavingLogo(false)
+    }
+  }
+
+  const handleUploadLogoFile = async (e) => {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (!file) return
+    setBrandingMsg({ error: '', success: '' })
+    try {
+      const dataUrl = await compressLogoFile(file)
+      setSettings((prev) => ({ ...prev, logo_url: dataUrl }))
+      await handleSaveBranding(null, dataUrl)
+    } catch (err) {
+      setBrandingMsg({ error: err?.message || 'Unable to process image file', success: '' })
+    }
+  }
+
   const handleSaveSettings = async (e) => {
     e.preventDefault()
     setSettingsMsg({ error: '', success: '' })
@@ -533,6 +576,88 @@ export default function ClinicSetup({ tenant = 'default', includeDoctors = true 
               </tbody>
             </table>
           </div>
+        </section>
+      )}
+
+      {/* SECTION 2B: CLINIC BRANDING & LOGO */}
+      {canManageSettings && (
+        <section className="bg-white border border-[#E6E7EB] rounded-2xl p-5 shadow-card space-y-4">
+          <div className="border-b border-[#E6E7EB] pb-3">
+            <h2 className="text-lg font-bold text-[#171923]">Clinic Branding &amp; Logo</h2>
+            <p className="text-xs text-[#707582]">
+              Upload your clinic logo or paste an HTTPS image URL. It appears in patient conversations, staff inbox, and your browser tab favicon.
+            </p>
+          </div>
+
+          {brandingMsg.error && (
+            <div className="p-3 bg-rose-50 border border-rose-200 text-rose-700 text-sm rounded-xl">
+              {brandingMsg.error}
+            </div>
+          )}
+          {brandingMsg.success && (
+            <div className="p-3 bg-emerald-50 border border-emerald-200 text-emerald-700 text-sm rounded-xl">
+              {brandingMsg.success}
+            </div>
+          )}
+
+          <form onSubmit={handleSaveBranding} className="space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center gap-4">
+              <ClinicLogo
+                logoUrl={settings.logo_url}
+                clinicName={tenant}
+                className="h-16 w-16 rounded-2xl"
+                iconClassName="h-7 w-7"
+              />
+              <div className="flex-1 space-y-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-[#EEF1FF] px-3.5 py-2 text-xs font-semibold text-[#304BFF] hover:bg-[#DCE3FF] transition">
+                    <span>Upload Logo Image</span>
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp,image/gif"
+                      onChange={handleUploadLogoFile}
+                      className="hidden"
+                    />
+                  </label>
+                  {settings.logo_url && (
+                    <button
+                      type="button"
+                      disabled={savingLogo}
+                      onClick={() => handleSaveBranding(null, '')}
+                      className="rounded-xl border border-[#E6E7EB] bg-white px-3 py-2 text-xs font-semibold text-[#707582] hover:bg-[#F5F5F0] hover:text-[#171923] transition"
+                    >
+                      Remove Logo
+                    </button>
+                  )}
+                </div>
+                <p className="text-[11px] text-[#707582]">
+                  PNG, JPG, or WebP recommended (automatically resized cleanly for fast chat &amp; favicon display).
+                </p>
+              </div>
+            </div>
+
+            <div>
+              <label htmlFor="clinic-logo-url" className="block text-xs font-semibold text-[#171923] mb-1">
+                Or Logo Image URL (HTTPS)
+              </label>
+              <input
+                id="clinic-logo-url"
+                type="text"
+                placeholder="https://yourclinic.com/logo.png"
+                className="w-full border border-[#E6E7EB] rounded-xl p-2.5 text-sm bg-white focus:border-[#304BFF] focus:outline-none"
+                value={settings.logo_url || ''}
+                onChange={(e) => setSettings({ ...settings, logo_url: e.target.value })}
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={savingLogo}
+              className="px-4 py-2 bg-[#304BFF] hover:bg-[#243CE0] text-white rounded-xl text-sm font-semibold transition disabled:opacity-60"
+            >
+              {savingLogo ? 'Saving Logo...' : 'Save Clinic Logo'}
+            </button>
+          </form>
         </section>
       )}
 

@@ -176,5 +176,20 @@ describe('Chatbot Component', () => {
       expect(screen.getByText(/\+254799111222/)).toBeInTheDocument()
     })
   })
+
+  it('displays clinic custom logo in conversation UI and updates document favicon', () => {
+    const customLogo = 'https://cdn.example.com/westlands-logo.png'
+    render(<Chatbot tenant="westlands" publicConfig={{ name: 'Westlands Clinic', logo_url: customLogo }} />)
+
+    const logoImgs = screen.getAllByAltText('Westlands Clinic logo')
+    expect(logoImgs.length).toBeGreaterThanOrEqual(2)
+    logoImgs.forEach((img) => {
+      expect(img).toHaveAttribute('src', customLogo)
+    })
+
+    const faviconLink = document.head.querySelector('link[rel="icon"]')
+    expect(faviconLink).not.toBeNull()
+    expect(faviconLink.getAttribute('href')).toBe(customLogo)
+  })
 })
 

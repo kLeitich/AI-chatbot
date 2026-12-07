@@ -3,8 +3,12 @@ import { Analytics } from '@vercel/analytics/react'
 import { SpeedInsights } from '@vercel/speed-insights/next'
 
 export const metadata = {
-  title: 'Booka — AI Healthcare & Clinic Platform',
-  description: 'Multi-clinic AI doctor appointment, patient records, and WhatsApp receptionist platform',
+  title: 'Booka — Healthcare Scheduling & Clinic OS',
+  description: 'Multi-clinic doctor appointment, patient records, and WhatsApp booking platform',
+  icons: {
+    icon: '/icon.svg',
+    shortcut: '/icon.svg',
+  },
 }
 
 export default function RootLayout({ children }) {

@@ -168,6 +168,24 @@ describe('ClinicSetup Component', () => {
       expect(screen.getByText(/emergency_number contains invalid characters/i)).toBeInTheDocument()
     })
   })
+
+  it('allows clinic admin to save a custom clinic logo URL', async () => {
+    const logoUrl = 'https://cdn.example.com/sunrise-logo.png'
+    api.patch.mockResolvedValueOnce({ data: { logo_url: logoUrl } })
+
+    renderWithAdmin(<ClinicSetup tenant="test-clinic" />)
+
+    const logoInput = await screen.findByLabelText(/Or Logo Image URL/i)
+    fireEvent.change(logoInput, { target: { value: logoUrl } })
+    fireEvent.click(screen.getByRole('button', { name: /Save Clinic Logo/i }))
+
+    await waitFor(() => {
+      expect(api.patch).toHaveBeenCalledWith('/t/test-clinic/admin/settings', {
+        logo_url: logoUrl,
+      })
+    })
+    expect(await screen.findByText(/Clinic logo updated/i)).toBeInTheDocument()
+  })
 })
 
 describe('DoctorManagement Component', () => {

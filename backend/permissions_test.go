@@ -491,6 +491,30 @@ func TestTenantSettingsPermissionsAndValidation(t *testing.T) {
 	if checkTenant.Slug != tenantSlug {
 		t.Fatalf("Tenant slug must be immutable! Expected %s, got %s", tenantSlug, checkTenant.Slug)
 	}
+
+	// 7. Logo URL validation: reject unsafe javascript: scheme, accept HTTPS and PNG data URI
+	badLogoBody, _ := json.Marshal(map[string]string{"logo_url": "javascript:alert(1)"})
+	reqBadLogo := httptest.NewRequest("PATCH", fmt.Sprintf("/t/%s/admin/settings", tenantSlug), bytes.NewReader(badLogoBody))
+	reqBadLogo.Header.Set("Content-Type", "application/json")
+	reqBadLogo.Header.Set("Authorization", "Bearer "+adminTok)
+	respBadLogo, _ := app.Test(reqBadLogo, 10000)
+	if respBadLogo.StatusCode != http.StatusBadRequest {
+		t.Fatalf("Expected 400 for unsafe logo_url, got %d", respBadLogo.StatusCode)
+	}
+
+	goodLogoBody, _ := json.Marshal(map[string]string{"logo_url": "data:image/png;base64,iVBORw0KGgo="})
+	reqGoodLogo := httptest.NewRequest("PATCH", fmt.Sprintf("/t/%s/admin/settings", tenantSlug), bytes.NewReader(goodLogoBody))
+	reqGoodLogo.Header.Set("Content-Type", "application/json")
+	reqGoodLogo.Header.Set("Authorization", "Bearer "+adminTok)
+	respGoodLogo, err := app.Test(reqGoodLogo, 10000)
+	if err != nil || respGoodLogo.StatusCode != http.StatusOK {
+		t.Fatalf("Expected 200 for PNG data URI logo_url, err=%v status=%d", err, respGoodLogo.StatusCode)
+	}
+	var logoRes TenantSettingsResponse
+	_ = json.NewDecoder(respGoodLogo.Body).Decode(&logoRes)
+	if logoRes.LogoURL != "data:image/png;base64,iVBORw0KGgo=" {
+		t.Fatalf("Expected saved logo_url, got %q", logoRes.LogoURL)
+	}
 }
 
 func TestDoctorAndReasonPatchAndInactiveExclusion(t *testing.T) {

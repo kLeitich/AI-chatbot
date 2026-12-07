@@ -28,7 +28,7 @@ type Tenant struct {
 	// Provider Metadata & Omnichannel Configuration
 	ProviderType          string `gorm:"size:100;default:'clinic'" json:"provider_type"` // "hospital", "clinic", "medical_center", "specialist_practice"
 	Description           string `gorm:"size:1000" json:"description,omitempty"`
-	LogoURL               string `gorm:"size:500" json:"logo_url,omitempty"`
+	LogoURL               string `gorm:"type:text" json:"logo_url,omitempty"`
 	Address               string `gorm:"size:500" json:"address,omitempty"`
 	Phone                 string `gorm:"size:50" json:"phone,omitempty"`
 	WhatsAppNumber        string `gorm:"size:50" json:"whatsapp_number,omitempty"`

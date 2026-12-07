@@ -33,6 +33,7 @@ export default function AppShell({
   onSelectSection,
   tenant,
   clinicName,
+  clinicLogoUrl = '',
   permissions,
   userEmail,
   userRole,
@@ -71,6 +72,7 @@ export default function AppShell({
         onCloseMobile={() => setMobileOpen(false)}
         tenant={tenant}
         clinicName={clinicName}
+        clinicLogoUrl={clinicLogoUrl}
         permissions={permissions}
         userEmail={userEmail}
         userRole={userRole}

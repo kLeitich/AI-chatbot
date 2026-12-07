@@ -3,9 +3,9 @@
 import { useEffect, useState } from 'react'
 import Link from 'next/link'
 import { useParams } from 'next/navigation'
-import { Activity } from 'lucide-react'
 import api from '../../../lib/api'
 import Chatbot from '../../../components/Chatbot'
+import ClinicLogo from '../../../components/common/ClinicLogo'
 
 export default function Page({ params }) {
   const routeParams = useParams()
@@ -33,15 +33,15 @@ export default function Page({ params }) {
       <header className="border-b border-[#E6E7EB] bg-white/95 backdrop-blur">
         <div className="max-w-3xl mx-auto px-4 h-14 flex items-center justify-between">
           <Link href="/" className="flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-[#304BFF] text-white shadow-xs">
-              <Activity className="h-4 w-4" />
-            </div>
-            <span className="text-base font-bold tracking-tight text-[#171923]">Booka</span>
-            {publicConfig?.name && (
-              <span className="hidden sm:inline-block rounded-full border border-[#E6E7EB] bg-[#F5F5F0] px-2.5 py-0.5 text-[11px] font-semibold text-[#707582]">
-                {publicConfig.name}
-              </span>
-            )}
+            <ClinicLogo
+              logoUrl={publicConfig?.logo_url || ''}
+              clinicName={publicConfig?.name || 'Booka'}
+              className="h-8 w-8 rounded-xl"
+              iconClassName="h-4 w-4"
+            />
+            <span className="text-base font-bold tracking-tight text-[#171923]">
+              {publicConfig?.name || 'Booka'}
+            </span>
           </Link>
 
           <Link
