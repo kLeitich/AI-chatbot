@@ -378,3 +378,53 @@ type ChatMessage struct {
 	ExternalMessageID int       `gorm:"index" json:"external_message_id,omitempty"`
 	CreatedAt         time.Time `json:"created_at"`
 }
+
+const (
+	FlowStageTriage     = "triage"
+	FlowStageDoctor     = "doctor"
+	FlowStageLab        = "lab"
+	FlowStagePharmacy   = "pharmacy"
+	FlowStageDischarged = "discharged"
+)
+
+func isValidFlowStage(stage string) bool {
+	switch stage {
+	case FlowStageTriage, FlowStageDoctor, FlowStageLab, FlowStagePharmacy, FlowStageDischarged:
+		return true
+	default:
+		return false
+	}
+}
+
+// PatientFlow tracks a patient's real-time journey across Triage -> Doctor -> Lab / Pharmacy -> Discharged.
+type PatientFlow struct {
+	ID             uint      `gorm:"primaryKey" json:"id"`
+	TenantID       uint      `gorm:"index;not null" json:"tenant_id"`
+	PatientID      *uint     `gorm:"index" json:"patient_id,omitempty"`
+	AppointmentID  *uint     `gorm:"index" json:"appointment_id,omitempty"`
+	PatientName    string    `gorm:"size:255;not null" json:"patient_name"`
+	PatientPhone   string    `gorm:"size:50" json:"patient_phone,omitempty"`
+	Doctor         string    `gorm:"size:255" json:"doctor,omitempty"`
+	Stage          string    `gorm:"size:32;index;default:'triage'" json:"stage"`
+	Priority       string    `gorm:"size:32;default:'routine'" json:"priority"` // routine | urgent | emergency
+	TriageVitals   string    `gorm:"size:255" json:"triage_vitals,omitempty"`
+	ChiefComplaint string    `gorm:"size:500" json:"chief_complaint,omitempty"`
+	LabOrders      string    `gorm:"type:text" json:"lab_orders,omitempty"`
+	PharmacyNotes  string    `gorm:"type:text" json:"pharmacy_notes,omitempty"`
+	Notes          string    `gorm:"type:text" json:"notes,omitempty"`
+	EnteredStageAt time.Time `gorm:"not null" json:"entered_stage_at"`
+	CreatedAt      time.Time `json:"created_at"`
+	UpdatedAt      time.Time `json:"updated_at"`
+}
+
+// PatientFlowEvent records audit/handoff transitions between hospital stages.
+type PatientFlowEvent struct {
+	ID        uint      `gorm:"primaryKey" json:"id"`
+	TenantID  uint      `gorm:"index;not null" json:"tenant_id"`
+	FlowID    uint      `gorm:"index;not null" json:"flow_id"`
+	FromStage string    `gorm:"size:32" json:"from_stage"`
+	ToStage   string    `gorm:"size:32;not null" json:"to_stage"`
+	MovedBy   string    `gorm:"size:255" json:"moved_by,omitempty"`
+	Note      string    `gorm:"size:500" json:"note,omitempty"`
+	MovedAt   time.Time `gorm:"not null" json:"moved_at"`
+}

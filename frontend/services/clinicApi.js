@@ -126,4 +126,24 @@ export const clinicApi = {
     const res = await api.get(`/t/${tenant}/admin/analytics/summary`, { params: { range } })
     return res.data
   },
+
+  async listPatientFlow(tenant, params = {}) {
+    const res = await api.get(`/t/${tenant}/admin/patient-flow`, { params })
+    return res.data
+  },
+
+  async createPatientFlow(tenant, payload) {
+    const res = await api.post(`/t/${tenant}/admin/patient-flow`, payload)
+    return res.data
+  },
+
+  async movePatientFlow(tenant, flowId, payload) {
+    const res = await api.patch(`/t/${tenant}/admin/patient-flow/${flowId}/move`, payload)
+    return res.data
+  },
+
+  async getPatientFlowEvents(tenant, flowId) {
+    const res = await api.get(`/t/${tenant}/admin/patient-flow/${flowId}/events`)
+    return Array.isArray(res.data) ? res.data : []
+  },
 }

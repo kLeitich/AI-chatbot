@@ -3,6 +3,7 @@
 import Link from 'next/link'
 import {
   Activity,
+  ArrowRightLeft,
   BarChart3,
   CalendarDays,
   ChevronDown,
@@ -39,6 +40,7 @@ export const SIDEBAR_NAV_GROUPS = [
         lockedTestId: 'tab-appointments-locked',
         lockedTitle: 'Requires appointments.view permission',
       },
+      { id: 'flow', label: 'Patient Flow', icon: ArrowRightLeft, permKey: 'appointments' },
       { id: 'patients', label: 'Patients', icon: Users, permKey: 'appointments' },
       {
         id: 'doctors',

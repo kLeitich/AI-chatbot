@@ -206,4 +206,69 @@ describe('AI Doctor Appointment Platform UI Master Suite', () => {
     expect(screen.getByRole('button', { name: 'List' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Calendar' })).toBeInTheDocument()
   })
+
+  it('renders Hospital Patient Flow Board and moves a patient from Triage to Doctor', async () => {
+    const flowCard = {
+      id: 101,
+      appointment_id: 1,
+      patient_name: 'Amara Okafor',
+      patient_phone: '+254712000111',
+      doctor: 'Dr. Sarah Jenkins',
+      stage: 'triage',
+      priority: 'urgent',
+      triage_vitals: 'BP 118/76 • 36.8°C',
+      chief_complaint: 'Cardiac Screening',
+      entered_stage_at: new Date().toISOString(),
+    }
+
+    const baseGet = api.get.getMockImplementation()
+    api.get.mockImplementation((url) => {
+      if (url.includes('/patient-flow')) {
+        return Promise.resolve({
+          data: {
+            items: [flowCard],
+            counts: { triage: 1, doctor: 0, lab: 0, pharmacy: 0, discharged: 0 },
+          },
+        })
+      }
+      return baseGet(url)
+    })
+
+    api.patch.mockResolvedValueOnce({
+      data: {
+        ...flowCard,
+        stage: 'doctor',
+      },
+    })
+
+    render(
+      <PermissionProvider tenant="default">
+        <AdminDashboard tenant="default" />
+      </PermissionProvider>
+    )
+
+    await screen.findByTestId('operational-dashboard')
+
+    fireEvent.click(screen.getByTestId('sidebar-flow'))
+    expect(await screen.findByTestId('patient-flow-board')).toBeInTheDocument()
+
+    const triageCol = screen.getByTestId('flow-column-triage')
+    expect(await screen.findByTestId('flow-card-101')).toBeInTheDocument()
+    expect(triageCol).toHaveTextContent('Amara Okafor')
+
+    const moveToDoctorBtn = screen.getByRole('button', { name: '→ Doctor' })
+    fireEvent.click(moveToDoctorBtn)
+
+    await waitFor(() => {
+      expect(api.patch).toHaveBeenCalledWith(
+        '/t/default/admin/patient-flow/101/move',
+        expect.objectContaining({ to_stage: 'doctor' })
+      )
+    })
+
+    const doctorCol = screen.getByTestId('flow-column-doctor')
+    await waitFor(() => {
+      expect(doctorCol).toHaveTextContent('Amara Okafor')
+    })
+  })
 })

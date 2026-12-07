@@ -9,6 +9,7 @@ import AppointmentTable from './AppointmentTable'
 import AppointmentListView from './AppointmentListView'
 import AppointmentDetailDrawer from './appointments/AppointmentDetailDrawer'
 import PatientDirectory from './patients/PatientDirectory'
+import PatientFlowBoard from './flow/PatientFlowBoard'
 import VisitsRecordsView from './medical-records/VisitsRecordsView'
 import AIConversationsInbox from './conversations/AIConversationsInbox'
 import ReportsAnalyticsView from './analytics/ReportsAnalyticsView'
@@ -861,6 +862,15 @@ export default function AdminDashboard({ tenant = 'default' }) {
           }}
           onNewAppointment={onAddFromTable}
           canCreateAppointment={canCreateAppointments && !isAccountSuspended}
+        />
+      ) : view === 'flow' ? (
+        <PatientFlowBoard
+          tenant={tenant}
+          appointments={appointments}
+          doctors={activeDoctors}
+          canCreate={canCreateAppointments && !isAccountSuspended}
+          canEdit={canEditAppointments && !isAccountSuspended}
+          onAppointmentsChanged={loadProfileAndData}
         />
       ) : view === 'patients' ? (
         <PatientDirectory

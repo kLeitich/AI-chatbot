@@ -12,6 +12,7 @@ const PAGE_TITLES = {
   list: 'Appointment Management',
   calendar: 'Appointment Management',
   appointments: 'Appointment Management',
+  flow: 'Hospital Patient Flow (Triage → Doctor → Lab / Pharmacy)',
   patients: 'Patient Directory',
   doctors: 'Doctors & Schedules',
   records: 'Visits & Medical Records',
