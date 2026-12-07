@@ -10,7 +10,6 @@ import {
   Clock,
   MessageSquareText,
   Play,
-  Sparkles,
   Stethoscope,
   TrendingUp,
   UserCheck,
@@ -180,10 +179,6 @@ export default function OverviewDashboard({
       {/* Welcome Strip matching Images 3 & 4 */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <div className="inline-flex items-center gap-1.5 rounded-full bg-[#D6FF3D] px-2.5 py-0.5 text-[11px] font-bold text-[#171923] mb-1.5">
-            <Sparkles className="h-3 w-3" />
-            AI Receptionist Live
-          </div>
           <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-[#171923]">
             Welcome back to your clinic
           </h2>

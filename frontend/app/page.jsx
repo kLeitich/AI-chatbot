@@ -59,11 +59,6 @@ export default function Page() {
       <section className="pt-14 pb-16 px-4 sm:px-6 max-w-6xl mx-auto">
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
           <div className="lg:col-span-6 space-y-6">
-            <div className="inline-flex items-center gap-2 rounded-full bg-[#D6FF3D] px-3.5 py-1 text-xs font-bold text-[#171923]">
-              <Sparkles className="h-3.5 w-3.5" />
-              AI-Powered Multi-Clinic Appointment Platform
-            </div>
-
             <h1 className="text-4xl sm:text-5xl font-extrabold tracking-tight text-[#171923] leading-[1.12]">
               Smarter Clinic Scheduling, Powered by{' '}
               <span className="text-[#304BFF]">WhatsApp AI</span>
