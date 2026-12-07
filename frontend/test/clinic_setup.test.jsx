@@ -169,22 +169,26 @@ describe('ClinicSetup Component', () => {
     })
   })
 
-  it('allows clinic admin to save a custom clinic logo URL', async () => {
+  it('allows clinic admin to rename the clinic and save a custom clinic logo URL', async () => {
     const logoUrl = 'https://cdn.example.com/sunrise-logo.png'
-    api.patch.mockResolvedValueOnce({ data: { logo_url: logoUrl } })
+    api.patch.mockResolvedValueOnce({ data: { name: 'Westlands Heart Centre', logo_url: logoUrl } })
 
     renderWithAdmin(<ClinicSetup tenant="test-clinic" />)
 
+    const nameInput = await screen.findByLabelText(/Clinic Name/i)
+    fireEvent.change(nameInput, { target: { value: 'Westlands Heart Centre' } })
+
     const logoInput = await screen.findByLabelText(/Or Logo Image URL/i)
     fireEvent.change(logoInput, { target: { value: logoUrl } })
-    fireEvent.click(screen.getByRole('button', { name: /Save Clinic Logo/i }))
+    fireEvent.click(screen.getByRole('button', { name: /Save Clinic Profile/i }))
 
     await waitFor(() => {
       expect(api.patch).toHaveBeenCalledWith('/t/test-clinic/admin/settings', {
+        name: 'Westlands Heart Centre',
         logo_url: logoUrl,
       })
     })
-    expect(await screen.findByText(/Clinic logo updated/i)).toBeInTheDocument()
+    expect(await screen.findByText(/Clinic profile & logo saved/i)).toBeInTheDocument()
   })
 })
 

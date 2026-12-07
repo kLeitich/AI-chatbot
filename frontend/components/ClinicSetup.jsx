@@ -39,6 +39,7 @@ export default function ClinicSetup({ tenant = 'default', includeDoctors = true 
 
   // --- Settings State ---
   const [settings, setSettings] = useState({
+    name: '',
     emergency_number: '',
     emergency_message: '',
     logo_url: '',
@@ -81,6 +82,7 @@ export default function ClinicSetup({ tenant = 'default', includeDoctors = true 
     try {
       const res = await api.get(`/t/${tenant}/admin/settings`)
       setSettings({
+        name: res.data?.name || '',
         emergency_number: res.data?.emergency_number || '',
         emergency_message: res.data?.emergency_message || '',
         logo_url: res.data?.logo_url || '',
@@ -216,21 +218,27 @@ export default function ClinicSetup({ tenant = 'default', includeDoctors = true 
   const handleSaveBranding = async (e, overrideUrl = undefined) => {
     if (e) e.preventDefault()
     setBrandingMsg({ error: '', success: '' })
+    const cleanName = (settings.name || '').trim()
+    if (cleanName && cleanName.length < 2) {
+      setBrandingMsg({ error: 'Clinic name must be at least 2 characters.', success: '' })
+      return
+    }
     setSavingLogo(true)
     const nextLogo = typeof overrideUrl === 'string' ? overrideUrl : (settings.logo_url || '').trim()
+    const payload = { logo_url: nextLogo }
+    if (cleanName) payload.name = cleanName
     try {
-      const res = await api.patch(`/t/${tenant}/admin/settings`, {
-        logo_url: nextLogo,
-      })
+      const res = await api.patch(`/t/${tenant}/admin/settings`, payload)
       const savedUrl = res?.data?.logo_url ?? nextLogo
-      setSettings((prev) => ({ ...prev, logo_url: savedUrl }))
-      notifyClinicBrandingUpdated({ logo_url: savedUrl })
+      const savedName = res?.data?.name ?? cleanName
+      setSettings((prev) => ({ ...prev, name: savedName, logo_url: savedUrl }))
+      notifyClinicBrandingUpdated({ name: savedName, logo_url: savedUrl })
       setBrandingMsg({
         error: '',
-        success: savedUrl ? 'Clinic logo updated! Shown on conversations and browser favicon.' : 'Clinic logo removed.',
+        success: 'Clinic profile & logo saved! Updates appear across dashboard, conversations, and favicon.',
       })
     } catch (err) {
-      setBrandingMsg({ error: err?.response?.data?.message || 'Failed to save clinic logo', success: '' })
+      setBrandingMsg({ error: err?.response?.data?.message || 'Failed to save clinic profile', success: '' })
     } finally {
       setSavingLogo(false)
     }
@@ -579,13 +587,13 @@ export default function ClinicSetup({ tenant = 'default', includeDoctors = true 
         </section>
       )}
 
-      {/* SECTION 2B: CLINIC BRANDING & LOGO */}
+      {/* SECTION 2B: CLINIC PROFILE, NAME & LOGO */}
       {canManageSettings && (
         <section className="bg-white border border-[#E6E7EB] rounded-2xl p-5 shadow-card space-y-4">
           <div className="border-b border-[#E6E7EB] pb-3">
-            <h2 className="text-lg font-bold text-[#171923]">Clinic Branding &amp; Logo</h2>
+            <h2 className="text-lg font-bold text-[#171923]">Clinic Profile &amp; Branding</h2>
             <p className="text-xs text-[#707582]">
-              Upload your clinic logo or paste an HTTPS image URL. It appears in patient conversations, staff inbox, and your browser tab favicon.
+              Update your clinic display name or upload a custom logo. Changes appear in conversations, the sidebar, and your browser tab favicon.
             </p>
           </div>
 
@@ -601,10 +609,25 @@ export default function ClinicSetup({ tenant = 'default', includeDoctors = true 
           )}
 
           <form onSubmit={handleSaveBranding} className="space-y-4">
+            <div>
+              <label htmlFor="clinic-display-name" className="block text-xs font-semibold text-[#171923] mb-1">
+                Clinic Name
+              </label>
+              <input
+                id="clinic-display-name"
+                type="text"
+                minLength={2}
+                placeholder="e.g. Westlands Medical Centre"
+                className="w-full border border-[#E6E7EB] rounded-xl p-2.5 text-sm bg-white focus:border-[#304BFF] focus:outline-none"
+                value={settings.name || ''}
+                onChange={(e) => setSettings({ ...settings, name: e.target.value })}
+              />
+            </div>
+
             <div className="flex flex-col sm:flex-row sm:items-center gap-4">
               <ClinicLogo
                 logoUrl={settings.logo_url}
-                clinicName={tenant}
+                clinicName={settings.name || tenant}
                 className="h-16 w-16 rounded-2xl"
                 iconClassName="h-7 w-7"
               />
@@ -655,7 +678,7 @@ export default function ClinicSetup({ tenant = 'default', includeDoctors = true 
               disabled={savingLogo}
               className="px-4 py-2 bg-[#304BFF] hover:bg-[#243CE0] text-white rounded-xl text-sm font-semibold transition disabled:opacity-60"
             >
-              {savingLogo ? 'Saving Logo...' : 'Save Clinic Logo'}
+              {savingLogo ? 'Saving...' : 'Save Clinic Profile'}
             </button>
           </form>
         </section>

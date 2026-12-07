@@ -427,13 +427,15 @@ func companyRegisterHandler(c *fiber.Ctx) error {
 
 	// Always creates RoleTenantAdmin - never accepts role from request
 	adminUser := User{
-		Email:              strings.ToLower(strings.TrimSpace(req.AdminEmail)),
-		Password:           hashedPassword,
-		Role:               RoleTenantAdmin,
-		Status:             "active",
-		MustChangePassword: false,
-		TokenVersion:       1,
-		TenantID:           tenant.ID,
+		Email:                   strings.ToLower(strings.TrimSpace(req.AdminEmail)),
+		JobTitle:                "Clinic Administrator",
+		UserOnboardingCompleted: true,
+		Password:                hashedPassword,
+		Role:                    RoleTenantAdmin,
+		Status:                  "active",
+		MustChangePassword:      false,
+		TokenVersion:            1,
+		TenantID:                tenant.ID,
 	}
 	if err := db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Create(&adminUser).Error; err != nil {

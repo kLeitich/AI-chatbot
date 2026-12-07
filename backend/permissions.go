@@ -68,6 +68,12 @@ var PermissionPresets = map[string][]string{
 		PermAppointmentsCancel,
 		PermDoctorsView,
 	},
+	"doctor": {
+		PermAppointmentsView,
+		PermAppointmentsCreate,
+		PermAppointmentsEdit,
+		PermDoctorsView,
+	},
 	"manager": {
 		PermAppointmentsView,
 		PermAppointmentsCreate,
@@ -89,15 +95,21 @@ type UserPermission struct {
 }
 
 type UserWithPermissions struct {
-	ID                 uint      `json:"id"`
-	Email              string    `json:"email"`
-	Role               string    `json:"role"`
-	Status             string    `json:"status"`
-	MustChangePassword bool      `json:"must_change_password"`
-	TokenVersion       int       `json:"token_version"`
-	TenantID           uint      `json:"tenant_id"`
-	Permissions        []string  `json:"permissions"`
-	CreatedAt          time.Time `json:"created_at"`
+	ID                      uint      `json:"id"`
+	Email                   string    `json:"email"`
+	FullName                string    `json:"full_name,omitempty"`
+	JobTitle                string    `json:"job_title,omitempty"`
+	Specialty               string    `json:"specialty,omitempty"`
+	Phone                   string    `json:"phone,omitempty"`
+	DoctorID                *uint     `json:"doctor_id,omitempty"`
+	UserOnboardingCompleted bool      `json:"user_onboarding_completed"`
+	Role                    string    `json:"role"`
+	Status                  string    `json:"status"`
+	MustChangePassword      bool      `json:"must_change_password"`
+	TokenVersion            int       `json:"token_version"`
+	TenantID                uint      `json:"tenant_id"`
+	Permissions             []string  `json:"permissions"`
+	CreatedAt               time.Time `json:"created_at"`
 }
 
 // getUserPermissions returns the permissions slice for a user
@@ -218,15 +230,21 @@ func listTenantUsersHandler(c *fiber.Ctx) error {
 		}
 
 		result[i] = UserWithPermissions{
-			ID:                 u.ID,
-			Email:              u.Email,
-			Role:               u.Role,
-			Status:             u.Status,
-			MustChangePassword: u.MustChangePassword,
-			TokenVersion:       u.TokenVersion,
-			TenantID:           u.TenantID,
-			Permissions:        perms,
-			CreatedAt:          u.CreatedAt,
+			ID:                      u.ID,
+			Email:                   u.Email,
+			FullName:                u.FullName,
+			JobTitle:                u.JobTitle,
+			Specialty:               u.Specialty,
+			Phone:                   u.Phone,
+			DoctorID:                u.DoctorID,
+			UserOnboardingCompleted: u.UserOnboardingCompleted,
+			Role:                    u.Role,
+			Status:                  u.Status,
+			MustChangePassword:      u.MustChangePassword,
+			TokenVersion:            u.TokenVersion,
+			TenantID:                u.TenantID,
+			Permissions:             perms,
+			CreatedAt:               u.CreatedAt,
 		}
 	}
 
@@ -236,6 +254,10 @@ func listTenantUsersHandler(c *fiber.Ctx) error {
 type createTenantUserReq struct {
 	Email       string   `json:"email"`
 	Name        string   `json:"name,omitempty"`
+	JobTitle    string   `json:"job_title,omitempty"`
+	Specialty   string   `json:"specialty,omitempty"`
+	Phone       string   `json:"phone,omitempty"`
+	DoctorID    *uint    `json:"doctor_id,omitempty"`
 	Password    string   `json:"password,omitempty"`
 	Preset      string   `json:"preset,omitempty"`
 	Permissions []string `json:"permissions,omitempty"`
@@ -308,14 +330,29 @@ func createTenantUserHandler(c *fiber.Ctx) error {
 		return fiber.NewError(fiber.StatusInternalServerError, "failed to hash password")
 	}
 
+	var linkedDocID *uint
+	if req.DoctorID != nil && *req.DoctorID > 0 {
+		var doc Doctor
+		if err := db.Where("id = ? AND tenant_id = ?", *req.DoctorID, tenantID).First(&doc).Error; err != nil {
+			return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "linked doctor not found in this clinic")
+		}
+		linkedDocID = &doc.ID
+	}
+
 	newUser := User{
-		Email:              cleanEmail,
-		Password:           hashed,
-		Role:               RoleStaff,
-		Status:             "active",
-		MustChangePassword: true,
-		TokenVersion:       1,
-		TenantID:           tenantID,
+		Email:                   cleanEmail,
+		FullName:                strings.TrimSpace(req.Name),
+		JobTitle:                strings.TrimSpace(req.JobTitle),
+		Specialty:               strings.TrimSpace(req.Specialty),
+		Phone:                   strings.TrimSpace(req.Phone),
+		DoctorID:                linkedDocID,
+		UserOnboardingCompleted: false,
+		Password:                hashed,
+		Role:                    RoleStaff,
+		Status:                  "active",
+		MustChangePassword:      true,
+		TokenVersion:            1,
+		TenantID:                tenantID,
 	}
 
 	err = db.Transaction(func(tx *gorm.DB) error {
@@ -332,13 +369,19 @@ func createTenantUserHandler(c *fiber.Ctx) error {
 	defer recordAuditLog(actorID, actorRole, tenantID, "create", "user", newUser.ID, c.IP())
 
 	return c.Status(fiber.StatusCreated).JSON(fiber.Map{
-		"id":                   newUser.ID,
-		"email":                newUser.Email,
-		"role":                 newUser.Role,
-		"status":               newUser.Status,
-		"must_change_password": newUser.MustChangePassword,
-		"temporary_password":   tempPassword,
-		"permissions":          cleanPerms,
+		"id":                        newUser.ID,
+		"email":                     newUser.Email,
+		"full_name":                 newUser.FullName,
+		"job_title":                 newUser.JobTitle,
+		"specialty":                 newUser.Specialty,
+		"phone":                     newUser.Phone,
+		"doctor_id":                 newUser.DoctorID,
+		"user_onboarding_completed": newUser.UserOnboardingCompleted,
+		"role":                      newUser.Role,
+		"status":                    newUser.Status,
+		"must_change_password":      newUser.MustChangePassword,
+		"temporary_password":        tempPassword,
+		"permissions":               cleanPerms,
 	})
 }
 
@@ -573,12 +616,136 @@ func getTenantMeHandler(c *fiber.Ctx) error {
 	}
 
 	return c.JSON(fiber.Map{
-		"id":                   user.ID,
-		"email":                user.Email,
-		"role":                 user.Role,
-		"status":               user.Status,
-		"must_change_password": user.MustChangePassword,
-		"permissions":          perms,
+		"id":                        user.ID,
+		"email":                     user.Email,
+		"full_name":                 user.FullName,
+		"job_title":                 user.JobTitle,
+		"specialty":                 user.Specialty,
+		"phone":                     user.Phone,
+		"doctor_id":                 user.DoctorID,
+		"user_onboarding_completed": user.UserOnboardingCompleted,
+		"role":                      user.Role,
+		"status":                    user.Status,
+		"must_change_password":      user.MustChangePassword,
+		"permissions":               perms,
+	})
+}
+
+// updateMyOnboardingHandler saves the logged-in user's personal profile, optional linked doctor schedule, and personal onboarding state
+func updateMyOnboardingHandler(c *fiber.Ctx) error {
+	userID, _ := c.Locals("user_id").(uint)
+	tenantID, _ := c.Locals("tenant_id").(uint)
+	if userID == 0 || tenantID == 0 {
+		return sendError(c, fiber.StatusUnauthorized, ErrCodeTokenExpired, "missing user session")
+	}
+
+	var user User
+	if err := db.Where("id = ? AND tenant_id = ?", userID, tenantID).First(&user).Error; err != nil {
+		return sendError(c, fiber.StatusNotFound, ErrCodeNotFound, "user not found")
+	}
+
+	var req struct {
+		FullName                *string `json:"full_name"`
+		JobTitle                *string `json:"job_title"`
+		Specialty               *string `json:"specialty"`
+		Phone                   *string `json:"phone"`
+		DoctorID                *uint   `json:"doctor_id"`
+		UserOnboardingCompleted *bool   `json:"user_onboarding_completed"`
+		WorkDays                *string `json:"work_days"`
+		WorkStart               *string `json:"work_start"`
+		WorkEnd                 *string `json:"work_end"`
+		SlotMinutes             *int    `json:"slot_minutes"`
+	}
+	if err := c.BodyParser(&req); err != nil {
+		return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "invalid onboarding payload")
+	}
+
+	if req.FullName != nil {
+		cleanName := strings.TrimSpace(*req.FullName)
+		if len(cleanName) > 255 {
+			return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "full_name must be at most 255 characters")
+		}
+		user.FullName = cleanName
+	}
+	if req.JobTitle != nil {
+		user.JobTitle = strings.TrimSpace(*req.JobTitle)
+	}
+	if req.Specialty != nil {
+		user.Specialty = strings.TrimSpace(*req.Specialty)
+	}
+	if req.Phone != nil {
+		user.Phone = strings.TrimSpace(*req.Phone)
+	}
+	if req.DoctorID != nil {
+		if *req.DoctorID == 0 {
+			user.DoctorID = nil
+		} else {
+			var doc Doctor
+			if err := db.Where("id = ? AND tenant_id = ?", *req.DoctorID, tenantID).First(&doc).Error; err != nil {
+				return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "selected doctor profile not found in clinic")
+			}
+			user.DoctorID = &doc.ID
+			if user.FullName == "" {
+				user.FullName = doc.Name
+			}
+			if user.Specialty == "" && doc.Specialty != "" {
+				user.Specialty = doc.Specialty
+			}
+		}
+	}
+	if req.UserOnboardingCompleted != nil {
+		user.UserOnboardingCompleted = *req.UserOnboardingCompleted
+	}
+
+	if err := db.Save(&user).Error; err != nil {
+		return sendError(c, fiber.StatusInternalServerError, ErrCodeServerError, "failed to save user onboarding")
+	}
+
+	// If this user is linked to a Doctor profile in this clinic, allow updating their own clinical schedule fields
+	if user.DoctorID != nil && *user.DoctorID > 0 {
+		docUpdates := map[string]interface{}{}
+		if req.Specialty != nil && strings.TrimSpace(*req.Specialty) != "" {
+			docUpdates["specialty"] = strings.TrimSpace(*req.Specialty)
+		}
+		if req.WorkDays != nil && strings.TrimSpace(*req.WorkDays) != "" {
+			docUpdates["work_days"] = strings.TrimSpace(*req.WorkDays)
+		}
+		if req.WorkStart != nil && strings.TrimSpace(*req.WorkStart) != "" {
+			docUpdates["work_start"] = strings.TrimSpace(*req.WorkStart)
+		}
+		if req.WorkEnd != nil && strings.TrimSpace(*req.WorkEnd) != "" {
+			docUpdates["work_end"] = strings.TrimSpace(*req.WorkEnd)
+		}
+		if req.SlotMinutes != nil && *req.SlotMinutes >= 10 && *req.SlotMinutes <= 120 {
+			docUpdates["slot_minutes"] = *req.SlotMinutes
+		}
+		if len(docUpdates) > 0 {
+			_ = db.Model(&Doctor{}).Where("id = ? AND tenant_id = ?", *user.DoctorID, tenantID).Updates(docUpdates).Error
+		}
+	}
+
+	recordAuditLog(user.ID, user.Role, tenantID, "update", "user_onboarding", user.ID, c.IP())
+
+	var perms []string
+	if user.Role == RoleTenantAdmin {
+		perms = AllPermissions
+	} else {
+		perms, _ = getUserPermissions(user.ID)
+	}
+
+	return c.JSON(fiber.Map{
+		"id":                        user.ID,
+		"email":                     user.Email,
+		"full_name":                 user.FullName,
+		"job_title":                 user.JobTitle,
+		"specialty":                 user.Specialty,
+		"phone":                     user.Phone,
+		"doctor_id":                 user.DoctorID,
+		"user_onboarding_completed": user.UserOnboardingCompleted,
+		"role":                      user.Role,
+		"status":                    user.Status,
+		"must_change_password":      user.MustChangePassword,
+		"permissions":               perms,
 	})
 }
 

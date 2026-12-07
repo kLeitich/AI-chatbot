@@ -181,7 +181,10 @@ export default function ClinicOnboarding({
           logo_url: (profile.logo_url || '').trim(),
           onboarding_step: 2,
         })
-        notifyClinicBrandingUpdated({ logo_url: (profile.logo_url || '').trim() })
+        notifyClinicBrandingUpdated({
+          name: profile.name.trim(),
+          logo_url: (profile.logo_url || '').trim(),
+        })
       }
       setStep(2)
       setSuccess('Clinic profile saved.')

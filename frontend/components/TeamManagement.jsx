@@ -16,6 +16,7 @@ const AVAILABLE_PERMISSIONS = [
 
 const PRESET_MAP = {
   viewer: ['appointments.view', 'doctors.view'],
+  doctor: ['appointments.view', 'appointments.create', 'appointments.edit', 'doctors.view'],
   receptionist: ['appointments.view', 'appointments.create', 'appointments.edit', 'appointments.cancel', 'doctors.view'],
   manager: [
     'appointments.view',
@@ -32,6 +33,7 @@ const PRESET_MAP = {
 
 export default function TeamManagement({ tenant }) {
   const [users, setUsers] = useState([])
+  const [doctors, setDoctors] = useState([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [tempPasswordNotice, setTempPasswordNotice] = useState(null)
@@ -40,6 +42,8 @@ export default function TeamManagement({ tenant }) {
   const [showAddModal, setShowAddModal] = useState(false)
   const [addEmail, setAddEmail] = useState('')
   const [addName, setAddName] = useState('')
+  const [addJobTitle, setAddJobTitle] = useState('Receptionist')
+  const [addDoctorId, setAddDoctorId] = useState('')
   const [addPreset, setAddPreset] = useState('receptionist')
   const [customPerms, setCustomPerms] = useState([])
   const [addPassword, setAddPassword] = useState('')
@@ -56,8 +60,12 @@ export default function TeamManagement({ tenant }) {
     setLoading(true)
     setError('')
     try {
-      const res = await api.get(`/t/${tenant}/admin/users`)
-      setUsers(res.data || [])
+      const [usersRes, docsRes] = await Promise.all([
+        api.get(`/t/${tenant}/admin/users`),
+        api.get(`/t/${tenant}/admin/doctors`).catch(() => ({ data: [] })),
+      ])
+      setUsers(usersRes.data || [])
+      setDoctors(Array.isArray(docsRes?.data) ? docsRes.data : [])
     } catch (e) {
       setError(e?.response?.data?.message || 'Failed to load team members')
     } finally {
@@ -114,6 +122,10 @@ export default function TeamManagement({ tenant }) {
       const payload = {
         email: addEmail,
         name: addName,
+        job_title: addJobTitle,
+      }
+      if (addDoctorId) {
+        payload.doctor_id = Number(addDoctorId)
       }
       if (addPreset === 'custom') {
         payload.permissions = customPerms
@@ -133,6 +145,8 @@ export default function TeamManagement({ tenant }) {
       setShowAddModal(false)
       setAddEmail('')
       setAddName('')
+      setAddJobTitle('Receptionist')
+      setAddDoctorId('')
       setAddPassword('')
       setAddPreset('receptionist')
       setCustomPerms([])
@@ -260,12 +274,35 @@ export default function TeamManagement({ tenant }) {
               {users.map((u) => (
                 <tr key={u.id} className="hover:bg-slate-50">
                   <td className="p-3">
-                    <div className="font-medium text-slate-900">{u.email}</div>
-                    {u.must_change_password && (
-                      <span className="text-xs text-amber-600 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded">
-                        Must change password
+                    <div className="font-medium text-slate-900">
+                      {u.full_name ? `${u.full_name} ` : ''}
+                      <span className={u.full_name ? 'text-xs text-slate-500 font-normal' : ''}>
+                        {u.full_name ? `(${u.email})` : u.email}
                       </span>
-                    )}
+                    </div>
+                    <div className="flex flex-wrap gap-1 mt-1">
+                      {u.job_title && (
+                        <span className="text-[10px] font-semibold text-[#304BFF] bg-[#EEF1FF] px-1.5 py-0.5 rounded">
+                          {u.job_title}
+                        </span>
+                      )}
+                      {u.role !== 'tenant_admin' && (
+                        <span
+                          className={`text-[10px] font-semibold px-1.5 py-0.5 rounded ${
+                            u.user_onboarding_completed
+                              ? 'bg-emerald-50 text-emerald-700'
+                              : 'bg-slate-100 text-slate-600'
+                          }`}
+                        >
+                          {u.user_onboarding_completed ? 'Onboarded' : 'Onboarding Pending'}
+                        </span>
+                      )}
+                      {u.must_change_password && (
+                        <span className="text-xs text-amber-600 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded">
+                          Must change password
+                        </span>
+                      )}
+                    </div>
                   </td>
                   <td className="p-3">
                     <span className={`px-2 py-0.5 rounded text-xs font-semibold ${
@@ -357,6 +394,7 @@ export default function TeamManagement({ tenant }) {
                   className="w-full border rounded-lg p-2 text-sm bg-white"
                 >
                   <option value="custom">Custom Selection</option>
+                  <option value="doctor">Doctor (Appointments, patient flow &amp; schedules)</option>
                   <option value="viewer">Viewer (View appointments & doctors)</option>
                   <option value="receptionist">Receptionist (Book, edit, cancel appointments)</option>
                   <option value="manager">Manager (All appointment & doctor management)</option>
@@ -433,14 +471,53 @@ export default function TeamManagement({ tenant }) {
                 <label className="block text-sm font-medium text-slate-700 mb-1">Role Preset</label>
                 <select
                   value={addPreset}
-                  onChange={(e) => setAddPreset(e.target.value)}
+                  onChange={(e) => {
+                    const nextPreset = e.target.value
+                    setAddPreset(nextPreset)
+                    if (nextPreset === 'doctor') setAddJobTitle('Doctor')
+                    else if (nextPreset === 'receptionist') setAddJobTitle('Receptionist')
+                    else if (nextPreset === 'manager') setAddJobTitle('Clinic Manager')
+                  }}
                   className="w-full border rounded-lg p-2.5 text-sm bg-white"
                 >
-                  <option value="viewer">Viewer (View appointments & doctors)</option>
+                  <option value="doctor">Doctor (Clinical scheduling &amp; patient flow)</option>
                   <option value="receptionist">Receptionist (Book, edit, cancel appointments)</option>
+                  <option value="viewer">Viewer (View appointments & doctors)</option>
                   <option value="manager">Manager (All appointment & doctor management)</option>
                   <option value="custom">Custom Permissions</option>
                 </select>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-sm font-medium text-slate-700 mb-1">Job Title</label>
+                  <input
+                    type="text"
+                    value={addJobTitle}
+                    onChange={(e) => setAddJobTitle(e.target.value)}
+                    className="w-full border rounded-lg p-2.5 text-sm"
+                    placeholder="e.g. Doctor, Nurse, Receptionist"
+                  />
+                </div>
+                {doctors.length > 0 && (
+                  <div>
+                    <label className="block text-sm font-medium text-slate-700 mb-1">
+                      Link Doctor Profile (Optional)
+                    </label>
+                    <select
+                      value={addDoctorId}
+                      onChange={(e) => setAddDoctorId(e.target.value)}
+                      className="w-full border rounded-lg p-2.5 text-sm bg-white"
+                    >
+                      <option value="">None</option>
+                      {doctors.map((d) => (
+                        <option key={d.id} value={d.id}>
+                          {d.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
               </div>
 
               {addPreset === 'custom' && (

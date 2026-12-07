@@ -22,6 +22,7 @@ import ShareAndEmbed from './ShareAndEmbed'
 import IntegrationsSettings from './IntegrationsSettings'
 import DoctorManagement from './DoctorManagement'
 import ClinicOnboarding from './ClinicOnboarding'
+import UserOnboarding from './UserOnboarding'
 import BillingTab from './BillingTab'
 import { clinicApi } from '../services/clinicApi'
 import { useClinicFavicon } from '../lib/useClinicFavicon'
@@ -66,6 +67,8 @@ export default function AdminDashboard({ tenant = 'default' }) {
   const [billingSummary, setBillingSummary] = useState(null)
   const onboardingDismissedRef = useRef(false)
   const hasAutoOpenedOnboardingRef = useRef(false)
+  const userOnboardingDismissedRef = useRef(false)
+  const hasAutoOpenedUserOnboardingRef = useRef(false)
   const recentlySyncedDoctorsRef = useRef(false)
 
   // Modal helpers for doctors, availability, and conflict alternatives
@@ -163,6 +166,21 @@ export default function AdminDashboard({ tenant = 'default' }) {
 
       if (profile?.must_change_password) {
         setForcePasswordChange(true)
+      }
+
+      const isAdminOrSetup =
+        profile?.role === 'tenant_admin' ||
+        (profile?.permissions || []).includes('settings.manage') ||
+        (profile?.permissions || []).includes('doctors.manage')
+
+      if (
+        profile?.user_onboarding_completed === false &&
+        !isAdminOrSetup &&
+        !userOnboardingDismissedRef.current &&
+        !hasAutoOpenedUserOnboardingRef.current
+      ) {
+        hasAutoOpenedUserOnboardingRef.current = true
+        setView('user-onboarding')
       }
 
       const canView = profile?.role === 'tenant_admin' || (profile?.permissions || []).includes('appointments.view')
@@ -605,7 +623,13 @@ export default function AdminDashboard({ tenant = 'default' }) {
         isAdmin: isTenantAdmin,
       }}
       userEmail={userProfile?.email}
+      userFullName={userProfile?.full_name}
+      userJobTitle={userProfile?.job_title}
       userRole={userProfile?.role}
+      onOpenUserOnboarding={() => {
+        userOnboardingDismissedRef.current = false
+        setView('user-onboarding')
+      }}
       searchQuery={globalSearch}
       onSearchChange={setGlobalSearch}
       onNewAppointment={onAddFromTable}
@@ -816,6 +840,25 @@ export default function AdminDashboard({ tenant = 'default' }) {
         </div>
       )}
 
+      {userProfile?.user_onboarding_completed === false && view !== 'user-onboarding' && view !== 'onboarding' && !loadError && (
+        <div className="bg-[#F5F5F0] border border-[#E6E7EB] rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="text-xs text-[#171923]">
+            <span className="font-bold text-[#304BFF]">Personal Profile Setup:</span>{' '}
+            Complete your personal onboarding to set your clinical title, schedule link, and preferences.
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              userOnboardingDismissedRef.current = false
+              setView('user-onboarding')
+            }}
+            className="px-3 py-1.5 rounded-xl bg-[#304BFF] hover:bg-[#243CE0] text-white text-xs font-semibold transition"
+          >
+            Complete My Onboarding
+          </button>
+        </div>
+      )}
+
       {/* Primary View Switcher */}
       {loadError ? (
         <div
@@ -992,6 +1035,26 @@ export default function AdminDashboard({ tenant = 'default' }) {
             )
             loadDoctors()
             loadOnboardingStatus()
+            setView(canViewAppointments ? 'dashboard' : 'doctors')
+          }}
+        />
+      ) : view === 'user-onboarding' ? (
+        <UserOnboarding
+          tenant={tenant}
+          userProfile={userProfile}
+          doctors={activeDoctors}
+          clinicName={clinicName}
+          onSkip={() => {
+            userOnboardingDismissedRef.current = true
+            hasAutoOpenedUserOnboardingRef.current = true
+            setView(canViewAppointments ? 'dashboard' : 'doctors')
+          }}
+          onCompleted={(updatedUser) => {
+            userOnboardingDismissedRef.current = true
+            hasAutoOpenedUserOnboardingRef.current = true
+            if (updatedUser) setLocalUserProfile(updatedUser)
+            if (permCtx.refresh) permCtx.refresh()
+            loadDoctors()
             setView(canViewAppointments ? 'dashboard' : 'doctors')
           }}
         />

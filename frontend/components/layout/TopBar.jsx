@@ -11,6 +11,7 @@ import {
   Plus,
   Search,
   Sparkles,
+  UserCheck,
   UserPlus,
 } from 'lucide-react'
 import api from '../../lib/api'
@@ -27,7 +28,10 @@ export default function TopBar({
   notifications = [],
   onSelectSection,
   userEmail = '',
+  userFullName = '',
+  userJobTitle = '',
   userRole = '',
+  onOpenUserOnboarding,
   onSignOut,
 }) {
   const [showNotifications, setShowNotifications] = useState(false)
@@ -227,10 +231,10 @@ export default function TopBar({
                 className="inline-flex items-center gap-2 rounded-xl border border-[#E6E7EB] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#171923] hover:bg-[#F5F5F0] transition-colors"
               >
                 <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[#304BFF] text-[10px] font-bold text-white">
-                  {(userEmail || 'AD').slice(0, 2).toUpperCase()}
+                  {(userFullName || userEmail || 'AD').slice(0, 2).toUpperCase()}
                 </span>
-                <span className="hidden sm:inline max-w-[110px] truncate">
-                  {userEmail ? userEmail.split('@')[0] : 'Profile'}
+                <span className="hidden sm:inline max-w-[120px] truncate">
+                  {userFullName || (userEmail ? userEmail.split('@')[0] : 'Profile')}
                 </span>
               </button>
 
@@ -238,12 +242,25 @@ export default function TopBar({
                 <div className="absolute right-0 mt-2 w-56 rounded-2xl border border-[#E6E7EB] bg-white py-1.5 shadow-elevated z-50">
                   <div className="px-3.5 py-2 border-b border-[#E6E7EB]">
                     <div className="truncate text-xs font-semibold text-[#171923]">
-                      {userEmail || 'Signed in staff'}
+                      {userFullName || userEmail || 'Signed in staff'}
                     </div>
                     <div className="text-[11px] capitalize text-[#707582]">
-                      {(userRole || 'clinic admin').replace(/_/g, ' ')}
+                      {userJobTitle || (userRole || 'clinic admin').replace(/_/g, ' ')}
                     </div>
                   </div>
+                  {onOpenUserOnboarding && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowProfileMenu(false)
+                        onOpenUserOnboarding()
+                      }}
+                      className="flex w-full items-center gap-2 px-3.5 py-2 text-left text-xs font-medium text-[#171923] hover:bg-[#F5F5F0]"
+                    >
+                      <UserCheck className="h-3.5 w-3.5 text-[#304BFF]" />
+                      My Profile &amp; Onboarding
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => {

@@ -261,6 +261,7 @@ func main() {
 	tenant.Post("/login", authLimiter, loginHandler)
 	tenant.Post("/change-password", jwtMiddleware, changePasswordHandler)
 	tenant.Get("/me", jwtMiddleware, tenantUserMiddleware, getTenantMeHandler)
+	tenant.Patch("/me/onboarding", jwtMiddleware, tenantUserMiddleware, updateMyOnboardingHandler)
 	tenant.Get("/doctors", listDoctors)
 	tenant.Get("/branches", listBranchesHandler)
 	tenant.Get("/reasons", listReasons)

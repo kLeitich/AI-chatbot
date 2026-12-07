@@ -284,4 +284,83 @@ describe('Clinic Onboarding Process & Live Doctor Sync', () => {
     await screen.findByRole('heading', { name: /Create Appointment/i })
     await screen.findByRole('option', { name: 'Dr. Grace Achieng (Pediatrics)' })
   })
+
+  it('auto-opens personal UserOnboarding for invited doctor users and completes onboarding', async () => {
+    api.get.mockImplementation((url) => {
+      if (url.includes('/me')) {
+        return Promise.resolve({
+          data: {
+            id: 22,
+            email: 'dr.sarah@testclinic.internal',
+            full_name: '',
+            job_title: 'Doctor',
+            doctor_id: 1,
+            user_onboarding_completed: false,
+            role: 'staff',
+            permissions: ['appointments.view', 'appointments.create', 'appointments.edit', 'doctors.view'],
+          },
+        })
+      }
+      if (url.includes('/doctors')) {
+        return Promise.resolve({
+          data: [
+            {
+              id: 1,
+              name: 'Dr. Sarah Jenkins',
+              specialty: 'General Practice',
+              work_days: 'Mon,Tue,Wed,Thu,Fri',
+              work_start: '09:00',
+              work_end: '17:00',
+              slot_minutes: 30,
+              active: true,
+            },
+          ],
+        })
+      }
+      if (url.includes('/public-config')) {
+        return Promise.resolve({ data: { name: 'Westlands Medical Centre' } })
+      }
+      return Promise.resolve({ data: [] })
+    })
+
+    api.patch.mockResolvedValue({
+      data: {
+        id: 22,
+        email: 'dr.sarah@testclinic.internal',
+        full_name: 'Dr. Sarah Jenkins',
+        job_title: 'Doctor',
+        doctor_id: 1,
+        user_onboarding_completed: true,
+        role: 'staff',
+        permissions: ['appointments.view', 'appointments.create', 'appointments.edit', 'doctors.view'],
+      },
+    })
+
+    render(
+      <PermissionProvider tenant="test-clinic">
+        <AdminDashboard tenant="test-clinic" />
+      </PermissionProvider>
+    )
+
+    expect(await screen.findByTestId('user-onboarding')).toBeInTheDocument()
+    const nameInput = screen.getByLabelText(/Full Name/i)
+    fireEvent.change(nameInput, { target: { value: 'Dr. Sarah Jenkins' } })
+    fireEvent.click(screen.getByRole('button', { name: /Save & Continue/i }))
+
+    await screen.findByText(/2\. Your Role Workspace Tools/i)
+    fireEvent.click(screen.getByRole('button', { name: /Continue to Checklist/i }))
+
+    await screen.findByText(/3\. Ready to Start Your Shift/i)
+    fireEvent.click(screen.getByRole('button', { name: /Complete Personal Onboarding/i }))
+
+    await waitFor(() => {
+      expect(api.patch).toHaveBeenCalledWith(
+        '/t/test-clinic/me/onboarding',
+        expect.objectContaining({
+          full_name: 'Dr. Sarah Jenkins',
+          user_onboarding_completed: true,
+        })
+      )
+    })
+  })
 })

@@ -24,6 +24,7 @@ func setupPermissionsTestApp(t *testing.T) (*fiber.App, uint, string, string, Us
 
 	tenant := app.Group("/t/:tenant")
 	tenant.Get("/me", jwtMiddleware, tenantUserMiddleware, getTenantMeHandler)
+	tenant.Patch("/me/onboarding", jwtMiddleware, tenantUserMiddleware, updateMyOnboardingHandler)
 
 	admin := tenant.Group("/admin", jwtMiddleware, tenantUserMiddleware)
 	admin.Get("/me", getTenantMeHandler)
@@ -640,6 +641,105 @@ func TestDoctorAndReasonPatchAndInactiveExclusion(t *testing.T) {
 	db.Model(&ReasonOption{}).Where("id = ?", reason.ID).Count(&cnt)
 	if cnt != 0 {
 		t.Errorf("Expected reason ID %d deleted from DB, still found count=%d", reason.ID, cnt)
+	}
+}
+
+func TestUserPersonalOnboardingAndClinicNameChange(t *testing.T) {
+	app, tenantID, tenantSlug, adminTok, _ := setupPermissionsTestApp(t)
+
+	// 1. Clinic admin can rename their clinic after signup via PATCH /admin/settings
+	renamePayload, _ := json.Marshal(map[string]string{"name": "Westlands Heart Institute"})
+	reqRename := httptest.NewRequest("PATCH", fmt.Sprintf("/t/%s/admin/settings", tenantSlug), bytes.NewReader(renamePayload))
+	reqRename.Header.Set("Content-Type", "application/json")
+	reqRename.Header.Set("Authorization", "Bearer "+adminTok)
+	respRename, err := app.Test(reqRename, 10000)
+	if err != nil || respRename.StatusCode != http.StatusOK {
+		t.Fatalf("Failed to rename clinic: err=%v status=%d", err, respRename.StatusCode)
+	}
+	var updatedTenant Tenant
+	db.First(&updatedTenant, tenantID)
+	if updatedTenant.Name != "Westlands Heart Institute" {
+		t.Fatalf("Expected updated clinic name 'Westlands Heart Institute', got %q", updatedTenant.Name)
+	}
+
+	// 2. Create a Doctor record and invite a Doctor user via POST /admin/users with doctor preset
+	doc := Doctor{
+		TenantID:    tenantID,
+		Name:        "Dr. Sarah Jenkins",
+		Specialty:   "General Practice",
+		WorkDays:    "Mon,Tue,Wed,Thu,Fri",
+		WorkStart:   "09:00",
+		WorkEnd:     "17:00",
+		SlotMinutes: 30,
+		Active:      true,
+	}
+	if err := db.Create(&doc).Error; err != nil {
+		t.Fatalf("Failed to create doctor: %v", err)
+	}
+
+	invitePayload, _ := json.Marshal(map[string]any{
+		"email":     "dr.sarah@testclinic.internal",
+		"name":      "Dr. Sarah Jenkins",
+		"job_title": "Doctor",
+		"doctor_id": doc.ID,
+		"preset":    "doctor",
+	})
+	reqInvite := httptest.NewRequest("POST", fmt.Sprintf("/t/%s/admin/users", tenantSlug), bytes.NewReader(invitePayload))
+	reqInvite.Header.Set("Content-Type", "application/json")
+	reqInvite.Header.Set("Authorization", "Bearer "+adminTok)
+	respInvite, err := app.Test(reqInvite, 10000)
+	if err != nil || respInvite.StatusCode != http.StatusCreated {
+		t.Fatalf("Failed to invite doctor user: err=%v status=%d", err, respInvite.StatusCode)
+	}
+	var createdUser struct {
+		ID                      uint     `json:"id"`
+		FullName                string   `json:"full_name"`
+		JobTitle                string   `json:"job_title"`
+		DoctorID                *uint    `json:"doctor_id"`
+		UserOnboardingCompleted bool     `json:"user_onboarding_completed"`
+		Permissions             []string `json:"permissions"`
+	}
+	_ = json.NewDecoder(respInvite.Body).Decode(&createdUser)
+	if createdUser.UserOnboardingCompleted {
+		t.Fatalf("Expected invited doctor user to start with user_onboarding_completed=false")
+	}
+	if createdUser.DoctorID == nil || *createdUser.DoctorID != doc.ID {
+		t.Fatalf("Expected invited doctor user linked to doctor %d, got %v", doc.ID, createdUser.DoctorID)
+	}
+	if len(createdUser.Permissions) != 4 {
+		t.Fatalf("Expected 4 permissions for doctor preset, got %v", createdUser.Permissions)
+	}
+
+	// 3. Doctor completes personal onboarding via PATCH /t/:tenant/me/onboarding (without admin settings perm)
+	docTok, _ := createTenantJWTToken(createdUser.ID, "dr.sarah@testclinic.internal", tenantID, RoleStaff, 1)
+	onboardPayload, _ := json.Marshal(map[string]any{
+		"full_name":                 "Dr. Sarah A. Jenkins",
+		"job_title":                 "Doctor",
+		"specialty":                 "Cardiology",
+		"phone":                     "+254712000999",
+		"work_days":                 "Mon,Wed,Fri",
+		"work_start":                "08:00",
+		"work_end":                  "15:00",
+		"user_onboarding_completed": true,
+	})
+	reqOnboard := httptest.NewRequest("PATCH", fmt.Sprintf("/t/%s/me/onboarding", tenantSlug), bytes.NewReader(onboardPayload))
+	reqOnboard.Header.Set("Content-Type", "application/json")
+	reqOnboard.Header.Set("Authorization", "Bearer "+docTok)
+	respOnboard, err := app.Test(reqOnboard, 10000)
+	if err != nil || respOnboard.StatusCode != http.StatusOK {
+		t.Fatalf("Doctor onboarding failed: err=%v status=%d", err, respOnboard.StatusCode)
+	}
+
+	var refreshedUser User
+	db.First(&refreshedUser, createdUser.ID)
+	if !refreshedUser.UserOnboardingCompleted || refreshedUser.FullName != "Dr. Sarah A. Jenkins" || refreshedUser.Specialty != "Cardiology" {
+		t.Fatalf("Expected user profile & onboarding saved, got %+v", refreshedUser)
+	}
+
+	var refreshedDoc Doctor
+	db.First(&refreshedDoc, doc.ID)
+	if refreshedDoc.Specialty != "Cardiology" || refreshedDoc.WorkDays != "Mon,Wed,Fri" || refreshedDoc.WorkStart != "08:00" {
+		t.Fatalf("Expected linked doctor schedule updated during user onboarding, got %+v", refreshedDoc)
 	}
 }
 

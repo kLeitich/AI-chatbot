@@ -388,6 +388,7 @@ func validateClerkTokenWithOptions(tokStr string, tenantSlug string, companyName
 			newUser := User{
 				TenantID:     targetTenant.ID,
 				Email:        cleanEmail,
+				FullName:     fullName,
 				Role:         RoleStaff,
 				Status:       "active",
 				TokenVersion: 1,
@@ -424,6 +425,7 @@ func validateClerkTokenWithOptions(tokStr string, tenantSlug string, companyName
 				newUser := User{
 					TenantID:     targetTenant.ID,
 					Email:        cleanEmail,
+					FullName:     fullName,
 					Role:         RoleStaff,
 					Status:       "active",
 					TokenVersion: 1,
@@ -486,12 +488,15 @@ func validateClerkTokenWithOptions(tokStr string, tenantSlug string, companyName
 			seedSampleData(newTenant.ID)
 
 			newUser := User{
-				TenantID:     newTenant.ID,
-				Email:        cleanEmail,
-				Role:         RoleTenantAdmin, // Owner/Admin of their practice
-				Status:       "active",
-				TokenVersion: 1,
-				ClerkUserID:  sub,
+				TenantID:                newTenant.ID,
+				Email:                   cleanEmail,
+				FullName:                fullName,
+				JobTitle:                "Clinic Administrator",
+				UserOnboardingCompleted: true,
+				Role:                    RoleTenantAdmin, // Owner/Admin of their practice
+				Status:                  "active",
+				TokenVersion:            1,
+				ClerkUserID:             sub,
 			}
 			if err := db.Transaction(func(tx *gorm.DB) error {
 				if err := tx.Create(&newUser).Error; err != nil {

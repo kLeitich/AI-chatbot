@@ -21,6 +21,7 @@ const PAGE_TITLES = {
   share: 'Share & Embed',
   integrations: 'WhatsApp & Integrations',
   onboarding: 'Clinic Onboarding',
+  'user-onboarding': 'Personal Onboarding',
   analytics: 'Reports & Analytics',
   billing: 'Billing & Credits',
   team: 'Team & Access',
@@ -36,7 +37,10 @@ export default function AppShell({
   clinicLogoUrl = '',
   permissions,
   userEmail,
+  userFullName,
+  userJobTitle,
   userRole,
+  onOpenUserOnboarding,
   isPlatformUser,
   searchQuery,
   onSearchChange,
@@ -94,7 +98,10 @@ export default function AppShell({
           notifications={notifications}
           onSelectSection={onSelectSection}
           userEmail={userEmail}
+          userFullName={userFullName}
+          userJobTitle={userJobTitle}
           userRole={userRole}
+          onOpenUserOnboarding={onOpenUserOnboarding}
           onSignOut={handleSignOut}
         />
 

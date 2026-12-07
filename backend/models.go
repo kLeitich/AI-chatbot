@@ -80,17 +80,23 @@ func (t *Tenant) SetAllowedEmbedOrigins(origins []string) {
 }
 
 type User struct {
-	ID                 uint      `gorm:"primaryKey" json:"id"`
-	Email              string    `gorm:"uniqueIndex:idx_user_email_tenant;size:255;not null" json:"email"`
-	Password           string    `json:"-"`
-	Role               string    `gorm:"size:100;default:staff" json:"role"`
-	Status             string    `gorm:"size:50;default:active" json:"status"` // "active", "disabled"
-	MustChangePassword bool      `gorm:"default:false" json:"must_change_password"`
-	TokenVersion       int       `gorm:"default:1" json:"token_version"`
-	TenantID           uint      `gorm:"index" json:"tenant_id"`
-	ClerkUserID        string    `gorm:"index;size:255" json:"clerk_user_id,omitempty"`
-	CreatedAt          time.Time `json:"created_at"`
-	UpdatedAt          time.Time `json:"updated_at"`
+	ID                      uint      `gorm:"primaryKey" json:"id"`
+	Email                   string    `gorm:"uniqueIndex:idx_user_email_tenant;size:255;not null" json:"email"`
+	FullName                string    `gorm:"size:255" json:"full_name,omitempty"`
+	JobTitle                string    `gorm:"size:120" json:"job_title,omitempty"`
+	Specialty               string    `gorm:"size:120" json:"specialty,omitempty"`
+	Phone                   string    `gorm:"size:50" json:"phone,omitempty"`
+	DoctorID                *uint     `gorm:"index" json:"doctor_id,omitempty"`
+	UserOnboardingCompleted bool      `gorm:"default:false" json:"user_onboarding_completed"`
+	Password                string    `json:"-"`
+	Role                    string    `gorm:"size:100;default:staff" json:"role"`
+	Status                  string    `gorm:"size:50;default:active" json:"status"` // "active", "disabled"
+	MustChangePassword      bool      `gorm:"default:false" json:"must_change_password"`
+	TokenVersion            int       `gorm:"default:1" json:"token_version"`
+	TenantID                uint      `gorm:"index" json:"tenant_id"`
+	ClerkUserID             string    `gorm:"index;size:255" json:"clerk_user_id,omitempty"`
+	CreatedAt               time.Time `json:"created_at"`
+	UpdatedAt               time.Time `json:"updated_at"`
 }
 
 const (
