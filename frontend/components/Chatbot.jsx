@@ -1,6 +1,13 @@
 "use client"
 import { useEffect, useRef, useState } from 'react'
+import { Activity, RotateCcw, Send, ShieldCheck } from 'lucide-react'
 import api from '../lib/api'
+
+const QUICK_PROMPTS = [
+  'Book a consultation tomorrow morning',
+  'Which doctors are available this week?',
+  'Check available afternoon slots',
+]
 
 function Toast({ text, onClose }) {
   useEffect(() => {
@@ -8,7 +15,7 @@ function Toast({ text, onClose }) {
     return () => clearTimeout(id)
   }, [onClose])
   return (
-    <div className="fixed top-4 right-4 bg-gray-900 text-white px-4 py-2 rounded shadow z-50">
+    <div className="fixed top-4 right-4 rounded-xl bg-[#142157] text-white px-4 py-2.5 text-xs font-semibold shadow-elevated z-50 border border-white/10">
       {text}
     </div>
   )
@@ -87,8 +94,19 @@ function MessageBubble({ role, text, emergency, emergencyNumber }) {
 
   return (
     <div className={`flex ${isUser ? 'justify-end' : 'justify-start'}`}>
-      <div className={`max-w-[80%] px-4 py-2 rounded-lg shadow text-sm ${isUser ? 'bg-blue-600 text-white' : 'bg-gray-100 text-gray-900'}`}>
-        {text}
+      <div
+        className={`max-w-[82%] px-4 py-3 text-sm leading-relaxed ${
+          isUser
+            ? 'rounded-2xl rounded-tr-sm bg-[#304BFF] text-white shadow-sm'
+            : 'rounded-2xl rounded-tl-sm border border-[#E6E7EB] bg-white text-[#171923] shadow-xs'
+        }`}
+      >
+        {!isUser && (
+          <div className="mb-1 text-[10px] font-bold uppercase tracking-wider text-[#707582]">
+            Clinic Desk
+          </div>
+        )}
+        <div className="whitespace-pre-line">{text}</div>
       </div>
     </div>
   )
@@ -148,6 +166,19 @@ export default function Chatbot({
   const [toast, setToast] = useState(null)
   const [sessionId, setSessionId] = useState('')
   const bottomRef = useRef(null)
+
+  useEffect(() => {
+    if (!publicConfig?.name) return
+    setMessages((prev) => {
+      if (prev.length === 1 && prev[0].role === 'ai' && !prev[0].emergency) {
+        const nextGreeting = `Hi! Welcome to ${publicConfig.name}. I can book a doctor appointment for you. Tell me your details.`
+        if (prev[0].text !== nextGreeting) {
+          return [{ role: 'ai', text: nextGreeting }]
+        }
+      }
+      return prev
+    })
+  }, [publicConfig?.name])
 
   // Initialize sessionId from safe storage if previously established
   useEffect(() => {
@@ -256,75 +287,136 @@ export default function Chatbot({
     }
   }
 
+  const showQuickPrompts = messages.length === 1 && !loading
+
   return (
-    <div className={isEmbed ? 'w-full h-full flex flex-col p-3 sm:p-4 bg-white' : 'max-w-3xl mx-auto p-4'}>
-      <div className="flex items-center justify-between mb-4">
-        <h1 className="text-2xl font-semibold text-gray-900">
-          {publicConfig?.name ? publicConfig.name : 'AI Doctor Appointment Chatbot'}
-        </h1>
-        <button
-          onClick={startNewConversation}
-          className="text-xs sm:text-sm px-3 py-1.5 rounded-lg border border-gray-300 text-gray-700 hover:bg-gray-50 transition"
-        >
-          Start new conversation
-        </button>
-      </div>
-
-      <div className={`border rounded bg-white p-4 overflow-y-auto space-y-3 shadow ${isEmbed ? 'flex-1 min-h-[300px]' : 'h-[60vh]'}`}>
-        {messages.map((m, i) => (
-          <MessageBubble
-            key={i}
-            role={m.role}
-            text={m.text}
-            emergency={m.emergency}
-            emergencyNumber={m.emergencyNumber}
-          />
-        ))}
-        {loading && (
-          <div className="flex items-center gap-2 text-gray-500">
-            <span className="animate-pulse w-2 h-2 bg-gray-400 rounded-full" />
-            <span className="animate-pulse w-2 h-2 bg-gray-400 rounded-full" />
-            <span className="animate-pulse w-2 h-2 bg-gray-400 rounded-full" />
+    <div
+      className={
+        isEmbed
+          ? 'w-full h-full flex flex-col bg-white'
+          : 'max-w-3xl mx-auto w-full px-4 py-4 sm:py-6'
+      }
+    >
+      <div
+        className={`flex flex-col overflow-hidden bg-white border border-[#E6E7EB] ${
+          isEmbed ? 'h-full rounded-none border-0' : 'rounded-2xl shadow-card'
+        }`}
+      >
+        {/* Header */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E6E7EB] bg-white px-5 py-4">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#304BFF] text-white shadow-xs">
+              <Activity className="h-5 w-5" />
+            </div>
+            <div className="min-w-0">
+              <h1 className="truncate text-base sm:text-lg font-bold tracking-tight text-[#171923]">
+                {publicConfig?.name ? publicConfig.name : 'Clinic Appointment Desk'}
+              </h1>
+              <div className="flex items-center gap-1.5 text-xs text-[#707582]">
+                <span className="h-2 w-2 rounded-full bg-emerald-500" />
+                <span>Online scheduling assistant • Instant booking</span>
+              </div>
+            </div>
           </div>
-        )}
-        <div ref={bottomRef} />
-      </div>
 
-      {/* Task B9 Disclosure above chat input */}
-      <div className="mt-2 text-xs text-slate-500 leading-relaxed">
-        This assistant collects your name, preferred time and reason for visit to book an appointment at {clinicName}. Messages are processed by an AI service.
-        {privacyUrl && (
-          <>
-            {' '}
-            <a
-              href={privacyUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="underline text-blue-600 hover:text-blue-800 font-medium"
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={startNewConversation}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[#E6E7EB] bg-[#F5F5F0] px-3 py-2 text-xs font-semibold text-[#171923] hover:bg-[#E6E7EB]/70 transition"
             >
-              Privacy Policy
-            </a>
-          </>
-        )}
-      </div>
+              <RotateCcw className="h-3.5 w-3.5 text-[#707582]" />
+              <span>Start new conversation</span>
+            </button>
+          </div>
+        </div>
 
-      <div className="mt-2 flex gap-2">
-        <textarea
-          value={input}
-          maxLength={1000}
-          onKeyDown={onKey}
-          onChange={(e) => setInput(e.target.value)}
-          placeholder="e.g., Book me with Dr. Kim tomorrow at 10am for checkup"
-          className="flex-1 border rounded p-3 focus:outline-none focus:ring"
-          rows={2}
-        />
-        <button
-          onClick={send}
-          className="px-4 py-2 rounded bg-blue-600 text-white disabled:opacity-60"
-          disabled={loading}
+        {/* Message Feed */}
+        <div
+          className={`bg-[#F5F5F0]/60 px-4 sm:px-5 py-5 overflow-y-auto space-y-3.5 ${
+            isEmbed ? 'flex-1 min-h-[280px]' : 'h-[56vh] min-h-[380px]'
+          }`}
         >
-          Send
-        </button>
+          {messages.map((m, i) => (
+            <MessageBubble
+              key={i}
+              role={m.role}
+              text={m.text}
+              emergency={m.emergency}
+              emergencyNumber={m.emergencyNumber}
+            />
+          ))}
+
+          {showQuickPrompts && (
+            <div className="pt-2 flex flex-wrap gap-2">
+              {QUICK_PROMPTS.map((prompt) => (
+                <button
+                  key={prompt}
+                  type="button"
+                  onClick={() => setInput(prompt)}
+                  className="rounded-full border border-[#E6E7EB] bg-white px-3.5 py-1.5 text-xs font-medium text-[#171923] hover:border-[#304BFF] hover:text-[#304BFF] shadow-xs transition"
+                >
+                  {prompt}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {loading && (
+            <div className="flex justify-start">
+              <div className="inline-flex items-center gap-1.5 rounded-2xl rounded-tl-sm border border-[#E6E7EB] bg-white px-4 py-3 shadow-xs">
+                <span className="animate-pulse w-2 h-2 bg-[#304BFF] rounded-full" />
+                <span className="animate-pulse w-2 h-2 bg-[#304BFF]/70 rounded-full" />
+                <span className="animate-pulse w-2 h-2 bg-[#304BFF]/40 rounded-full" />
+              </div>
+            </div>
+          )}
+          <div ref={bottomRef} />
+        </div>
+
+        {/* Disclosure & Composer */}
+        <div className="border-t border-[#E6E7EB] bg-white px-4 sm:px-5 py-3.5 space-y-2.5">
+          <div className="flex items-start gap-2 text-xs text-[#707582] leading-relaxed">
+            <ShieldCheck className="h-3.5 w-3.5 text-[#304BFF] shrink-0 mt-0.5" />
+            <div>
+              This assistant collects your name, preferred time and reason for visit to book an appointment at {clinicName}. Messages are processed by an AI service.
+              {privacyUrl && (
+                <>
+                  {' '}
+                  <a
+                    href={privacyUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="underline text-[#304BFF] hover:text-[#243CE0] font-semibold"
+                  >
+                    Privacy Policy
+                  </a>
+                </>
+              )}
+            </div>
+          </div>
+
+          <div className="flex items-end gap-2.5">
+            <textarea
+              value={input}
+              maxLength={1000}
+              onKeyDown={onKey}
+              onChange={(e) => setInput(e.target.value)}
+              placeholder="e.g., Book me with Dr. Kim tomorrow at 10am for checkup"
+              className="flex-1 resize-none rounded-xl border border-[#E6E7EB] bg-[#F5F5F0]/70 px-3.5 py-2.5 text-sm text-[#171923] placeholder:text-[#707582] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#304BFF]/25 focus:border-[#304BFF] transition"
+              rows={2}
+            />
+            <button
+              type="button"
+              onClick={send}
+              className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#304BFF] hover:bg-[#243CE0] px-5 py-3 text-sm font-semibold text-white shadow-sm disabled:opacity-50 transition shrink-0"
+              disabled={loading}
+            >
+              <Send className="h-4 w-4" />
+              <span>Send</span>
+            </button>
+          </div>
+        </div>
       </div>
       {toast && <Toast text={toast} onClose={() => setToast(null)} />}
     </div>
