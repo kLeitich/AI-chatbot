@@ -580,9 +580,16 @@ func (d *DarajaProvider) InitiateRatibaStandingOrder(ctx context.Context, tenant
 
 func mapDarajaResultCode(code string, rawDesc string) (status string, desc string) {
 	c := strings.TrimSpace(code)
+	cleanDesc := strings.TrimSpace(rawDesc)
 	switch c {
 	case "0":
 		return PaymentStatusSucceeded, "Payment confirmed"
+	case "4999":
+		// Safaricom live STK Push Query returns 4999 while the prompt is still awaiting PIN / settlement
+		if cleanDesc != "" {
+			return PaymentStatusPending, cleanDesc
+		}
+		return PaymentStatusPending, "Transaction is still being processed"
 	case "1":
 		return PaymentStatusFailed, "Insufficient funds"
 	case "1032":
@@ -592,8 +599,12 @@ func mapDarajaResultCode(code string, rawDesc string) (status string, desc strin
 	case "2001":
 		return PaymentStatusFailed, "Wrong M-Pesa PIN"
 	default:
-		if strings.TrimSpace(rawDesc) != "" {
-			return PaymentStatusFailed, fmt.Sprintf("Payment failed (code %s): %s", c, strings.TrimSpace(rawDesc))
+		lowerDesc := strings.ToLower(cleanDesc)
+		if strings.Contains(lowerDesc, "still under processing") || strings.Contains(lowerDesc, "being processed") {
+			return PaymentStatusPending, cleanDesc
+		}
+		if cleanDesc != "" {
+			return PaymentStatusFailed, fmt.Sprintf("Payment failed (code %s): %s", c, cleanDesc)
 		}
 		return PaymentStatusFailed, fmt.Sprintf("Payment failed (code %s)", c)
 	}

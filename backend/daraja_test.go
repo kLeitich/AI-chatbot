@@ -499,6 +499,12 @@ func TestDarajaResultCodeMappings(t *testing.T) {
 			t.Fatalf("mapDarajaResultCode(%s) = (%s, %q), expected failed containing %q", tc.code, st, desc, tc.substr)
 		}
 	}
+	if st, desc := mapDarajaResultCode("4999", ""); st != PaymentStatusPending || desc == "" {
+		t.Fatalf("mapDarajaResultCode(4999) = (%s, %q), expected pending", st, desc)
+	}
+	if st, _ := mapDarajaResultCode("5001", "The transaction is still under processing"); st != PaymentStatusPending {
+		t.Fatalf("expected 'still under processing' desc to stay pending, got %s", st)
+	}
 }
 
 func TestDarajaPendingExpiryAfterThreeMinutes(t *testing.T) {
@@ -685,6 +691,18 @@ func TestDarajaProductionBuyGoodsNeutralCallbackHTTP500PendingAndErrorPropagatio
 		case r.URL.Path == "/mpesa/stkpushquery/v1/query":
 			var q map[string]interface{}
 			_ = json.NewDecoder(r.Body).Decode(&q)
+			if q["CheckoutRequestID"] == "ws_CO_4999_pending" {
+				// Safaricom live STK Query returns ResultCode 4999 while user is still entering PIN
+				_ = json.NewEncoder(w).Encode(map[string]interface{}{
+					"ResponseCode":        "0",
+					"ResponseDescription": "The service request has been accepted successfully",
+					"MerchantRequestID":   "mr-prod-4999",
+					"CheckoutRequestID":   "ws_CO_4999_pending",
+					"ResultCode":          "4999",
+					"ResultDesc":          "",
+				})
+				return
+			}
 			if q["CheckoutRequestID"] == "ws_CO_http500_pending" {
 				// Real Safaricom returns HTTP 500 JSON for in-progress STK queries
 				w.WriteHeader(http.StatusInternalServerError)
@@ -782,11 +800,31 @@ func TestDarajaProductionBuyGoodsNeutralCallbackHTTP500PendingAndErrorPropagatio
 		t.Fatalf("expected 20 credits after neutral callback, got %d", bal)
 	}
 
-	// 4. Verify Safaricom HTTP 500 (500.001.1001) returns PaymentStatusPending with nil error
+	// 4. Verify Safaricom HTTP 500 (500.001.1001) & ResultCode 4999 return PaymentStatusPending with nil error
 	provider := getDarajaProvider()
 	vRes, vErr := provider.Verify(t.Context(), "ws_CO_http500_pending")
 	if vErr != nil || vRes.Status != PaymentStatusPending || vRes.ResultCode != "500.001.1001" {
 		t.Fatalf("expected HTTP 500 500.001.1001 to return PaymentStatusPending without error, got res=%+v err=%v", vRes, vErr)
+	}
+	pending4999 := Payment{
+		TenantID:    tenantID,
+		Provider:    PaymentProviderDaraja,
+		Kind:        PaymentKindPack,
+		Item:        "pack_20",
+		AmountKES:   500,
+		Status:      PaymentStatusPending,
+		ProviderRef: "ws_CO_4999_pending",
+		MaskedPhone: "***678",
+		CreatedAt:   time.Now().UTC().Add(-10 * time.Second),
+	}
+	db.Create(&pending4999)
+	p4999Req := httptest.NewRequest("GET", fmt.Sprintf("/t/%s/admin/billing/payments/%d", slug, pending4999.ID), nil)
+	p4999Req.Header.Set("Authorization", "Bearer "+adminTok)
+	p4999Resp, _ := app.Test(p4999Req, 10000)
+	var out4999 Payment
+	_ = json.NewDecoder(p4999Resp.Body).Decode(&out4999)
+	if out4999.Status != PaymentStatusPending {
+		t.Fatalf("expected ResultCode 4999 to keep payment pending instead of failing, got status=%s desc=%q", out4999.Status, out4999.ResultDesc)
 	}
 
 	// 5. Verify Safaricom STK Push rejection surfaces exact errorCode & errorMessage
