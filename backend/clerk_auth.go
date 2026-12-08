@@ -386,10 +386,12 @@ func validateClerkTokenWithOptions(tokStr string, tenantSlug string, companyName
 
 			// Auto-provision user under target tenant as staff with default viewer permissions
 			newUser := User{
-				TenantID:     targetTenant.ID,
-				Email:        cleanEmail,
-				FullName:     fullName,
-				Role:         RoleStaff,
+				TenantID:           targetTenant.ID,
+				Email:              cleanEmail,
+				FullName:           fullName,
+				CalendarScope:      "all",
+				CanSyncOwnCalendar: true,
+				Role:               RoleStaff,
 				Status:       "active",
 				TokenVersion: 1,
 				ClerkUserID:  sub,
@@ -423,10 +425,12 @@ func validateClerkTokenWithOptions(tokStr string, tenantSlug string, companyName
 					return linkMatchedUser(&user)
 				}
 				newUser := User{
-					TenantID:     targetTenant.ID,
-					Email:        cleanEmail,
-					FullName:     fullName,
-					Role:         RoleStaff,
+					TenantID:           targetTenant.ID,
+					Email:              cleanEmail,
+					FullName:           fullName,
+					CalendarScope:      "all",
+					CanSyncOwnCalendar: true,
+					Role:               RoleStaff,
 					Status:       "active",
 					TokenVersion: 1,
 					ClerkUserID:  sub,
@@ -493,6 +497,8 @@ func validateClerkTokenWithOptions(tokStr string, tenantSlug string, companyName
 				FullName:                fullName,
 				JobTitle:                "Clinic Administrator",
 				UserOnboardingCompleted: true,
+				CalendarScope:           "all",
+				CanSyncOwnCalendar:      true,
 				Role:                    RoleTenantAdmin, // Owner/Admin of their practice
 				Status:                  "active",
 				TokenVersion:            1,

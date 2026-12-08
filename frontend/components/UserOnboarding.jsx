@@ -12,6 +12,7 @@ import {
   Users,
 } from 'lucide-react'
 import api from '../lib/api'
+import { clinicApi } from '../services/clinicApi'
 import { usePermissions } from '../context/PermissionContext'
 import {
   SPECIALTY_OPTIONS,
@@ -50,6 +51,51 @@ export default function UserOnboarding({
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
+  const [calStatus, setCalStatus] = useState(null)
+  const [calBusy, setCalBusy] = useState(false)
+
+  useEffect(() => {
+    let active = true
+    clinicApi
+      .getMyGoogleCalendarStatus(tenant)
+      .then((res) => {
+        if (active && res && typeof res === 'object') setCalStatus(res)
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [tenant])
+
+  const handleConnectMyGoogleCal = async () => {
+    setError('')
+    setCalBusy(true)
+    try {
+      const returnTo = typeof window !== 'undefined' ? window.location.pathname : `/t/${tenant}/admin/dashboard`
+      const res = await clinicApi.startMyGoogleCalendarConnect(tenant, returnTo)
+      if (res?.auth_url && typeof window !== 'undefined') {
+        window.location.href = res.auth_url
+      }
+    } catch (err) {
+      setError(err?.response?.data?.message || 'Unable to start Google Calendar SSO')
+    } finally {
+      setCalBusy(false)
+    }
+  }
+
+  const handleDisconnectMyGoogleCal = async () => {
+    setError('')
+    setCalBusy(true)
+    try {
+      await clinicApi.disconnectMyGoogleCalendar(tenant)
+      setCalStatus((prev) => (prev ? { ...prev, connected: false, connected_email: '' } : prev))
+      setSuccess('Disconnected your personal Google Calendar.')
+    } catch (err) {
+      setError(err?.response?.data?.message || 'Failed to disconnect Google Calendar')
+    } finally {
+      setCalBusy(false)
+    }
+  }
 
   const inferredTitle = useMemo(() => {
     if (userProfile?.job_title) return userProfile.job_title
@@ -444,6 +490,47 @@ export default function UserOnboarding({
               </div>
             )}
 
+            {/* Individual Google Calendar SSO Sync */}
+            <div
+              className="rounded-2xl border border-[#BECBFF] bg-[#EEF1FF]/70 p-4 flex flex-wrap items-center justify-between gap-3"
+              data-testid="my-google-calendar-card"
+            >
+              <div>
+                <div className="text-xs font-bold text-[#171923]">
+                  My Google Calendar (Individual SSO Sync)
+                </div>
+                <div className="text-[11px] text-[#707582] mt-0.5">
+                  {calStatus?.can_sync_own_calendar === false
+                    ? 'Personal Google Calendar syncing has been disabled for your account by your clinic administrator.'
+                    : calStatus?.connected
+                      ? `Synced with ${calStatus.connected_email || calStatus.calendar_id} • Bookings sync to both your personal calendar and the clinic calendar.`
+                      : 'Connect your personal Google account via SSO so your assigned appointments sync to both your personal calendar and the clinic calendar.'}
+                </div>
+              </div>
+              {calStatus?.can_sync_own_calendar !== false && (
+                <div className="flex items-center gap-2">
+                  {calStatus?.connected && (
+                    <button
+                      type="button"
+                      disabled={calBusy}
+                      onClick={handleDisconnectMyGoogleCal}
+                      className="px-3 py-2 rounded-xl border border-[#E6E7EB] bg-white hover:bg-[#F5F5F0] text-xs font-semibold text-[#171923]"
+                    >
+                      Disconnect
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={calBusy}
+                    onClick={handleConnectMyGoogleCal}
+                    className="px-3.5 py-2 rounded-xl bg-[#304BFF] hover:bg-[#243CE0] text-white text-xs font-semibold shadow-sm transition disabled:opacity-60"
+                  >
+                    {calStatus?.connected ? 'Reconnect Google Calendar' : 'Connect My Google Calendar'}
+                  </button>
+                </div>
+              )}
+            </div>
+
             <div className="flex justify-end pt-2">
               <button
                 type="submit"
@@ -528,6 +615,24 @@ export default function UserOnboarding({
                 <span className="text-[#707582]">Linked Doctor Schedule</span>
                 <span className="font-bold text-[#171923]">
                   {linkedDoctor ? `${linkedDoctor.name} (${form.work_start}-${form.work_end})` : 'None linked'}
+                </span>
+              </div>
+              <div className="rounded-xl border border-[#E6E7EB] bg-[#F5F5F0]/60 p-3 flex items-center justify-between">
+                <span className="text-[#707582]">Google Calendar Sync</span>
+                <span className={`font-bold ${calStatus?.connected ? 'text-emerald-700' : 'text-[#707582]'}`}>
+                  {calStatus?.connected
+                    ? `Synced (${calStatus.connected_email || 'Google'})`
+                    : calStatus?.can_sync_own_calendar === false
+                      ? 'Restricted by Admin'
+                      : 'Optional (Connect via SSO above)'}
+                </span>
+              </div>
+              <div className="rounded-xl border border-[#E6E7EB] bg-[#F5F5F0]/60 p-3 flex items-center justify-between">
+                <span className="text-[#707582]">Visibility Scope</span>
+                <span className="font-bold text-[#304BFF]">
+                  {(calStatus?.calendar_scope || userProfile?.calendar_scope) === 'own'
+                    ? 'Own Schedule Only'
+                    : 'Clinic-Wide Schedule'}
                 </span>
               </div>
               <div className="rounded-xl border border-[#E6E7EB] bg-[#F5F5F0]/60 p-3 flex items-center justify-between">

@@ -146,4 +146,45 @@ export const clinicApi = {
     const res = await api.get(`/t/${tenant}/admin/patient-flow/${flowId}/events`)
     return Array.isArray(res.data) ? res.data : []
   },
+
+  async getMyGoogleCalendarStatus(tenant) {
+    const res = await api.get(`/t/${tenant}/me/google-calendar/status`)
+    return res.data
+  },
+
+  async startMyGoogleCalendarConnect(tenant, returnTo = '') {
+    const params = { mode: 'individual' }
+    if (returnTo) params.return_to = returnTo
+    const res = await api.get(`/t/${tenant}/me/google-calendar/connect`, { params })
+    return res.data
+  },
+
+  async disconnectMyGoogleCalendar(tenant) {
+    const res = await api.post(`/t/${tenant}/me/google-calendar/disconnect`, {})
+    return res.data
+  },
+
+  async startClinicGoogleCalendarConnect(tenant, { mode = 'clinic', doctorId = null, returnTo = '' } = {}) {
+    const params = { mode }
+    if (doctorId) params.doctor_id = doctorId
+    if (returnTo) params.return_to = returnTo
+    const res = await api.get(`/t/${tenant}/admin/integrations/google-calendar/connect`, { params })
+    return res.data
+  },
+
+  async disconnectAdminGoogleCalendar(tenant, doctorId = null) {
+    const payload = doctorId ? { doctor_id: doctorId } : {}
+    const res = await api.post(`/t/${tenant}/admin/integrations/google-calendar/disconnect`, payload)
+    return res.data
+  },
+
+  async getGoogleCalendarSummary(tenant) {
+    const res = await api.get(`/t/${tenant}/admin/integrations/google-calendar/summary`)
+    return res.data
+  },
+
+  async updateUserVisibility(tenant, userId, payload) {
+    const res = await api.patch(`/t/${tenant}/admin/users/${userId}/visibility`, payload)
+    return res.data
+  },
 }

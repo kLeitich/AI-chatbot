@@ -430,6 +430,8 @@ func companyRegisterHandler(c *fiber.Ctx) error {
 		Email:                   strings.ToLower(strings.TrimSpace(req.AdminEmail)),
 		JobTitle:                "Clinic Administrator",
 		UserOnboardingCompleted: true,
+		CalendarScope:           "all",
+		CanSyncOwnCalendar:      true,
 		Password:                hashedPassword,
 		Role:                    RoleTenantAdmin,
 		Status:                  "active",

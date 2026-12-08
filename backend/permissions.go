@@ -103,6 +103,11 @@ type UserWithPermissions struct {
 	Phone                   string    `json:"phone,omitempty"`
 	DoctorID                *uint     `json:"doctor_id,omitempty"`
 	UserOnboardingCompleted bool      `json:"user_onboarding_completed"`
+	CalendarScope           string    `json:"calendar_scope"`
+	CanSyncOwnCalendar      bool      `json:"can_sync_own_calendar"`
+	GoogleCalendarID        string    `json:"google_calendar_id,omitempty"`
+	GoogleConnectedEmail    string    `json:"google_connected_email,omitempty"`
+	GoogleCalendarConnected bool      `json:"google_calendar_connected"`
 	Role                    string    `json:"role"`
 	Status                  string    `json:"status"`
 	MustChangePassword      bool      `json:"must_change_password"`
@@ -229,6 +234,10 @@ func listTenantUsersHandler(c *fiber.Ctx) error {
 			perms, _ = getUserPermissions(u.ID)
 		}
 
+		scope := u.CalendarScope
+		if scope == "" {
+			scope = "all"
+		}
 		result[i] = UserWithPermissions{
 			ID:                      u.ID,
 			Email:                   u.Email,
@@ -238,6 +247,11 @@ func listTenantUsersHandler(c *fiber.Ctx) error {
 			Phone:                   u.Phone,
 			DoctorID:                u.DoctorID,
 			UserOnboardingCompleted: u.UserOnboardingCompleted,
+			CalendarScope:           scope,
+			CanSyncOwnCalendar:      u.CanSyncOwnCalendar,
+			GoogleCalendarID:        u.GoogleCalendarID,
+			GoogleConnectedEmail:    u.GoogleConnectedEmail,
+			GoogleCalendarConnected: strings.TrimSpace(u.GoogleCalendarToken) != "",
 			Role:                    u.Role,
 			Status:                  u.Status,
 			MustChangePassword:      u.MustChangePassword,
@@ -252,15 +266,17 @@ func listTenantUsersHandler(c *fiber.Ctx) error {
 }
 
 type createTenantUserReq struct {
-	Email       string   `json:"email"`
-	Name        string   `json:"name,omitempty"`
-	JobTitle    string   `json:"job_title,omitempty"`
-	Specialty   string   `json:"specialty,omitempty"`
-	Phone       string   `json:"phone,omitempty"`
-	DoctorID    *uint    `json:"doctor_id,omitempty"`
-	Password    string   `json:"password,omitempty"`
-	Preset      string   `json:"preset,omitempty"`
-	Permissions []string `json:"permissions,omitempty"`
+	Email              string   `json:"email"`
+	Name               string   `json:"name,omitempty"`
+	JobTitle           string   `json:"job_title,omitempty"`
+	Specialty          string   `json:"specialty,omitempty"`
+	Phone              string   `json:"phone,omitempty"`
+	DoctorID           *uint    `json:"doctor_id,omitempty"`
+	CalendarScope      string   `json:"calendar_scope,omitempty"`
+	CanSyncOwnCalendar *bool    `json:"can_sync_own_calendar,omitempty"`
+	Password           string   `json:"password,omitempty"`
+	Preset             string   `json:"preset,omitempty"`
+	Permissions        []string `json:"permissions,omitempty"`
 }
 
 func generateTempPassword() string {
@@ -339,6 +355,15 @@ func createTenantUserHandler(c *fiber.Ctx) error {
 		linkedDocID = &doc.ID
 	}
 
+	calScope := strings.ToLower(strings.TrimSpace(req.CalendarScope))
+	if calScope != "own" {
+		calScope = "all"
+	}
+	canSyncOwn := true
+	if req.CanSyncOwnCalendar != nil {
+		canSyncOwn = *req.CanSyncOwnCalendar
+	}
+
 	newUser := User{
 		Email:                   cleanEmail,
 		FullName:                strings.TrimSpace(req.Name),
@@ -347,6 +372,8 @@ func createTenantUserHandler(c *fiber.Ctx) error {
 		Phone:                   strings.TrimSpace(req.Phone),
 		DoctorID:                linkedDocID,
 		UserOnboardingCompleted: false,
+		CalendarScope:           calScope,
+		CanSyncOwnCalendar:      canSyncOwn,
 		Password:                hashed,
 		Role:                    RoleStaff,
 		Status:                  "active",
@@ -358,6 +385,9 @@ func createTenantUserHandler(c *fiber.Ctx) error {
 	err = db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Create(&newUser).Error; err != nil {
 			return err
+		}
+		if !canSyncOwn {
+			_ = tx.Model(&newUser).Update("can_sync_own_calendar", false).Error
 		}
 		return assignUserPermissions(tx, newUser.ID, cleanPerms)
 	})
@@ -377,6 +407,9 @@ func createTenantUserHandler(c *fiber.Ctx) error {
 		"phone":                     newUser.Phone,
 		"doctor_id":                 newUser.DoctorID,
 		"user_onboarding_completed": newUser.UserOnboardingCompleted,
+		"calendar_scope":            newUser.CalendarScope,
+		"can_sync_own_calendar":     canSyncOwn,
+		"google_calendar_connected": false,
 		"role":                      newUser.Role,
 		"status":                    newUser.Status,
 		"must_change_password":      newUser.MustChangePassword,
@@ -615,6 +648,11 @@ func getTenantMeHandler(c *fiber.Ctx) error {
 		perms, _ = getUserPermissions(user.ID)
 	}
 
+	calScope := user.CalendarScope
+	if calScope == "" {
+		calScope = "all"
+	}
+
 	return c.JSON(fiber.Map{
 		"id":                        user.ID,
 		"email":                     user.Email,
@@ -624,6 +662,11 @@ func getTenantMeHandler(c *fiber.Ctx) error {
 		"phone":                     user.Phone,
 		"doctor_id":                 user.DoctorID,
 		"user_onboarding_completed": user.UserOnboardingCompleted,
+		"calendar_scope":            calScope,
+		"can_sync_own_calendar":     user.CanSyncOwnCalendar,
+		"google_calendar_id":        user.GoogleCalendarID,
+		"google_connected_email":    user.GoogleConnectedEmail,
+		"google_calendar_connected": strings.TrimSpace(user.GoogleCalendarToken) != "",
 		"role":                      user.Role,
 		"status":                    user.Status,
 		"must_change_password":      user.MustChangePassword,
@@ -733,6 +776,11 @@ func updateMyOnboardingHandler(c *fiber.Ctx) error {
 		perms, _ = getUserPermissions(user.ID)
 	}
 
+	calScope := user.CalendarScope
+	if calScope == "" {
+		calScope = "all"
+	}
+
 	return c.JSON(fiber.Map{
 		"id":                        user.ID,
 		"email":                     user.Email,
@@ -742,10 +790,117 @@ func updateMyOnboardingHandler(c *fiber.Ctx) error {
 		"phone":                     user.Phone,
 		"doctor_id":                 user.DoctorID,
 		"user_onboarding_completed": user.UserOnboardingCompleted,
+		"calendar_scope":            calScope,
+		"can_sync_own_calendar":     user.CanSyncOwnCalendar,
+		"google_calendar_id":        user.GoogleCalendarID,
+		"google_connected_email":    user.GoogleConnectedEmail,
+		"google_calendar_connected": strings.TrimSpace(user.GoogleCalendarToken) != "",
 		"role":                      user.Role,
 		"status":                    user.Status,
 		"must_change_password":      user.MustChangePassword,
 		"permissions":               perms,
+	})
+}
+
+// updateUserVisibilityHandler allows tenant admin to configure who can see which calendars/schedules and whether a user can sync their own calendar
+func updateUserVisibilityHandler(c *fiber.Ctx) error {
+	actorID, actorRole := getActorInfo(c)
+	tenantID := c.Locals("tenant_id").(uint)
+
+	targetID, err := strconv.Atoi(c.Params("id"))
+	if err != nil || targetID <= 0 {
+		return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "invalid user id")
+	}
+
+	var targetUser User
+	if err := db.Where("id = ? AND tenant_id = ?", targetID, tenantID).First(&targetUser).Error; err != nil {
+		return sendError(c, fiber.StatusNotFound, ErrCodeNotFound, "user not found in this clinic")
+	}
+
+	var req struct {
+		CalendarScope      *string `json:"calendar_scope"`
+		CanSyncOwnCalendar *bool   `json:"can_sync_own_calendar"`
+		DoctorID           *uint   `json:"doctor_id"`
+		JobTitle           *string `json:"job_title"`
+	}
+	if err := c.BodyParser(&req); err != nil {
+		return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "invalid visibility payload")
+	}
+
+	updates := map[string]interface{}{}
+	if req.CalendarScope != nil {
+		scope := strings.ToLower(strings.TrimSpace(*req.CalendarScope))
+		if scope != "all" && scope != "own" {
+			return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "calendar_scope must be 'all' or 'own'")
+		}
+		if targetUser.Role == RoleTenantAdmin && scope == "own" {
+			return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "clinic administrator always has clinic-wide visibility")
+		}
+		updates["calendar_scope"] = scope
+		targetUser.CalendarScope = scope
+	}
+	if req.CanSyncOwnCalendar != nil {
+		updates["can_sync_own_calendar"] = *req.CanSyncOwnCalendar
+		targetUser.CanSyncOwnCalendar = *req.CanSyncOwnCalendar
+	}
+	if req.JobTitle != nil {
+		jt := strings.TrimSpace(*req.JobTitle)
+		updates["job_title"] = jt
+		targetUser.JobTitle = jt
+	}
+	if req.DoctorID != nil {
+		if *req.DoctorID == 0 {
+			updates["doctor_id"] = nil
+			targetUser.DoctorID = nil
+		} else {
+			var doc Doctor
+			if err := db.Where("id = ? AND tenant_id = ?", *req.DoctorID, tenantID).First(&doc).Error; err != nil {
+				return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "doctor not found in clinic")
+			}
+			updates["doctor_id"] = doc.ID
+			targetUser.DoctorID = &doc.ID
+		}
+	}
+
+	if len(updates) > 0 {
+		if err := db.Model(&targetUser).Updates(updates).Error; err != nil {
+			return sendError(c, fiber.StatusInternalServerError, ErrCodeServerError, "failed to update user visibility settings")
+		}
+		defer recordAuditLog(actorID, actorRole, tenantID, "update_visibility", "user", targetUser.ID, c.IP())
+	}
+
+	var perms []string
+	if targetUser.Role == RoleTenantAdmin {
+		perms = AllPermissions
+	} else {
+		perms, _ = getUserPermissions(targetUser.ID)
+	}
+	calScope := targetUser.CalendarScope
+	if calScope == "" {
+		calScope = "all"
+	}
+
+	return c.JSON(UserWithPermissions{
+		ID:                      targetUser.ID,
+		Email:                   targetUser.Email,
+		FullName:                targetUser.FullName,
+		JobTitle:                targetUser.JobTitle,
+		Specialty:               targetUser.Specialty,
+		Phone:                   targetUser.Phone,
+		DoctorID:                targetUser.DoctorID,
+		UserOnboardingCompleted: targetUser.UserOnboardingCompleted,
+		CalendarScope:           calScope,
+		CanSyncOwnCalendar:      targetUser.CanSyncOwnCalendar,
+		GoogleCalendarID:        targetUser.GoogleCalendarID,
+		GoogleConnectedEmail:    targetUser.GoogleConnectedEmail,
+		GoogleCalendarConnected: strings.TrimSpace(targetUser.GoogleCalendarToken) != "",
+		Role:                    targetUser.Role,
+		Status:                  targetUser.Status,
+		MustChangePassword:      targetUser.MustChangePassword,
+		TokenVersion:            targetUser.TokenVersion,
+		TenantID:                targetUser.TenantID,
+		Permissions:             perms,
+		CreatedAt:               targetUser.CreatedAt,
 	})
 }
 

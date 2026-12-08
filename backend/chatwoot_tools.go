@@ -531,17 +531,10 @@ func ExecuteBookingTool(tenant Tenant, session *ChatSession, toolName string, ra
 			break
 		}
 
-		if tenant.GoogleCalendarEnabled && ap.GoogleEventID != "" {
-			var docCalID string
-			if ap.DoctorID != nil {
-				var doc Doctor
-				if err := db.First(&doc, *ap.DoctorID).Error; err == nil {
-					docCalID = doc.GoogleCalendarID
-				}
-			}
-			go func(evID, calID string) {
-				_ = deleteGoogleCalendarEvent(tenant, evID, calID)
-			}(ap.GoogleEventID, docCalID)
+		if ap.GoogleEventID != "" || ap.ClinicGoogleEventID != "" || ap.DoctorGoogleEventID != "" {
+			go func(t Tenant, app Appointment) {
+				_ = deleteAppointmentGoogleCalendarEvents(t, &app)
+			}(tenant, ap)
 		}
 
 		recordAuditLog(0, "ai_assistant", tenant.ID, "cancel", "appointment", ap.ID, "chatwoot-webhook")
@@ -582,7 +575,7 @@ func ExecuteBookingTool(tenant Tenant, session *ChatSession, toolName string, ra
 			break
 		}
 
-		if tenant.GoogleCalendarEnabled {
+		if shouldSyncGoogleCalendar(tenant, &ap) {
 			go func() {
 				_ = syncAppointmentToGoogleCalendar(tenant, &ap)
 			}()

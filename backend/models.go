@@ -43,6 +43,7 @@ type Tenant struct {
 	// Google Calendar Integration
 	GoogleCalendarEnabled bool   `gorm:"default:false" json:"google_calendar_enabled"`
 	GoogleCalendarID      string `gorm:"size:255" json:"google_calendar_id,omitempty"`
+	GoogleConnectedEmail  string `gorm:"size:255" json:"google_connected_email,omitempty"`
 	GoogleCalendarToken   string `gorm:"type:text" json:"google_calendar_token,omitempty"`
 	GoogleClientID        string `gorm:"size:255" json:"google_client_id,omitempty"`
 	GoogleClientSecret    string `gorm:"size:255" json:"google_client_secret,omitempty"`
@@ -88,6 +89,11 @@ type User struct {
 	Phone                   string    `gorm:"size:50" json:"phone,omitempty"`
 	DoctorID                *uint     `gorm:"index" json:"doctor_id,omitempty"`
 	UserOnboardingCompleted bool      `gorm:"default:false" json:"user_onboarding_completed"`
+	GoogleCalendarID        string    `gorm:"size:255" json:"google_calendar_id,omitempty"`
+	GoogleConnectedEmail    string    `gorm:"size:255" json:"google_connected_email,omitempty"`
+	GoogleCalendarToken     string    `gorm:"type:text" json:"-"`
+	CalendarScope           string    `gorm:"size:32;default:'all'" json:"calendar_scope"` // "all" or "own"
+	CanSyncOwnCalendar      bool      `gorm:"default:true" json:"can_sync_own_calendar"`
 	Password                string    `json:"-"`
 	Role                    string    `gorm:"size:100;default:staff" json:"role"`
 	Status                  string    `gorm:"size:50;default:active" json:"status"` // "active", "disabled"
@@ -124,6 +130,8 @@ type Appointment struct {
 	CancellationReason     string    `gorm:"size:500" json:"cancellation_reason,omitempty"`
 	Source                 *string   `gorm:"size:30" json:"source,omitempty"`
 	GoogleEventID          string    `gorm:"size:255" json:"google_event_id,omitempty"`
+	ClinicGoogleEventID    string    `gorm:"size:255" json:"clinic_google_event_id,omitempty"`
+	DoctorGoogleEventID    string    `gorm:"size:255" json:"doctor_google_event_id,omitempty"`
 	ChatwootConversationID *int      `json:"chatwoot_conversation_id,omitempty"`
 	ChatwootMessageID      *int      `json:"chatwoot_message_id,omitempty"`
 	Reminder24hSent        bool      `gorm:"column:reminder_24h_sent;default:false" json:"reminder_24h_sent"`
@@ -167,7 +175,10 @@ type Doctor struct {
 	ConsultationFee  float64   `gorm:"default:0" json:"consultation_fee"`
 	BranchID         *uint     `gorm:"index" json:"branch_id,omitempty"`
 	BranchName       string    `gorm:"size:255" json:"branch_name,omitempty"`
-	GoogleCalendarID string    `gorm:"size:255" json:"google_calendar_id,omitempty"`
+	GoogleCalendarID      string    `gorm:"size:255" json:"google_calendar_id,omitempty"`
+	GoogleConnectedEmail  string    `gorm:"size:255" json:"google_connected_email,omitempty"`
+	GoogleCalendarToken   string    `gorm:"type:text" json:"-"`
+	GoogleCalendarSynced  bool      `gorm:"-" json:"google_calendar_connected"`
 	CreatedAt        time.Time `json:"created_at"`
 	UpdatedAt        time.Time `json:"updated_at"`
 }

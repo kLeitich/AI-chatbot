@@ -1,6 +1,7 @@
 "use client"
 import { useEffect, useState, useCallback } from 'react'
 import api from '../lib/api'
+import { clinicApi } from '../services/clinicApi'
 
 const AVAILABLE_PERMISSIONS = [
   'appointments.view',
@@ -44,6 +45,8 @@ export default function TeamManagement({ tenant }) {
   const [addName, setAddName] = useState('')
   const [addJobTitle, setAddJobTitle] = useState('Receptionist')
   const [addDoctorId, setAddDoctorId] = useState('')
+  const [addCalendarScope, setAddCalendarScope] = useState('all')
+  const [addCanSyncOwnCalendar, setAddCanSyncOwnCalendar] = useState(true)
   const [addPreset, setAddPreset] = useState('receptionist')
   const [customPerms, setCustomPerms] = useState([])
   const [addPassword, setAddPassword] = useState('')
@@ -55,6 +58,15 @@ export default function TeamManagement({ tenant }) {
   const [editPerms, setEditPerms] = useState([])
   const [editPermError, setEditPermError] = useState('')
   const [editPermSubmitting, setEditPermSubmitting] = useState(false)
+
+  // Edit visibility & calendar scope modal state
+  const [editVisUser, setEditVisUser] = useState(null)
+  const [editVisScope, setEditVisScope] = useState('all')
+  const [editVisSyncOwn, setEditVisSyncOwn] = useState(true)
+  const [editVisDoctorId, setEditVisDoctorId] = useState('')
+  const [editVisJobTitle, setEditVisJobTitle] = useState('')
+  const [editVisSubmitting, setEditVisSubmitting] = useState(false)
+  const [editVisError, setEditVisError] = useState('')
 
   const loadUsers = useCallback(async () => {
     setLoading(true)
@@ -123,6 +135,8 @@ export default function TeamManagement({ tenant }) {
         email: addEmail,
         name: addName,
         job_title: addJobTitle,
+        calendar_scope: addCalendarScope,
+        can_sync_own_calendar: addCanSyncOwnCalendar,
       }
       if (addDoctorId) {
         payload.doctor_id = Number(addDoctorId)
@@ -147,6 +161,8 @@ export default function TeamManagement({ tenant }) {
       setAddName('')
       setAddJobTitle('Receptionist')
       setAddDoctorId('')
+      setAddCalendarScope('all')
+      setAddCanSyncOwnCalendar(true)
       setAddPassword('')
       setAddPreset('receptionist')
       setCustomPerms([])
@@ -209,6 +225,36 @@ export default function TeamManagement({ tenant }) {
       setCustomPerms(customPerms.filter((p) => p !== perm))
     } else {
       setCustomPerms([...customPerms, perm])
+    }
+  }
+
+  const openEditVisibility = (user) => {
+    setEditVisUser(user)
+    setEditVisScope(user.calendar_scope === 'own' ? 'own' : 'all')
+    setEditVisSyncOwn(user.can_sync_own_calendar !== false)
+    setEditVisDoctorId(user.doctor_id ? String(user.doctor_id) : '')
+    setEditVisJobTitle(user.job_title || '')
+    setEditVisError('')
+  }
+
+  const handleUpdateVisibilitySubmit = async (e) => {
+    e.preventDefault()
+    if (!editVisUser) return
+    setEditVisSubmitting(true)
+    setEditVisError('')
+    try {
+      await clinicApi.updateUserVisibility(tenant, editVisUser.id, {
+        calendar_scope: editVisScope,
+        can_sync_own_calendar: editVisSyncOwn,
+        doctor_id: editVisDoctorId ? Number(editVisDoctorId) : 0,
+        job_title: editVisJobTitle.trim(),
+      })
+      setEditVisUser(null)
+      await loadUsers()
+    } catch (err) {
+      setEditVisError(err?.response?.data?.message || 'Failed to update calendar visibility')
+    } finally {
+      setEditVisSubmitting(false)
     }
   }
 
@@ -287,14 +333,30 @@ export default function TeamManagement({ tenant }) {
                         </span>
                       )}
                       {u.role !== 'tenant_admin' && (
-                        <span
-                          className={`text-[10px] font-semibold px-1.5 py-0.5 rounded ${
-                            u.user_onboarding_completed
-                              ? 'bg-emerald-50 text-emerald-700'
-                              : 'bg-slate-100 text-slate-600'
-                          }`}
-                        >
-                          {u.user_onboarding_completed ? 'Onboarded' : 'Onboarding Pending'}
+                        <>
+                          <span
+                            className={`text-[10px] font-semibold px-1.5 py-0.5 rounded ${
+                              u.calendar_scope === 'own'
+                                ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                                : 'bg-slate-100 text-slate-600'
+                            }`}
+                          >
+                            {u.calendar_scope === 'own' ? 'Own Schedule Only' : 'All Clinic'}
+                          </span>
+                          <span
+                            className={`text-[10px] font-semibold px-1.5 py-0.5 rounded ${
+                              u.user_onboarding_completed
+                                ? 'bg-emerald-50 text-emerald-700'
+                                : 'bg-slate-100 text-slate-600'
+                            }`}
+                          >
+                            {u.user_onboarding_completed ? 'Onboarded' : 'Onboarding Pending'}
+                          </span>
+                        </>
+                      )}
+                      {u.google_calendar_connected && (
+                        <span className="text-[10px] font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded">
+                          GCal Synced{u.google_connected_email ? ` (${u.google_connected_email})` : ''}
                         </span>
                       )}
                       {u.must_change_password && (
@@ -344,6 +406,12 @@ export default function TeamManagement({ tenant }) {
                             className="px-2.5 py-1 rounded text-xs font-medium bg-blue-600 hover:bg-blue-700 text-white transition"
                           >
                             Edit Permissions
+                          </button>
+                          <button
+                            onClick={() => openEditVisibility(u)}
+                            className="px-2.5 py-1 rounded text-xs font-medium bg-[#142157] hover:bg-[#1E2F7A] text-white transition"
+                          >
+                            Calendar &amp; Scope
                           </button>
                           <button
                             onClick={() => handleToggleStatus(u)}
@@ -539,6 +607,26 @@ export default function TeamManagement({ tenant }) {
               )}
 
               <div>
+                <label className="block text-sm font-medium text-slate-700 mb-1">Visibility Scope (Who Can See What)</label>
+                <select
+                  value={addCalendarScope}
+                  onChange={(e) => setAddCalendarScope(e.target.value)}
+                  className="w-full border rounded-lg p-2.5 text-sm bg-white"
+                >
+                  <option value="all">Entire Clinic (See all appointments &amp; clinic calendar)</option>
+                  <option value="own">Own Schedule Only (See only own appointments &amp; personal calendar)</option>
+                </select>
+                <label className="mt-2 flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={addCanSyncOwnCalendar}
+                    onChange={(e) => setAddCanSyncOwnCalendar(e.target.checked)}
+                  />
+                  <span>Allow user to connect &amp; sync their personal Google Calendar via SSO</span>
+                </label>
+              </div>
+
+              <div>
                 <label className="block text-sm font-medium text-slate-700 mb-1">
                   Temporary Password (Leave blank to auto-generate)
                 </label>
@@ -565,6 +653,103 @@ export default function TeamManagement({ tenant }) {
                   className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-sm font-medium"
                 >
                   {submitting ? 'Creating...' : 'Create Staff Member'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+      {/* Edit Visibility & Calendar Scope Modal */}
+      {editVisUser && (
+        <div className="fixed inset-0 bg-black/50 grid place-items-center p-4 z-50">
+          <div className="bg-white rounded-2xl shadow-xl w-full max-w-md p-6 space-y-4">
+            <div>
+              <h3 className="text-lg font-bold text-slate-900">Calendar &amp; Visibility Scope</h3>
+              <p className="text-xs text-slate-500">
+                Control which schedules {editVisUser.full_name || editVisUser.email} can see and whether they can connect their personal Google Calendar.
+              </p>
+            </div>
+
+            {editVisError && (
+              <div className="p-3 bg-red-50 border border-red-200 text-red-700 text-xs rounded-lg">
+                {editVisError}
+              </div>
+            )}
+
+            <form onSubmit={handleUpdateVisibilitySubmit} className="space-y-4">
+              <div>
+                <label htmlFor="vis-scope-select" className="block text-xs font-semibold text-slate-700 mb-1">
+                  Appointment &amp; Calendar Visibility
+                </label>
+                <select
+                  id="vis-scope-select"
+                  value={editVisScope}
+                  onChange={(e) => setEditVisScope(e.target.value)}
+                  className="w-full border rounded-lg p-2.5 text-sm bg-white"
+                >
+                  <option value="all">All Clinic Appointments &amp; Calendars</option>
+                  <option value="own">Own Schedule Only (Linked Doctor&apos;s Appointments)</option>
+                </select>
+              </div>
+
+              <div>
+                <label htmlFor="vis-job-title" className="block text-xs font-semibold text-slate-700 mb-1">
+                  Job Title
+                </label>
+                <input
+                  id="vis-job-title"
+                  type="text"
+                  value={editVisJobTitle}
+                  onChange={(e) => setEditVisJobTitle(e.target.value)}
+                  className="w-full border rounded-lg p-2 text-sm bg-white"
+                  placeholder="Doctor, Nurse, Receptionist"
+                />
+              </div>
+
+              {doctors.length > 0 && (
+                <div>
+                  <label htmlFor="vis-doctor-link" className="block text-xs font-semibold text-slate-700 mb-1">
+                    Linked Doctor Profile
+                  </label>
+                  <select
+                    id="vis-doctor-link"
+                    value={editVisDoctorId}
+                    onChange={(e) => setEditVisDoctorId(e.target.value)}
+                    className="w-full border rounded-lg p-2.5 text-sm bg-white"
+                  >
+                    <option value="">Not linked to a doctor</option>
+                    {doctors.map((d) => (
+                      <option key={d.id} value={d.id}>
+                        {d.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={editVisSyncOwn}
+                  onChange={(e) => setEditVisSyncOwn(e.target.checked)}
+                />
+                <span>Allow personal Google Calendar SSO connection</span>
+              </label>
+
+              <div className="flex justify-end gap-2 pt-2 border-t">
+                <button
+                  type="button"
+                  onClick={() => setEditVisUser(null)}
+                  className="px-4 py-2 border rounded-lg text-sm text-slate-700 hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={editVisSubmitting}
+                  className="px-4 py-2 bg-[#304BFF] hover:bg-[#243CE0] text-white rounded-lg text-sm font-medium transition disabled:opacity-60"
+                >
+                  {editVisSubmitting ? 'Saving...' : 'Save Visibility'}
                 </button>
               </div>
             </form>

@@ -31,8 +31,17 @@ func listPatientFlowHandler(c *fiber.Ctx) error {
 	stageFilter := strings.ToLower(strings.TrimSpace(c.Query("stage")))
 	includeDischarged := strings.TrimSpace(c.Query("include_discharged")) == "1"
 
+	restricted, _, matchNames := resolveUserAppointmentScope(c, tenantID)
+	nameSet := make(map[string]bool, len(matchNames))
+	for _, nm := range matchNames {
+		nameSet[nm] = true
+	}
+
 	items := make([]PatientFlow, 0, len(all))
 	for _, row := range all {
+		if restricted && len(nameSet) > 0 && !nameSet[strings.ToLower(strings.TrimSpace(row.Doctor))] {
+			continue
+		}
 		counts[row.Stage]++
 		if stageFilter != "" && row.Stage != stageFilter {
 			continue

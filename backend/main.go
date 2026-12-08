@@ -243,6 +243,7 @@ func main() {
 	app.Post("/auth/forgot-password", passwordResetLimiter, forgotPasswordHandler)
 	app.Post("/auth/reset-password", passwordResetLimiter, resetPasswordHandler)
 	app.Post("/auth/clerk/sync", authLimiter, clerkSyncHandler)
+	app.Get("/auth/google-calendar/callback", googleCalendarOAuthCallbackHandler)
 
 	// Webhooks
 	app.Post("/webhooks/chatwoot", chatwootWebhookHandler)
@@ -262,6 +263,9 @@ func main() {
 	tenant.Post("/change-password", jwtMiddleware, changePasswordHandler)
 	tenant.Get("/me", jwtMiddleware, tenantUserMiddleware, getTenantMeHandler)
 	tenant.Patch("/me/onboarding", jwtMiddleware, tenantUserMiddleware, updateMyOnboardingHandler)
+	tenant.Get("/me/google-calendar/status", jwtMiddleware, tenantUserMiddleware, getMyGoogleCalendarStatusHandler)
+	tenant.Get("/me/google-calendar/connect", jwtMiddleware, tenantUserMiddleware, startGoogleCalendarOAuthHandler)
+	tenant.Post("/me/google-calendar/disconnect", jwtMiddleware, tenantUserMiddleware, disconnectMyGoogleCalendarHandler)
 	tenant.Get("/doctors", listDoctors)
 	tenant.Get("/branches", listBranchesHandler)
 	tenant.Get("/reasons", listReasons)
@@ -319,6 +323,9 @@ func main() {
 	admin.Post("/integrations/chatwoot/sessions/:sessionID/read", requirePermission(PermSettingsManage), markChatwootSessionReadHandler)
 	admin.Post("/integrations/chatwoot/sessions/:sessionID/resume-ai", requirePermission(PermSettingsManage), resumeChatwootAISessionHandler)
 	admin.Post("/integrations/chatwoot/sessions/:sessionID/handover", requirePermission(PermSettingsManage), handoverChatwootSessionHandler)
+	admin.Get("/integrations/google-calendar/connect", requirePermission(PermSettingsManage), startGoogleCalendarOAuthHandler)
+	admin.Post("/integrations/google-calendar/disconnect", requirePermission(PermSettingsManage), disconnectAdminGoogleCalendarHandler)
+	admin.Get("/integrations/google-calendar/summary", requirePermission(PermSettingsManage), getGoogleCalendarSummaryHandler)
 	admin.Get("/analytics/summary", requirePermission(PermAppointmentsView), getTenantAnalyticsSummaryHandler)
 
 	// Billing & booking credits endpoints
@@ -346,6 +353,7 @@ func main() {
 	admin.Get("/users", tenantAdminMiddleware, listTenantUsersHandler)
 	admin.Post("/users", tenantAdminMiddleware, createTenantUserHandler)
 	admin.Patch("/users/:id/permissions", tenantAdminMiddleware, updateUserPermissionsHandler)
+	admin.Patch("/users/:id/visibility", tenantAdminMiddleware, updateUserVisibilityHandler)
 	admin.Patch("/users/:id/status", tenantAdminMiddleware, updateUserStatusHandler)
 	admin.Post("/users/:id/reset-password", tenantAdminMiddleware, resetUserPasswordHandler)
 	admin.Get("/audit", tenantAdminMiddleware, listTenantAuditLogs)

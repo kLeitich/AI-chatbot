@@ -25,6 +25,7 @@ func setupPermissionsTestApp(t *testing.T) (*fiber.App, uint, string, string, Us
 	tenant := app.Group("/t/:tenant")
 	tenant.Get("/me", jwtMiddleware, tenantUserMiddleware, getTenantMeHandler)
 	tenant.Patch("/me/onboarding", jwtMiddleware, tenantUserMiddleware, updateMyOnboardingHandler)
+	tenant.Get("/me/google-calendar/connect", jwtMiddleware, tenantUserMiddleware, startGoogleCalendarOAuthHandler)
 
 	admin := tenant.Group("/admin", jwtMiddleware, tenantUserMiddleware)
 	admin.Get("/me", getTenantMeHandler)
@@ -46,6 +47,7 @@ func setupPermissionsTestApp(t *testing.T) (*fiber.App, uint, string, string, Us
 	admin.Get("/users", tenantAdminMiddleware, listTenantUsersHandler)
 	admin.Post("/users", tenantAdminMiddleware, createTenantUserHandler)
 	admin.Patch("/users/:id/permissions", tenantAdminMiddleware, updateUserPermissionsHandler)
+	admin.Patch("/users/:id/visibility", tenantAdminMiddleware, updateUserVisibilityHandler)
 	admin.Patch("/users/:id/status", tenantAdminMiddleware, updateUserStatusHandler)
 	admin.Post("/users/:id/reset-password", tenantAdminMiddleware, resetUserPasswordHandler)
 
@@ -740,6 +742,104 @@ func TestUserPersonalOnboardingAndClinicNameChange(t *testing.T) {
 	db.First(&refreshedDoc, doc.ID)
 	if refreshedDoc.Specialty != "Cardiology" || refreshedDoc.WorkDays != "Mon,Wed,Fri" || refreshedDoc.WorkStart != "08:00" {
 		t.Fatalf("Expected linked doctor schedule updated during user onboarding, got %+v", refreshedDoc)
+	}
+}
+
+func TestCalendarVisibilityScopeAndPersonalSyncPermission(t *testing.T) {
+	app, tenantID, tenantSlug, adminTok, _ := setupPermissionsTestApp(t)
+
+	docA := Doctor{TenantID: tenantID, Name: "Dr. Alpha", WorkDays: "Mon,Tue,Wed,Thu,Fri", WorkStart: "08:00", WorkEnd: "17:00", SlotMinutes: 30, Active: true}
+	docB := Doctor{TenantID: tenantID, Name: "Dr. Beta", WorkDays: "Mon,Tue,Wed,Thu,Fri", WorkStart: "08:00", WorkEnd: "17:00", SlotMinutes: 30, Active: true}
+	db.Create(&docA)
+	db.Create(&docB)
+
+	apA := Appointment{TenantID: tenantID, PatientName: "Patient A", Doctor: docA.Name, DoctorID: &docA.ID, Date: "2026-12-20", Time: "09:00", Status: StatusConfirmed}
+	apB := Appointment{TenantID: tenantID, PatientName: "Patient B", Doctor: docB.Name, DoctorID: &docB.ID, Date: "2026-12-20", Time: "10:00", Status: StatusConfirmed}
+	db.Create(&apA)
+	db.Create(&apB)
+
+	// Invite Dr. Alpha with calendar_scope='own' and can_sync_own_calendar=false
+	invBody, _ := json.Marshal(map[string]any{
+		"email":                 "alpha@testclinic.internal",
+		"name":                  "Dr. Alpha",
+		"job_title":             "Doctor",
+		"doctor_id":             docA.ID,
+		"preset":                "doctor",
+		"calendar_scope":        "own",
+		"can_sync_own_calendar": false,
+	})
+	reqInv := httptest.NewRequest("POST", fmt.Sprintf("/t/%s/admin/users", tenantSlug), bytes.NewReader(invBody))
+	reqInv.Header.Set("Content-Type", "application/json")
+	reqInv.Header.Set("Authorization", "Bearer "+adminTok)
+	respInv, err := app.Test(reqInv, 10000)
+	if err != nil || respInv.StatusCode != http.StatusCreated {
+		t.Fatalf("create scoped doctor failed: err=%v status=%d", err, respInv.StatusCode)
+	}
+	var created struct {
+		ID uint `json:"id"`
+	}
+	_ = json.NewDecoder(respInv.Body).Decode(&created)
+
+	alphaTok, _ := createTenantJWTToken(created.ID, "alpha@testclinic.internal", tenantID, RoleStaff, 1)
+
+	// 1. Dr. Alpha sees ONLY Appointment A
+	reqList := httptest.NewRequest("GET", fmt.Sprintf("/t/%s/admin/appointments", tenantSlug), nil)
+	reqList.Header.Set("Authorization", "Bearer "+alphaTok)
+	respList, _ := app.Test(reqList, 10000)
+	var appts []Appointment
+	_ = json.NewDecoder(respList.Body).Decode(&appts)
+	if len(appts) != 1 || appts[0].ID != apA.ID {
+		t.Fatalf("Expected scoped doctor to see only own appointment (%d), got %+v", apA.ID, appts)
+	}
+
+	// 2. Dr. Alpha CANNOT modify Dr. Beta's appointment (403 Forbidden)
+	updBody, _ := json.Marshal(map[string]string{"status": StatusCompleted})
+	reqUpd := httptest.NewRequest("PUT", fmt.Sprintf("/t/%s/admin/appointments/%d", tenantSlug, apB.ID), bytes.NewReader(updBody))
+	reqUpd.Header.Set("Content-Type", "application/json")
+	reqUpd.Header.Set("Authorization", "Bearer "+alphaTok)
+	respUpd, _ := app.Test(reqUpd, 10000)
+	if respUpd.StatusCode != http.StatusForbidden {
+		t.Fatalf("Expected 403 modifying another doctor's appointment under calendar_scope=own, got %d", respUpd.StatusCode)
+	}
+
+	// 3. Personal calendar SSO is blocked when can_sync_own_calendar=false (403)
+	reqCal := httptest.NewRequest("GET", fmt.Sprintf("/t/%s/me/google-calendar/connect", tenantSlug), nil)
+	reqCal.Header.Set("Authorization", "Bearer "+alphaTok)
+	respCal, _ := app.Test(reqCal, 10000)
+	if respCal.StatusCode != http.StatusForbidden {
+		t.Fatalf("Expected 403 for personal Google Calendar SSO when restricted, got %d", respCal.StatusCode)
+	}
+
+	// 4. Admin grants clinic-wide visibility & allows personal sync via PATCH /users/:id/visibility
+	visBody, _ := json.Marshal(map[string]any{
+		"calendar_scope":        "all",
+		"can_sync_own_calendar": true,
+	})
+	reqVis := httptest.NewRequest("PATCH", fmt.Sprintf("/t/%s/admin/users/%d/visibility", tenantSlug, created.ID), bytes.NewReader(visBody))
+	reqVis.Header.Set("Content-Type", "application/json")
+	reqVis.Header.Set("Authorization", "Bearer "+adminTok)
+	respVis, err := app.Test(reqVis, 10000)
+	if err != nil || respVis.StatusCode != http.StatusOK {
+		t.Fatalf("visibility update failed: err=%v status=%d", err, respVis.StatusCode)
+	}
+
+	// Now Dr. Alpha sees both appointments (plus any seeded clinic appointments)
+	reqList2 := httptest.NewRequest("GET", fmt.Sprintf("/t/%s/admin/appointments", tenantSlug), nil)
+	reqList2.Header.Set("Authorization", "Bearer "+alphaTok)
+	respList2, _ := app.Test(reqList2, 10000)
+	var appts2 []Appointment
+	_ = json.NewDecoder(respList2.Body).Decode(&appts2)
+	sawA, sawB := false, false
+	for _, a := range appts2 {
+		if a.ID == apA.ID {
+			sawA = true
+		}
+		if a.ID == apB.ID {
+			sawB = true
+		}
+	}
+	if !sawA || !sawB {
+		t.Fatalf("Expected Dr. Alpha to see both apA (%d) and apB (%d) after visibility updated to 'all', got %d appointments", apA.ID, apB.ID, len(appts2))
 	}
 }
 

@@ -65,6 +65,7 @@ export default function AdminDashboard({ tenant = 'default' }) {
   // Onboarding & billing summary state
   const [onboardingStatus, setOnboardingStatus] = useState(null)
   const [billingSummary, setBillingSummary] = useState(null)
+  const [gcalBanner, setGcalBanner] = useState(null)
   const onboardingDismissedRef = useRef(false)
   const hasAutoOpenedOnboardingRef = useRef(false)
   const userOnboardingDismissedRef = useRef(false)
@@ -401,6 +402,27 @@ export default function AdminDashboard({ tenant = 'default' }) {
       // ignore if onboarding status endpoint is unavailable in stripped test mocks
     }
   }, [tenant, canAccessOnboarding])
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const qs = new URLSearchParams(window.location.search)
+    const gcalStatus = qs.get('gcal')
+    const gcalErr = qs.get('gcal_error')
+    const gcalMode = qs.get('mode') || 'individual'
+    if (gcalStatus === 'connected') {
+      setGcalBanner({
+        ok: true,
+        text:
+          gcalMode === 'clinic'
+            ? 'Clinic Master Google Calendar connected via SSO!'
+            : gcalMode === 'doctor'
+              ? 'Doctor Google Calendar connected via SSO!'
+              : 'Your personal Google Calendar has been connected via SSO! Appointments will sync to both your calendar and the clinic calendar.',
+      })
+    } else if (gcalErr) {
+      setGcalBanner({ ok: false, text: `Google Calendar connection did not complete (${gcalErr}).` })
+    }
+  }, [])
 
   useEffect(() => {
     loadOnboardingStatus()
@@ -837,6 +859,34 @@ export default function AdminDashboard({ tenant = 'default' }) {
           >
             Resume Onboarding
           </button>
+        </div>
+      )}
+
+      {gcalBanner && !loadError && (
+        <div
+          className={`rounded-2xl border px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs ${
+            gcalBanner.ok
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+              : 'bg-rose-50 border-rose-200 text-rose-900'
+          }`}
+        >
+          <span className="font-semibold">{gcalBanner.text}</span>
+          <button
+            type="button"
+            onClick={() => setGcalBanner(null)}
+            className="text-xs font-bold underline"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {userProfile?.calendar_scope === 'own' && !loadError && (
+        <div className="bg-[#EEF1FF] border border-[#BECBFF] rounded-2xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-[#171923]">
+          <div>
+            <span className="font-bold text-[#304BFF]">Own Schedule View:</span>{' '}
+            Your clinic administrator scoped your account to view and manage only appointments assigned to your schedule.
+          </div>
         </div>
       )}
 

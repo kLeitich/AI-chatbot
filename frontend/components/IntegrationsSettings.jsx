@@ -1,6 +1,7 @@
 "use client"
 import { useEffect, useState, useCallback } from 'react'
 import api from '../lib/api'
+import { clinicApi } from '../services/clinicApi'
 
 export default function IntegrationsSettings({ tenant = 'default' }) {
   const [loading, setLoading] = useState(true)
@@ -14,6 +15,8 @@ export default function IntegrationsSettings({ tenant = 'default' }) {
   const [sessions, setSessions] = useState([])
   const [branches, setBranches] = useState([])
   const [newBranch, setNewBranch] = useState({ name: '', address: '', phone: '' })
+  const [calSummary, setCalSummary] = useState(null)
+  const [gcalBusy, setGcalBusy] = useState('')
 
   const [form, setForm] = useState({
     // Provider Profile & Omnichannel AI Preferences
@@ -60,10 +63,11 @@ export default function IntegrationsSettings({ tenant = 'default' }) {
     setLoading(true)
     setMsg({ error: '', success: '' })
     try {
-      const [settingsRes, sessRes, branchRes] = await Promise.all([
+      const [settingsRes, sessRes, branchRes, gcalRes] = await Promise.all([
         api.get(`/t/${tenant}/admin/settings`),
         api.get(`/t/${tenant}/admin/integrations/chatwoot/sessions`).catch(() => ({ data: [] })),
         api.get(`/t/${tenant}/admin/branches`).catch(() => ({ data: [] })),
+        clinicApi.getGoogleCalendarSummary(tenant).catch(() => null),
       ])
 
       const d = settingsRes.data || {}
@@ -98,6 +102,7 @@ export default function IntegrationsSettings({ tenant = 'default' }) {
       })
       setSessions(Array.isArray(sessRes.data) ? sessRes.data : [])
       setBranches(Array.isArray(branchRes.data) ? branchRes.data : [])
+      setCalSummary(gcalRes)
     } catch (err) {
       setMsg({
         error: err?.response?.data?.message || 'Failed to load integration settings',
@@ -203,6 +208,39 @@ export default function IntegrationsSettings({ tenant = 'default' }) {
       fetchSettingsAndMonitorData()
     } catch (err) {
       setMsg({ error: 'Failed to delete branch', success: '' })
+    }
+  }
+
+  const handleConnectGoogleCalendar = async (mode = 'clinic', doctorId = null) => {
+    setGcalBusy(`${mode}:${doctorId || 'clinic'}`)
+    setMsg({ error: '', success: '' })
+    try {
+      const returnTo = typeof window !== 'undefined' ? window.location.pathname : `/t/${tenant}/admin/dashboard`
+      const data = await clinicApi.startClinicGoogleCalendarConnect(tenant, { mode, doctorId, returnTo })
+      if (data?.auth_url && typeof window !== 'undefined') {
+        window.location.href = data.auth_url
+      }
+    } catch (err) {
+      setMsg({
+        error: err?.response?.data?.message || 'Unable to start Google Calendar SSO. Save your Google Client ID first.',
+        success: '',
+      })
+    } finally {
+      setGcalBusy('')
+    }
+  }
+
+  const handleDisconnectGoogleCalendar = async (doctorId = null) => {
+    setGcalBusy(`disconnect:${doctorId || 'clinic'}`)
+    setMsg({ error: '', success: '' })
+    try {
+      await clinicApi.disconnectAdminGoogleCalendar(tenant, doctorId)
+      setMsg({ error: '', success: doctorId ? 'Doctor calendar disconnected.' : 'Clinic calendar disconnected.' })
+      await fetchSettingsAndMonitorData()
+    } catch (err) {
+      setMsg({ error: err?.response?.data?.message || 'Failed to disconnect calendar', success: '' })
+    } finally {
+      setGcalBusy('')
     }
   }
 
@@ -567,9 +605,9 @@ export default function IntegrationsSettings({ tenant = 'default' }) {
                 📅
               </div>
               <div>
-                <h2 className="text-base font-bold text-gray-900">Google Calendar Two-Way Sync</h2>
+                <h2 className="text-base font-bold text-gray-900">Google Calendar Two-Way Sync (Clinic &amp; Individual)</h2>
                 <p className="text-xs text-gray-500">
-                  Sync confirmed appointments directly to Google Calendar and automatically block busy times.
+                  Sync confirmed appointments to both the clinic calendar and each doctor&apos;s individual Google Calendar.
                 </p>
               </div>
             </div>
@@ -582,6 +620,40 @@ export default function IntegrationsSettings({ tenant = 'default' }) {
               />
               <div className="w-11 h-6 bg-gray-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-blue-600"></div>
             </label>
+          </div>
+
+          {/* 1-Click Clinic Google SSO Card */}
+          <div className="rounded-xl border border-[#E6E7EB] bg-[#F5F5F0]/70 p-4 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <div className="text-xs font-bold text-[#171923]">
+                Clinic Master Calendar SSO
+              </div>
+              <div className="text-[11px] text-[#707582] mt-0.5">
+                {calSummary?.clinic?.connected
+                  ? `Connected${calSummary.clinic.connected_email ? ` (${calSummary.clinic.connected_email})` : ''} • Calendar: ${calSummary.clinic.calendar_id || 'primary'}`
+                  : 'Connect your clinic Google account with 1 click so all bookings appear on the shared clinic calendar.'}
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              {calSummary?.clinic?.connected && (
+                <button
+                  type="button"
+                  disabled={Boolean(gcalBusy)}
+                  onClick={() => handleDisconnectGoogleCalendar(null)}
+                  className="px-3 py-2 rounded-xl border border-[#E6E7EB] bg-white hover:bg-[#F5F5F0] text-xs font-semibold text-[#171923]"
+                >
+                  Disconnect
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={Boolean(gcalBusy)}
+                onClick={() => handleConnectGoogleCalendar('clinic', null)}
+                className="px-4 py-2 rounded-xl bg-[#304BFF] hover:bg-[#243CE0] text-white text-xs font-semibold shadow-sm transition disabled:opacity-60"
+              >
+                {calSummary?.clinic?.connected ? 'Reconnect Clinic Google SSO' : 'Connect Clinic Calendar (Google SSO)'}
+              </button>
+            </div>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -644,6 +716,57 @@ export default function IntegrationsSettings({ tenant = 'default' }) {
               />
             </div>
           </div>
+
+          {/* Individual Doctor Calendars & Access */}
+          {Array.isArray(calSummary?.doctors) && calSummary.doctors.length > 0 && (
+            <div className="pt-4 border-t border-[#E6E7EB] space-y-3" data-testid="individual-calendars-section">
+              <div>
+                <h3 className="text-xs font-bold uppercase tracking-wide text-[#171923]">
+                  Individual Doctor Calendars (Dual Sync with Clinic Calendar)
+                </h3>
+                <p className="text-[11px] text-[#707582]">
+                  Connect each doctor&apos;s individual Google Calendar here (or let them connect via SSO in their own onboarding) so bookings sync to both their personal calendar and the clinic calendar.
+                </p>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                {calSummary.doctors.map((doc) => (
+                  <div
+                    key={doc.doctor_id}
+                    className="rounded-xl border border-[#E6E7EB] bg-white p-3 flex items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-[#171923] truncate">{doc.name}</div>
+                      <div className="text-[11px] text-[#707582] truncate">
+                        {doc.connected
+                          ? `Connected: ${doc.connected_email || doc.calendar_id}`
+                          : 'Not connected yet'}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {doc.connected && (
+                        <button
+                          type="button"
+                          disabled={Boolean(gcalBusy)}
+                          onClick={() => handleDisconnectGoogleCalendar(doc.doctor_id)}
+                          className="px-2.5 py-1.5 rounded-lg border border-[#E6E7EB] text-[11px] font-semibold text-[#707582] hover:bg-[#F5F5F0]"
+                        >
+                          Disconnect
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={Boolean(gcalBusy)}
+                        onClick={() => handleConnectGoogleCalendar('doctor', doc.doctor_id)}
+                        className="px-2.5 py-1.5 rounded-lg bg-[#EEF1FF] hover:bg-[#DCE3FF] text-[#304BFF] text-[11px] font-semibold"
+                      >
+                        {doc.connected ? 'Reconnect' : 'Connect Google SSO'}
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* SECTION 4: CLERK SINGLE SIGN-ON */}

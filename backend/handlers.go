@@ -233,7 +233,7 @@ func chatHandler(c *fiber.Ctx) error {
 			conv = ConversationState{}
 			setConversation(convKey, conv)
 
-			if tenant.GoogleCalendarEnabled {
+			if shouldSyncGoogleCalendar(tenant, &finalApp) {
 				go func() {
 					_ = syncAppointmentToGoogleCalendar(tenant, &finalApp)
 				}()
@@ -370,8 +370,21 @@ func listAppointments(c *fiber.Ctx) error {
 		return fiber.NewError(fiber.StatusUnauthorized, "tenant not found in token")
 	}
 
+	query := db.Where("tenant_id = ?", tenantID)
+	if restricted, docID, matchNames := resolveUserAppointmentScope(c, tenantID); restricted {
+		if docID > 0 && len(matchNames) > 0 {
+			query = query.Where("doctor_id = ? OR LOWER(TRIM(doctor)) IN ?", docID, matchNames)
+		} else if docID > 0 {
+			query = query.Where("doctor_id = ?", docID)
+		} else if len(matchNames) > 0 {
+			query = query.Where("LOWER(TRIM(doctor)) IN ?", matchNames)
+		} else {
+			return c.JSON([]Appointment{})
+		}
+	}
+
 	var apps []Appointment
-	if err := db.Where("tenant_id = ?", tenantID).Order("created_at DESC").Find(&apps).Error; err != nil {
+	if err := query.Order("created_at DESC").Find(&apps).Error; err != nil {
 		return fiber.NewError(fiber.StatusInternalServerError, "failed to list appointments")
 	}
 	return c.JSON(apps)
@@ -424,7 +437,7 @@ func createAppointment(c *fiber.Ctx) error {
 	}
 	if in.TenantID > 0 {
 		var tenant Tenant
-		if err := db.First(&tenant, in.TenantID).Error; err == nil && tenant.GoogleCalendarEnabled {
+		if err := db.First(&tenant, in.TenantID).Error; err == nil && shouldSyncGoogleCalendar(tenant, &in) {
 			go func() {
 				_ = syncAppointmentToGoogleCalendar(tenant, &in)
 			}()
@@ -444,6 +457,9 @@ func updateAppointment(c *fiber.Ctx) error {
 	var ap Appointment
 	if err := db.Where("id = ? AND tenant_id = ?", id, tenantID).First(&ap).Error; err != nil {
 		return fiber.NewError(fiber.StatusNotFound, "not found")
+	}
+	if !canAccessScopedAppointment(c, tenantID, &ap) {
+		return sendError(c, fiber.StatusForbidden, ErrCodePermissionDenied, "calendar scope restriction: you can only manage appointments assigned to your schedule")
 	}
 	var in Appointment
 	if err := c.BodyParser(&in); err != nil {
@@ -542,11 +558,11 @@ func updateAppointment(c *fiber.Ctx) error {
 
 	var tenant Tenant
 	if err := db.First(&tenant, tenantID).Error; err == nil {
-		if ap.Status == StatusCancelled && ap.GoogleEventID != "" {
-			go func(eID string) {
-				_ = deleteGoogleCalendarEvent(tenant, eID, "")
-			}(ap.GoogleEventID)
-		} else if slotChanged && tenant.GoogleCalendarEnabled {
+		if ap.Status == StatusCancelled && (ap.GoogleEventID != "" || ap.ClinicGoogleEventID != "" || ap.DoctorGoogleEventID != "") {
+			go func(t Tenant, app Appointment) {
+				_ = deleteAppointmentGoogleCalendarEvents(t, &app)
+			}(tenant, ap)
+		} else if slotChanged && shouldSyncGoogleCalendar(tenant, &ap) {
 			go func(t Tenant, app Appointment) {
 				_ = syncAppointmentToGoogleCalendar(t, &app)
 			}(tenant, ap)
@@ -584,13 +600,16 @@ func deleteAppointment(c *fiber.Ctx) error {
 	if err := db.Where("id = ? AND tenant_id = ?", id, tenantID).First(&ap).Error; err != nil {
 		return fiber.NewError(fiber.StatusNotFound, "appointment not found")
 	}
+	if !canAccessScopedAppointment(c, tenantID, &ap) {
+		return sendError(c, fiber.StatusForbidden, ErrCodePermissionDenied, "calendar scope restriction: you can only delete appointments assigned to your schedule")
+	}
 
-	if ap.GoogleEventID != "" {
+	if ap.GoogleEventID != "" || ap.ClinicGoogleEventID != "" || ap.DoctorGoogleEventID != "" {
 		var tenant Tenant
 		if tErr := db.First(&tenant, tenantID).Error; tErr == nil {
-			go func(eID string) {
-				_ = deleteGoogleCalendarEvent(tenant, eID, "")
-			}(ap.GoogleEventID)
+			go func(t Tenant, app Appointment) {
+				_ = deleteAppointmentGoogleCalendarEvents(t, &app)
+			}(tenant, ap)
 		}
 	}
 
@@ -638,6 +657,9 @@ func listDoctors(c *fiber.Ctx) error {
 	var doctors []Doctor
 	if err := query.Order("name ASC").Find(&doctors).Error; err != nil {
 		return sendError(c, fiber.StatusInternalServerError, ErrCodeServerError, "failed to list doctors")
+	}
+	for i := range doctors {
+		doctors[i].GoogleCalendarSynced = strings.TrimSpace(doctors[i].GoogleCalendarToken) != ""
 	}
 	c.Set("Cache-Control", "no-store, no-cache, must-revalidate")
 	return c.JSON(doctors)
@@ -1113,6 +1135,7 @@ type TenantSettingsResponse struct {
 	// Google Calendar
 	GoogleCalendarEnabled bool   `json:"google_calendar_enabled"`
 	GoogleCalendarID      string `json:"google_calendar_id,omitempty"`
+	GoogleConnectedEmail  string `json:"google_connected_email,omitempty"`
 	GoogleCalendarToken   string `json:"google_calendar_token,omitempty"`
 	GoogleClientID        string `json:"google_client_id,omitempty"`
 	GoogleClientSecret    string `json:"google_client_secret,omitempty"`
@@ -1330,6 +1353,7 @@ func buildTenantSettingsResponse(tenant Tenant) TenantSettingsResponse {
 
 		GoogleCalendarEnabled: tenant.GoogleCalendarEnabled,
 		GoogleCalendarID:      tenant.GoogleCalendarID,
+		GoogleConnectedEmail:  tenant.GoogleConnectedEmail,
 		GoogleCalendarToken:   tenant.GoogleCalendarToken,
 		GoogleClientID:        tenant.GoogleClientID,
 		GoogleClientSecret:    tenant.GoogleClientSecret,

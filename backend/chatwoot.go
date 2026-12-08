@@ -536,8 +536,8 @@ func executeChatwootWebhookMessage(tenant Tenant, payload ChatwootWebhookPayload
 			fmt.Sprintf("✅ [Booka Booking #%d] Confirmed for %s with %s on %s at %s. Phone: %s",
 				confirmedApp.ID, confirmedApp.PatientName, confirmedApp.Doctor, confirmedApp.Date, confirmedApp.Time, phone))
 
-		// Trigger Google Calendar Sync
-		if tenant.GoogleCalendarEnabled {
+		// Trigger Google Calendar Sync (clinic + individual doctor calendars)
+		if shouldSyncGoogleCalendar(tenant, confirmedApp) {
 			go func(t Tenant, ap Appointment) {
 				_ = syncAppointmentToGoogleCalendar(t, &ap)
 			}(tenant, *confirmedApp)

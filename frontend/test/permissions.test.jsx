@@ -1,10 +1,11 @@
 import React from 'react'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { PermissionProvider, usePermissions } from '../context/PermissionContext'
 import AdminDashboard from '../components/AdminDashboard'
 import AppointmentTable from '../components/AppointmentTable'
 import Calendar from '../components/Calendar'
+import TeamManagement from '../components/TeamManagement'
 import api from '../lib/api'
 
 vi.mock('next/navigation', () => ({
@@ -335,5 +336,52 @@ describe('Permission Matrix and View Guards', () => {
     expect(screen.getByText('Team')).toBeInTheDocument()
     expect(screen.getByText('Audit')).toBeInTheDocument()
     expect(screen.getByText('Clinic Setup')).toBeInTheDocument()
+  })
+
+  it('allows tenant admin to configure staff calendar visibility scope and personal sync in TeamManagement', async () => {
+    api.get.mockImplementation((url) => {
+      if (url.includes('/admin/users')) {
+        return Promise.resolve({
+          data: [
+            {
+              id: 21,
+              email: 'dr.sarah@clinic.test',
+              full_name: 'Dr. Sarah Jenkins',
+              job_title: 'Doctor',
+              role: 'staff',
+              status: 'active',
+              calendar_scope: 'all',
+              can_sync_own_calendar: true,
+              google_calendar_connected: false,
+              permissions: ['appointments.view', 'doctors.view'],
+            },
+          ],
+        })
+      }
+      if (url.includes('/admin/doctors')) {
+        return Promise.resolve({ data: [{ id: 1, name: 'Dr. Sarah Jenkins' }] })
+      }
+      return Promise.resolve({ data: [] })
+    })
+    api.patch.mockResolvedValueOnce({ data: { id: 21, calendar_scope: 'own', can_sync_own_calendar: true } })
+
+    render(<TeamManagement tenant="default" />)
+
+    await screen.findByText(/Dr\. Sarah Jenkins/i)
+    fireEvent.click(screen.getByRole('button', { name: /Calendar & Scope/i }))
+
+    const scopeSelect = await screen.findByLabelText(/Appointment & Calendar Visibility/i)
+    fireEvent.change(scopeSelect, { target: { value: 'own' } })
+    fireEvent.click(screen.getByRole('button', { name: /Save Visibility/i }))
+
+    await waitFor(() => {
+      expect(api.patch).toHaveBeenCalledWith(
+        '/t/default/admin/users/21/visibility',
+        expect.objectContaining({
+          calendar_scope: 'own',
+          can_sync_own_calendar: true,
+        })
+      )
+    })
   })
 })

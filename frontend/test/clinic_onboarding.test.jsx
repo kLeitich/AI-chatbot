@@ -317,6 +317,21 @@ describe('Clinic Onboarding Process & Live Doctor Sync', () => {
           ],
         })
       }
+      if (url.includes('/me/google-calendar/status')) {
+        return Promise.resolve({
+          data: {
+            connected: false,
+            can_sync_own_calendar: true,
+            calendar_scope: 'own',
+            clinic_calendar_connected: true,
+            clinic_calendar_email: 'clinic@westlands.com',
+            google_oauth_configured: true,
+          },
+        })
+      }
+      if (url.includes('/me/google-calendar/connect')) {
+        return Promise.resolve({ data: { auth_url: 'https://accounts.google.com/o/oauth2/v2/auth?state=abc' } })
+      }
       if (url.includes('/public-config')) {
         return Promise.resolve({ data: { name: 'Westlands Medical Centre' } })
       }
@@ -343,6 +358,15 @@ describe('Clinic Onboarding Process & Live Doctor Sync', () => {
     )
 
     expect(await screen.findByTestId('user-onboarding')).toBeInTheDocument()
+    const calBtn = await screen.findByRole('button', { name: /Connect My Google Calendar/i })
+    fireEvent.click(calBtn)
+    await waitFor(() => {
+      expect(api.get).toHaveBeenCalledWith(
+        '/t/test-clinic/me/google-calendar/connect',
+        expect.objectContaining({ params: expect.objectContaining({ mode: 'individual' }) })
+      )
+    })
+
     const nameInput = screen.getByLabelText(/Full Name/i)
     fireEvent.change(nameInput, { target: { value: 'Dr. Sarah Jenkins' } })
     fireEvent.click(screen.getByRole('button', { name: /Save & Continue/i }))
