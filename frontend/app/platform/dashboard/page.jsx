@@ -45,6 +45,7 @@ export default function PlatformDashboardPage() {
 
   // Data states
   const [tenants, setTenants] = useState([])
+  const [unsignedWebhooks, setUnsignedWebhooks] = useState([])
   const [users, setUsers] = useState([])
   const [doctors, setDoctors] = useState([])
   const [appointmentsData, setAppointmentsData] = useState({ appointments: [], total: 0, page: 1, limit: 20 })
@@ -124,8 +125,12 @@ export default function PlatformDashboardPage() {
 
   const loadTenants = useCallback(async () => {
     try {
-      const res = await api.get('/platform/tenants')
-      setTenants(res.data || [])
+      const [tRes, uRes] = await Promise.all([
+        api.get('/platform/tenants'),
+        api.get('/platform/security/chatwoot-unsigned').catch(() => ({ data: [] })),
+      ])
+      setTenants(tRes.data || [])
+      setUnsignedWebhooks(Array.isArray(uRes.data) ? uRes.data : [])
     } catch (err) {
       console.error(err)
     }
@@ -606,7 +611,71 @@ export default function PlatformDashboardPage() {
             <div>
               {/* Tab 1: Clinics */}
               {tab === 'tenants' && (
-                <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
+                <div className="space-y-6">
+                  <div className="rounded-2xl border border-[#E6E7EB] bg-white p-5 shadow-card space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h2 className="text-sm font-bold text-[#171923]">
+                          WhatsApp Webhook Security (Rollout Monitor)
+                        </h2>
+                        <p className="text-xs text-[#707582]">
+                          Clinics still receiving unsigned Chatwoot webhooks (wait 48 hours empty before setting{' '}
+                          <code>CHATWOOT_WEBHOOK_ENFORCEMENT=enforce</code>).
+                        </p>
+                      </div>
+                      <span
+                        className={`px-2.5 py-1 rounded-full text-xs font-bold ${
+                          unsignedWebhooks.length > 0
+                            ? 'bg-amber-100 text-amber-900'
+                            : 'bg-emerald-100 text-emerald-800'
+                        }`}
+                      >
+                        {unsignedWebhooks.length} Unsecured
+                      </span>
+                    </div>
+
+                    {unsignedWebhooks.length === 0 ? (
+                      <p className="text-xs text-emerald-700 font-medium bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-2">
+                        All WhatsApp clinics are currently receiving signed webhooks.
+                      </p>
+                    ) : (
+                      <div className="overflow-x-auto rounded-xl border border-[#E6E7EB]">
+                        <table className="min-w-full text-xs">
+                          <thead className="bg-[#F5F5F0] border-b border-[#E6E7EB] text-[#707582]">
+                            <tr>
+                              <th className="px-3 py-2 text-left font-semibold uppercase">Clinic</th>
+                              <th className="px-3 py-2 text-left font-semibold uppercase">Status</th>
+                              <th className="px-3 py-2 text-left font-semibold uppercase">Mode</th>
+                              <th className="px-3 py-2 text-left font-semibold uppercase">Last 24h Unsigned</th>
+                              <th className="px-3 py-2 text-left font-semibold uppercase">Last Unsigned At</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-[#E6E7EB]">
+                            {unsignedWebhooks.map((row) => (
+                              <tr key={row.tenant_id}>
+                                <td className="px-3 py-2 font-semibold text-[#171923]">
+                                  {row.name}{' '}
+                                  <span className="font-mono text-[#304BFF]">/{row.slug}</span>
+                                </td>
+                                <td className="px-3 py-2">
+                                  <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 font-semibold">
+                                    WhatsApp webhook not secured
+                                  </span>
+                                </td>
+                                <td className="px-3 py-2 font-mono">{row.enforcement_mode}</td>
+                                <td className="px-3 py-2 font-bold tabular-nums">{row.unsigned_count_24h || 0}</td>
+                                <td className="px-3 py-2 text-[#707582]">
+                                  {row.last_unsigned_at ? new Date(row.last_unsigned_at).toLocaleString() : 'Never'}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
                   {filteredTenants.length === 0 ? (
                     <div className="col-span-full rounded-2xl border border-[#E6E7EB] bg-white p-8 text-center text-xs text-[#707582]">
                       No clinics found matching your filter.
@@ -656,6 +725,7 @@ export default function PlatformDashboardPage() {
                       </div>
                     ))
                   )}
+                  </div>
                 </div>
               )}
 

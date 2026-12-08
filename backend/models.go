@@ -18,12 +18,19 @@ type Tenant struct {
 	PrivacyURL          string    `gorm:"size:300" json:"privacy_url,omitempty"`
 
 	// Chatwoot & WhatsApp Integration
-	ChatwootEnabled       bool   `gorm:"default:false" json:"chatwoot_enabled"`
-	ChatwootBaseURL       string `gorm:"size:255" json:"chatwoot_base_url,omitempty"`
-	ChatwootAPIToken      string `gorm:"size:255" json:"chatwoot_api_token,omitempty"`
-	ChatwootAccountID     int    `json:"chatwoot_account_id,omitempty"`
-	ChatwootInboxID       int    `json:"chatwoot_inbox_id,omitempty"`
-	ChatwootWebhookSecret string `gorm:"size:255" json:"chatwoot_webhook_secret,omitempty"`
+	ChatwootEnabled                bool       `gorm:"default:false" json:"chatwoot_enabled"`
+	ChatwootBaseURL                string     `gorm:"size:255" json:"chatwoot_base_url,omitempty"`
+	ChatwootAPIToken               string     `gorm:"size:255" json:"chatwoot_api_token,omitempty"`
+	ChatwootAccountID              int        `json:"chatwoot_account_id,omitempty"`
+	ChatwootInboxID                int        `json:"chatwoot_inbox_id,omitempty"`
+	ChatwootWebhookSecret          string     `gorm:"size:255" json:"-"`
+	ChatwootWebhookPrevSecret      string     `gorm:"size:255" json:"-"`
+	ChatwootWebhookToken           string     `gorm:"size:255;index" json:"-"`
+	ChatwootWebhookPrevToken       string     `gorm:"size:255" json:"-"`
+	ChatwootWebhookPrevExpiresAt   *time.Time `json:"chatwoot_webhook_prev_expires_at,omitempty"`
+	ChatwootWebhookEnforcementMode string     `gorm:"size:20" json:"chatwoot_webhook_enforcement_mode,omitempty"`
+	ChatwootLastUnsignedAt         *time.Time `json:"chatwoot_last_unsigned_at,omitempty"`
+	ChatwootUnsignedCount          int64      `gorm:"default:0" json:"chatwoot_unsigned_count"`
 
 	// Provider Metadata & Omnichannel Configuration
 	ProviderType          string `gorm:"size:100;default:'clinic'" json:"provider_type"` // "hospital", "clinic", "medical_center", "specialist_practice"
@@ -444,4 +451,18 @@ type PatientFlowEvent struct {
 	MovedBy   string    `gorm:"size:255" json:"moved_by,omitempty"`
 	Note      string    `gorm:"size:500" json:"note,omitempty"`
 	MovedAt   time.Time `gorm:"not null" json:"moved_at"`
+}
+
+// ChatwootUnsignedWebhookEvent records timestamps of unsigned Chatwoot webhook deliveries in log rollout mode.
+type ChatwootUnsignedWebhookEvent struct {
+	ID         uint      `gorm:"primaryKey" json:"id"`
+	TenantID   uint      `gorm:"index;not null" json:"tenant_id"`
+	ReceivedAt time.Time `gorm:"index;not null" json:"received_at"`
+}
+
+// AppMetadata stores lightweight deployment-wide metadata (e.g. rollout defaults).
+type AppMetadata struct {
+	Key       string    `gorm:"primaryKey;size:100" json:"key"`
+	Value     string    `gorm:"size:255;not null" json:"value"`
+	UpdatedAt time.Time `json:"updated_at"`
 }

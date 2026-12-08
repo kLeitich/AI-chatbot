@@ -132,6 +132,25 @@ Add an accessible floating chat widget button to your site by including `embed.j
 > Before embedding the booking page or floating widget on your website, a clinic administrator must add your website domain (e.g., `https://myclinic.com` or `https://*.myclinic.com`) to the **Allowed Embed Domains** list in the Admin Dashboard (**Clinic Setup** / **Share & Embed**).
 > If no domains are configured, iframe embedding is blocked (`frame-ancestors 'none'`) by default, while your direct booking link (`/book/<clinic-slug>`) continues to function normally.
 
+## Chatwoot Webhook Hardening & Switch-Over Plan
+
+Incoming Chatwoot WhatsApp webhooks verify authenticity using Chatwoot's HMAC-SHA256 headers:
+- `X-Chatwoot-Signature`: `sha256=<hex_hmac_sha256>`
+- `X-Chatwoot-Timestamp`: Unix timestamp in seconds (validated within +/- 5 minutes to prevent replay attacks)
+- Signed payload: `{timestamp}.{raw_body}`
+
+For older self-hosted Chatwoot versions that cannot sign webhooks, each clinic is also provisioned an unguessable per-tenant path token endpoint (`/t/<clinic-slug>/webhooks/chatwoot/<token>`). Query parameter authentication (`?secret=`) is disabled.
+
+### Safe Rollout (`CHATWOOT_WEBHOOK_ENFORCEMENT=log|enforce`)
+- **Existing deployments** default to `log` (unsigned requests are accepted, logged by `tenant_id`, counted, and flagged as **"WhatsApp webhook not secured"** to clinic admins and in the Platform Dashboard).
+- **New clinics and fresh deployments** default to `enforce` (unsigned or invalid requests receive `401` with a generic error response and a rate-limited audit entry).
+- **Rotating secrets** via **Integrations -> Regenerate Secret** keeps the previous secret and fallback path token valid for **24 hours** to support zero-downtime rotation.
+
+### Production Switch-Over Plan
+1. **Deploy in `log` mode**: Keep or set `CHATWOOT_WEBHOOK_ENFORCEMENT=log` on existing deployments and monitor the Platform Dashboard **WhatsApp Webhook Security** table (last-24h unsigned counts and `Last unsigned at`).
+2. **Distribute secrets to clinics**: Ask each clinic admin to open **WhatsApp & Integrations**, copy the auto-generated Webhook Security Secret into Chatwoot's webhook configuration (or copy the fallback tokenized URL if their Chatwoot instance cannot sign requests).
+3. **Switch to `enforce`**: Once the Platform Dashboard unsigned-webhooks table remains empty for **48 hours**, set `CHATWOOT_WEBHOOK_ENFORCEMENT=enforce` in production environment variables.
+
 
 ## Docker Deployment
 ```bash

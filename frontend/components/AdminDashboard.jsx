@@ -66,6 +66,7 @@ export default function AdminDashboard({ tenant = 'default' }) {
   const [onboardingStatus, setOnboardingStatus] = useState(null)
   const [billingSummary, setBillingSummary] = useState(null)
   const [gcalBanner, setGcalBanner] = useState(null)
+  const [webhookWarning, setWebhookWarning] = useState(null)
   const onboardingDismissedRef = useRef(false)
   const hasAutoOpenedOnboardingRef = useRef(false)
   const userOnboardingDismissedRef = useRef(false)
@@ -345,6 +346,19 @@ export default function AdminDashboard({ tenant = 'default' }) {
       .listChatwootSessions(tenant)
       .then((rows) => {
         if (!cancelled && Array.isArray(rows)) setAiSessions(rows)
+      })
+      .catch(() => {})
+    api
+      .get(`/t/${tenant}/admin/settings`)
+      .then((res) => {
+        if (cancelled) return
+        if (res?.data?.chatwoot_webhook_not_secured) {
+          setWebhookWarning({
+            unsignedLast24h: Number(res.data.chatwoot_unsigned_last_24h || 0),
+          })
+        } else {
+          setWebhookWarning(null)
+        }
       })
       .catch(() => {})
     return () => {
@@ -858,6 +872,27 @@ export default function AdminDashboard({ tenant = 'default' }) {
             className="px-3 py-1.5 rounded-xl bg-[#304BFF] hover:bg-[#243CE0] text-white text-xs font-semibold transition"
           >
             Resume Onboarding
+          </button>
+        </div>
+      )}
+
+      {webhookWarning && (canManageSettings || isTenantAdmin) && !loadError && (
+        <div
+          role="alert"
+          className="rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950"
+        >
+          <div>
+            <span className="font-bold">WhatsApp webhook not secured:</span>{' '}
+            {webhookWarning.unsignedLast24h > 0
+              ? `Received ${webhookWarning.unsignedLast24h} unsigned Chatwoot webhook(s) in the last 24 hours. Open Integrations to configure your signing secret.`
+              : 'Configure your Chatwoot webhook secret in Integrations to verify incoming WhatsApp webhooks.'}
+          </div>
+          <button
+            type="button"
+            onClick={() => setView('integrations')}
+            className="px-3 py-1.5 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-xs font-semibold transition"
+          >
+            Secure Webhook
           </button>
         </div>
       )}

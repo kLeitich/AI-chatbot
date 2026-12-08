@@ -18,6 +18,19 @@ export default function IntegrationsSettings({ tenant = 'default' }) {
   const [newBranch, setNewBranch] = useState({ name: '', address: '', phone: '' })
   const [calSummary, setCalSummary] = useState(null)
   const [gcalBusy, setGcalBusy] = useState('')
+  const [regeneratingSecret, setRegeneratingSecret] = useState(false)
+  const [copiedSecret, setCopiedSecret] = useState(false)
+  const [copiedTokenUrl, setCopiedTokenUrl] = useState(false)
+  const [revealedWebhook, setRevealedWebhook] = useState({ secret: '', token: '' })
+  const [webhookMeta, setWebhookMeta] = useState({
+    configured: false,
+    secretMasked: '',
+    tokenMasked: '',
+    prevExpiresAt: null,
+    enforcement: 'enforce',
+    notSecured: false,
+    unsignedLast24h: 0,
+  })
 
   const [form, setForm] = useState({
     // Provider Profile & Omnichannel AI Preferences
@@ -38,7 +51,6 @@ export default function IntegrationsSettings({ tenant = 'default' }) {
     chatwoot_api_token: '',
     chatwoot_account_id: '',
     chatwoot_inbox_id: '',
-    chatwoot_webhook_secret: '',
 
     // Google Calendar
     google_calendar_enabled: false,
@@ -46,7 +58,6 @@ export default function IntegrationsSettings({ tenant = 'default' }) {
 
   const [showTokens, setShowTokens] = useState({
     chatwoot: false,
-    chatwootSecret: false,
   })
 
   const fetchSettingsAndMonitorData = useCallback(async () => {
@@ -78,9 +89,17 @@ export default function IntegrationsSettings({ tenant = 'default' }) {
         chatwoot_api_token: d.chatwoot_api_token || '',
         chatwoot_account_id: d.chatwoot_account_id ? String(d.chatwoot_account_id) : '',
         chatwoot_inbox_id: d.chatwoot_inbox_id ? String(d.chatwoot_inbox_id) : '',
-        chatwoot_webhook_secret: d.chatwoot_webhook_secret || '',
 
         google_calendar_enabled: Boolean(d.google_calendar_enabled),
+      })
+      setWebhookMeta({
+        configured: Boolean(d.chatwoot_webhook_configured),
+        secretMasked: d.chatwoot_webhook_secret_masked || '',
+        tokenMasked: d.chatwoot_webhook_token_masked || '',
+        prevExpiresAt: d.chatwoot_webhook_prev_expires_at || null,
+        enforcement: d.chatwoot_webhook_enforcement || 'enforce',
+        notSecured: Boolean(d.chatwoot_webhook_not_secured),
+        unsignedLast24h: Number(d.chatwoot_unsigned_last_24h || 0),
       })
       setSessions(Array.isArray(sessRes.data) ? sessRes.data : [])
       setBranches(Array.isArray(branchRes.data) ? branchRes.data : [])
@@ -105,7 +124,27 @@ export default function IntegrationsSettings({ tenant = 'default' }) {
     setSectionStatus((prev) => ({ ...prev, [sectionKey]: { error: '', success: '' } }))
 
     try {
-      await api.patch(`/t/${tenant}/admin/settings`, payload)
+      const res = await api.patch(`/t/${tenant}/admin/settings`, payload)
+      const d = res?.data
+      if (d && typeof d === 'object') {
+        if ('chatwoot_webhook_configured' in d || 'chatwoot_webhook_not_secured' in d) {
+          setWebhookMeta({
+            configured: Boolean(d.chatwoot_webhook_configured),
+            secretMasked: d.chatwoot_webhook_secret_masked || '',
+            tokenMasked: d.chatwoot_webhook_token_masked || '',
+            prevExpiresAt: d.chatwoot_webhook_prev_expires_at || null,
+            enforcement: d.chatwoot_webhook_enforcement || 'enforce',
+            notSecured: Boolean(d.chatwoot_webhook_not_secured),
+            unsignedLast24h: Number(d.chatwoot_unsigned_last_24h || 0),
+          })
+        }
+        if (d.revealed_chatwoot_webhook_secret || d.revealed_chatwoot_webhook_token) {
+          setRevealedWebhook({
+            secret: d.revealed_chatwoot_webhook_secret || '',
+            token: d.revealed_chatwoot_webhook_token || '',
+          })
+        }
+      }
       setSectionStatus((prev) => ({ ...prev, [sectionKey]: { error: '', success: successText } }))
       setTimeout(() => {
         setSectionStatus((prev) => ({
@@ -136,10 +175,45 @@ export default function IntegrationsSettings({ tenant = 'default' }) {
         chatwoot_api_token: form.chatwoot_api_token.trim(),
         chatwoot_account_id: form.chatwoot_account_id ? parseInt(form.chatwoot_account_id, 10) : 0,
         chatwoot_inbox_id: form.chatwoot_inbox_id ? parseInt(form.chatwoot_inbox_id, 10) : 0,
-        chatwoot_webhook_secret: form.chatwoot_webhook_secret.trim(),
       },
       'WhatsApp & Chatwoot settings saved!'
     )
+
+  const handleRegenerateWebhookSecret = async () => {
+    setRegeneratingSecret(true)
+    setSectionStatus((prev) => ({ ...prev, chatwoot: { error: '', success: '' } }))
+    try {
+      const res = await api.post(`/t/${tenant}/admin/integrations/chatwoot/webhook-secret/regenerate`)
+      const d = res?.data || {}
+      setWebhookMeta({
+        configured: Boolean(d.chatwoot_webhook_configured),
+        secretMasked: d.chatwoot_webhook_secret_masked || '',
+        tokenMasked: d.chatwoot_webhook_token_masked || '',
+        prevExpiresAt: d.chatwoot_webhook_prev_expires_at || null,
+        enforcement: d.chatwoot_webhook_enforcement || 'enforce',
+        notSecured: Boolean(d.chatwoot_webhook_not_secured),
+        unsignedLast24h: Number(d.chatwoot_unsigned_last_24h || 0),
+      })
+      setRevealedWebhook({
+        secret: d.revealed_chatwoot_webhook_secret || '',
+        token: d.revealed_chatwoot_webhook_token || '',
+      })
+      setSectionStatus((prev) => ({
+        ...prev,
+        chatwoot: { error: '', success: 'New webhook secret generated! Previous secret remains valid for 24 hours.' },
+      }))
+    } catch (err) {
+      setSectionStatus((prev) => ({
+        ...prev,
+        chatwoot: {
+          error: err?.response?.data?.message || 'Failed to regenerate webhook secret',
+          success: '',
+        },
+      }))
+    } finally {
+      setRegeneratingSecret(false)
+    }
+  }
 
   const handleSaveReceptionist = () =>
     saveSection(
@@ -445,26 +519,121 @@ export default function IntegrationsSettings({ tenant = 'default' }) {
                 />
               </div>
 
-              <div>
-                <div className="flex justify-between items-center mb-1">
-                  <label className="text-xs font-semibold text-gray-700">Webhook Signing Secret (Optional)</label>
+              <div className="flex flex-col justify-between rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-semibold text-gray-800">Webhook Security Secret</div>
+                    <div className="text-[11px] text-slate-600">
+                      {webhookMeta.configured
+                        ? `Active (${webhookMeta.secretMasked || 'configured'}) · Mode: ${webhookMeta.enforcement}`
+                        : 'Auto-generated (32 random bytes) when WhatsApp is saved.'}
+                    </div>
+                  </div>
                   <button
                     type="button"
-                    onClick={() => setShowTokens((s) => ({ ...s, chatwootSecret: !s.chatwootSecret }))}
-                    className="text-[11px] text-blue-600 hover:underline"
+                    onClick={handleRegenerateWebhookSecret}
+                    disabled={regeneratingSecret}
+                    className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-xs font-semibold text-slate-800 disabled:opacity-60"
                   >
-                    {showTokens.chatwootSecret ? 'Hide' : 'Show'}
+                    {regeneratingSecret ? 'Rotating...' : webhookMeta.configured ? 'Regenerate Secret' : 'Generate Secret'}
                   </button>
                 </div>
-                <input
-                  type={showTokens.chatwootSecret ? 'text' : 'password'}
-                  placeholder="HMAC Secret or Webhook Token"
-                  className="w-full border rounded-lg p-2.5 text-sm font-mono bg-white"
-                  value={form.chatwoot_webhook_secret}
-                  onChange={(e) => setForm({ ...form, chatwoot_webhook_secret: e.target.value })}
-                />
+                {webhookMeta.prevExpiresAt && (
+                  <div className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded px-2 py-1">
+                    Rotation overlap active: previous secret remains valid until {new Date(webhookMeta.prevExpiresAt).toLocaleString()}.
+                  </div>
+                )}
               </div>
             </div>
+
+            {webhookMeta.notSecured && (
+              <div
+                role="alert"
+                className="rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-950 space-y-1"
+              >
+                <div className="font-bold">WhatsApp webhook not secured</div>
+                <p>
+                  {webhookMeta.unsignedLast24h > 0
+                    ? `Received ${webhookMeta.unsignedLast24h} unsigned webhook request(s) in the last 24 hours. Copy your webhook secret into Chatwoot (or use the tokenized webhook URL) before strict enforcement.`
+                    : 'Generate and paste your Chatwoot webhook secret into Chatwoot to sign incoming webhooks.'}
+                </p>
+              </div>
+            )}
+
+            {(revealedWebhook.secret || revealedWebhook.token) && (
+              <div className="rounded-xl border border-emerald-300 bg-emerald-50 p-4 space-y-3 text-xs text-emerald-950">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold">
+                    Copy your webhook credentials now — they will not be shown again
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setRevealedWebhook({ secret: '', token: '' })}
+                    className="text-[11px] font-semibold underline"
+                  >
+                    Dismiss
+                  </button>
+                </div>
+
+                {revealedWebhook.secret && (
+                  <div className="space-y-1">
+                    <div className="font-semibold">
+                      1. Primary (HMAC Signature — paste into Chatwoot Webhook Secret):
+                    </div>
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        readOnly
+                        value={revealedWebhook.secret}
+                        className="flex-1 border border-emerald-300 rounded-lg px-2.5 py-1.5 font-mono bg-white text-slate-900"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (typeof navigator !== 'undefined' && navigator.clipboard) {
+                            navigator.clipboard.writeText(revealedWebhook.secret)
+                          }
+                          setCopiedSecret(true)
+                          setTimeout(() => setCopiedSecret(false), 2000)
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-emerald-700 text-white font-semibold"
+                      >
+                        {copiedSecret ? 'Copied!' : 'Copy Secret'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {revealedWebhook.token && (
+                  <div className="space-y-1">
+                    <div className="font-semibold">
+                      2. Fallback URL (only if your Chatwoot version cannot sign webhooks):
+                    </div>
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        readOnly
+                        value={`${webhookUrl}/${revealedWebhook.token}`}
+                        className="flex-1 border border-emerald-300 rounded-lg px-2.5 py-1.5 font-mono bg-white text-slate-900"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (typeof navigator !== 'undefined' && navigator.clipboard) {
+                            navigator.clipboard.writeText(`${webhookUrl}/${revealedWebhook.token}`)
+                          }
+                          setCopiedTokenUrl(true)
+                          setTimeout(() => setCopiedTokenUrl(false), 2000)
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-slate-800 text-white font-semibold"
+                      >
+                        {copiedTokenUrl ? 'Copied!' : 'Copy Token URL'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Test Connectivity & Save WhatsApp/Chatwoot */}
             <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t">

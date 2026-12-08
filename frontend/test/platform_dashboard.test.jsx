@@ -85,6 +85,21 @@ describe('Platform Dashboard (Strictly Read-Only)', () => {
           },
         })
       }
+      if (url.includes('/platform/security/chatwoot-unsigned')) {
+        return Promise.resolve({
+          data: [
+            {
+              tenant_id: 1,
+              slug: 'city-health',
+              name: 'City Health Clinic',
+              webhook_configured: false,
+              enforcement_mode: 'log',
+              unsigned_count_24h: 4,
+              last_unsigned_at: '2026-12-08T10:00:00Z',
+            },
+          ],
+        })
+      }
       if (url.includes('/platform/billing/plans')) {
         return Promise.resolve({
           data: {
@@ -105,7 +120,9 @@ describe('Platform Dashboard (Strictly Read-Only)', () => {
     render(<PlatformDashboardPage />)
 
     await screen.findByText('Platform Overview (Read-Only)')
-    expect(screen.getByText('City Health Clinic')).toBeInTheDocument()
+    expect(screen.getAllByText('City Health Clinic').length).toBeGreaterThanOrEqual(1)
+    expect(await screen.findByText(/WhatsApp Webhook Security \(Rollout Monitor\)/i)).toBeInTheDocument()
+    expect(screen.getByText(/WhatsApp webhook not secured/i)).toBeInTheDocument()
 
     // Switch through all tabs
     const usersTab = screen.getByRole('button', { name: /Users/i })

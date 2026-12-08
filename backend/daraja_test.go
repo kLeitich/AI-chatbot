@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -802,7 +803,7 @@ func TestDarajaProductionBuyGoodsNeutralCallbackHTTP500PendingAndErrorPropagatio
 
 	// 4. Verify Safaricom HTTP 500 (500.001.1001) & ResultCode 4999 return PaymentStatusPending with nil error
 	provider := getDarajaProvider()
-	vRes, vErr := provider.Verify(t.Context(), "ws_CO_http500_pending")
+	vRes, vErr := provider.Verify(context.Background(), "ws_CO_http500_pending")
 	if vErr != nil || vRes.Status != PaymentStatusPending || vRes.ResultCode != "500.001.1001" {
 		t.Fatalf("expected HTTP 500 500.001.1001 to return PaymentStatusPending without error, got res=%+v err=%v", vRes, vErr)
 	}
@@ -828,7 +829,7 @@ func TestDarajaProductionBuyGoodsNeutralCallbackHTTP500PendingAndErrorPropagatio
 	}
 
 	// 5. Verify Safaricom STK Push rejection surfaces exact errorCode & errorMessage
-	_, stkErr := provider.Initiate(t.Context(), InitiateCheckoutInput{
+	_, stkErr := provider.Initiate(context.Background(), InitiateCheckoutInput{
 		Tenant:  Tenant{ID: tenantID, Slug: "bad-cb"},
 		Payment: Payment{AmountKES: 500},
 		Phone:   "0712345678",

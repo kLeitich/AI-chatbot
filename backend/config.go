@@ -176,6 +176,12 @@ func validateBillingConfig(appEnv string) error {
 		}
 	}
 
+	if rawCWMode := strings.ToLower(strings.TrimSpace(os.Getenv("CHATWOOT_WEBHOOK_ENFORCEMENT"))); rawCWMode != "" {
+		if rawCWMode != "log" && rawCWMode != "enforce" {
+			return fmt.Errorf("CHATWOOT_WEBHOOK_ENFORCEMENT must be 'log' or 'enforce' when set")
+		}
+	}
+
 	if isPaystackEnabled() {
 		secretKey := strings.TrimSpace(os.Getenv("PAYSTACK_SECRET_KEY"))
 		publicURL := strings.TrimSpace(os.Getenv("PAYSTACK_PUBLIC_URL"))

@@ -81,7 +81,6 @@ describe('IntegrationsSettings', () => {
         chatwoot_api_token: '',
         chatwoot_account_id: 12,
         chatwoot_inbox_id: 34,
-        chatwoot_webhook_secret: '',
       })
     })
     expect(await screen.findByText(/WhatsApp & Chatwoot settings saved!/i)).toBeInTheDocument()
@@ -111,5 +110,49 @@ describe('IntegrationsSettings', () => {
       })
     })
     expect(await screen.findByText(/Google Calendar sync settings saved!/i)).toBeInTheDocument()
+  })
+
+  it('shows unsecured webhook warning and reveals regenerated webhook secret once with fallback token URL', async () => {
+    api.get.mockImplementation((url) => {
+      if (url.includes('/admin/settings')) {
+        return Promise.resolve({
+          data: {
+            chatwoot_enabled: true,
+            chatwoot_webhook_configured: true,
+            chatwoot_webhook_secret_masked: '••••abcd',
+            chatwoot_webhook_enforcement: 'log',
+            chatwoot_webhook_not_secured: true,
+            chatwoot_unsigned_last_24h: 3,
+          },
+        })
+      }
+      return Promise.resolve({ data: [] })
+    })
+    api.post.mockResolvedValueOnce({
+      data: {
+        chatwoot_webhook_configured: true,
+        chatwoot_webhook_secret_masked: '••••wxyz',
+        chatwoot_webhook_prev_expires_at: '2026-12-09T12:00:00Z',
+        chatwoot_webhook_enforcement: 'log',
+        chatwoot_webhook_not_secured: false,
+        revealed_chatwoot_webhook_secret: 'new-32byte-secret-value-123456',
+        revealed_chatwoot_webhook_token: 'new-32byte-token-value-abcdef',
+      },
+    })
+
+    render(<IntegrationsSettings tenant="demo-clinic" />)
+
+    expect(await screen.findByText(/WhatsApp webhook not secured/i)).toBeInTheDocument()
+    expect(screen.getByText(/3 unsigned webhook request\(s\) in the last 24 hours/i)).toBeInTheDocument()
+    expect(screen.queryByPlaceholderText(/HMAC Secret or Webhook Token/i)).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: /Regenerate Secret/i }))
+
+    await waitFor(() => {
+      expect(api.post).toHaveBeenCalledWith('/t/demo-clinic/admin/integrations/chatwoot/webhook-secret/regenerate')
+    })
+
+    expect(await screen.findByDisplayValue('new-32byte-secret-value-123456')).toBeInTheDocument()
+    expect(screen.getByDisplayValue(/\/t\/demo-clinic\/webhooks\/chatwoot\/new-32byte-token-value-abcdef/)).toBeInTheDocument()
   })
 })

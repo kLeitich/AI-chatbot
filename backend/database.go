@@ -180,13 +180,19 @@ func initDatabase(dbPath string, appEnv string) uint {
 		}
 	}
 
-	if err := db.AutoMigrate(&Tenant{}, &Branch{}, &Patient{}, &User{}, &Doctor{}, &ReasonOption{}, &Appointment{}, &ChatSession{}, &ChatMessage{}, &ChatwootProcessedMessage{}, &AuditLog{}, &UserPermission{}, &PasswordResetToken{}, &Subscription{}, &CreditLot{}, &CreditLedger{}, &Payment{}, &Invoice{}, &BillingEvent{}, &BillingAlert{}, &JobLock{}, &UnallocatedPayment{}, &ProviderPlan{}, &PatientAllergy{}, &PatientPrescription{}, &VisitRecord{}, &DoctorTimeOff{}, &PatientFlow{}, &PatientFlowEvent{}); err != nil {
+	var preExistingTenantCount int64
+	if db.Migrator().HasTable(&Tenant{}) {
+		_ = db.Table("tenants").Count(&preExistingTenantCount).Error
+	}
+
+	if err := db.AutoMigrate(&Tenant{}, &Branch{}, &Patient{}, &User{}, &Doctor{}, &ReasonOption{}, &Appointment{}, &ChatSession{}, &ChatMessage{}, &ChatwootProcessedMessage{}, &ChatwootUnsignedWebhookEvent{}, &AppMetadata{}, &AuditLog{}, &UserPermission{}, &PasswordResetToken{}, &Subscription{}, &CreditLot{}, &CreditLedger{}, &Payment{}, &Invoice{}, &BillingEvent{}, &BillingAlert{}, &JobLock{}, &UnallocatedPayment{}, &ProviderPlan{}, &PatientAllergy{}, &PatientPrescription{}, &VisitRecord{}, &DoctorTimeOff{}, &PatientFlow{}, &PatientFlowEvent{}); err != nil {
 		log.Fatalf("failed to migrate database: %v", err)
 	}
 
 	migrateAppointmentReminderColumns()
 	migrateUsersToPermissions()
 	backfillTenantSettings()
+	migrateChatwootWebhookSecurity(preExistingTenantCount > 0)
 
 	defaultTenantID := ensureDefaultTenant()
 	backfillTenantIDs(defaultTenantID)
@@ -204,10 +210,11 @@ func ensureDefaultTenant() uint {
 	}
 
 	t = Tenant{
-		Slug:                defaultTenantSlug,
-		Name:                "Default Clinic",
-		BookingLinkEnabled:  true,
-		AllowedEmbedOrigins: "[]",
+		Slug:                           defaultTenantSlug,
+		Name:                           "Default Clinic",
+		BookingLinkEnabled:             true,
+		AllowedEmbedOrigins:            "[]",
+		ChatwootWebhookEnforcementMode: "enforce",
 	}
 	if err := db.Create(&t).Error; err != nil {
 		log.Fatalf("failed to create default tenant: %v", err)

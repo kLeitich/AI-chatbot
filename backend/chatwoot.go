@@ -3,7 +3,10 @@ package main
 import (
 	"bytes"
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"flag"
@@ -12,11 +15,199 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gofiber/fiber/v2"
+	"gorm.io/gorm"
 )
+
+const (
+	chatwootMaxWebhookBodyBytes = 256 * 1024
+	chatwootSignatureMaxSkew    = 300 * time.Second
+	chatwootRotationOverlap     = 24 * time.Hour
+	appMetaChatwootDefaultKey   = "deployment_chatwoot_default"
+)
+
+var (
+	chatwootAuditMu   sync.Mutex
+	chatwootAuditLast = map[string]time.Time{}
+	chatwootNowFunc   = time.Now
+)
+
+func generateChatwootSecretToken(numBytes int) (string, error) {
+	if numBytes < 32 {
+		numBytes = 32
+	}
+	buf := make([]byte, numBytes)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(buf), nil
+}
+
+func maskChatwootSecret(val string) string {
+	clean := strings.TrimSpace(val)
+	if clean == "" {
+		return ""
+	}
+	if len(clean) <= 4 {
+		return "••••"
+	}
+	return "••••" + clean[len(clean)-4:]
+}
+
+func migrateChatwootWebhookSecurity(hasPreExistingTenants bool) {
+	if db == nil {
+		return
+	}
+	var existing AppMetadata
+	if err := db.Where("key = ?", appMetaChatwootDefaultKey).First(&existing).Error; err == nil {
+		return
+	}
+
+	mode := "enforce"
+	if hasPreExistingTenants {
+		mode = "log"
+		_ = db.Model(&Tenant{}).
+			Where("chatwoot_webhook_enforcement_mode IS NULL OR chatwoot_webhook_enforcement_mode = ''").
+			Update("chatwoot_webhook_enforcement_mode", "log").Error
+	} else {
+		_ = db.Model(&Tenant{}).
+			Where("chatwoot_webhook_enforcement_mode IS NULL OR chatwoot_webhook_enforcement_mode = ''").
+			Update("chatwoot_webhook_enforcement_mode", "enforce").Error
+	}
+
+	_ = db.Create(&AppMetadata{
+		Key:   appMetaChatwootDefaultKey,
+		Value: mode,
+	}).Error
+}
+
+func resolveChatwootEnforcementMode(tenant Tenant) string {
+	if envMode := strings.ToLower(strings.TrimSpace(os.Getenv("CHATWOOT_WEBHOOK_ENFORCEMENT"))); envMode == "log" || envMode == "enforce" {
+		return envMode
+	}
+	if tMode := strings.ToLower(strings.TrimSpace(tenant.ChatwootWebhookEnforcementMode)); tMode == "log" || tMode == "enforce" {
+		return tMode
+	}
+	if db != nil {
+		var meta AppMetadata
+		if err := db.Where("key = ?", appMetaChatwootDefaultKey).First(&meta).Error; err == nil {
+			if m := strings.ToLower(strings.TrimSpace(meta.Value)); m == "log" || m == "enforce" {
+				return m
+			}
+		}
+	}
+	return "enforce"
+}
+
+func ensureTenantChatwootSecrets(tenant *Tenant, rotate bool) (revealedSecret, revealedToken string, changed bool, err error) {
+	if tenant == nil {
+		return "", "", false, fmt.Errorf("nil tenant")
+	}
+	now := chatwootNowFunc().UTC()
+
+	needSecret := rotate || strings.TrimSpace(tenant.ChatwootWebhookSecret) == ""
+	needToken := rotate || strings.TrimSpace(tenant.ChatwootWebhookToken) == ""
+	if !needSecret && !needToken {
+		return "", "", false, nil
+	}
+
+	if rotate || (strings.TrimSpace(tenant.ChatwootWebhookSecret) != "" && needSecret) || (strings.TrimSpace(tenant.ChatwootWebhookToken) != "" && needToken) {
+		if prevSec := strings.TrimSpace(tenant.ChatwootWebhookSecret); prevSec != "" && needSecret {
+			tenant.ChatwootWebhookPrevSecret = prevSec
+		}
+		if prevTok := strings.TrimSpace(tenant.ChatwootWebhookToken); prevTok != "" && needToken {
+			tenant.ChatwootWebhookPrevToken = prevTok
+		}
+		if tenant.ChatwootWebhookPrevSecret != "" || tenant.ChatwootWebhookPrevToken != "" {
+			exp := now.Add(chatwootRotationOverlap)
+			tenant.ChatwootWebhookPrevExpiresAt = &exp
+		}
+	}
+
+	if needSecret {
+		sec, err := generateChatwootSecretToken(32)
+		if err != nil {
+			return "", "", false, err
+		}
+		tenant.ChatwootWebhookSecret = sec
+		revealedSecret = sec
+		changed = true
+	}
+	if needToken {
+		tok, err := generateChatwootSecretToken(32)
+		if err != nil {
+			return "", "", false, err
+		}
+		tenant.ChatwootWebhookToken = tok
+		revealedToken = tok
+		changed = true
+	}
+	return revealedSecret, revealedToken, changed, nil
+}
+
+func countTenantUnsignedLast24h(tenantID uint, now time.Time) int64 {
+	if db == nil || tenantID == 0 {
+		return 0
+	}
+	var cnt int64
+	cutoff := now.UTC().Add(-24 * time.Hour)
+	_ = db.Model(&ChatwootUnsignedWebhookEvent{}).
+		Where("tenant_id = ? AND received_at >= ?", tenantID, cutoff).
+		Count(&cnt).Error
+	return cnt
+}
+
+func isTenantChatwootWebhookNotSecured(tenant Tenant, unsignedLast24h int64) bool {
+	if !tenant.ChatwootEnabled {
+		return false
+	}
+	if strings.TrimSpace(tenant.ChatwootWebhookSecret) == "" {
+		return true
+	}
+	return unsignedLast24h > 0
+}
+
+func recordRateLimitedChatwootWebhookAudit(tenantID uint, ip string) {
+	if db == nil {
+		return
+	}
+	now := chatwootNowFunc().UTC()
+	key := fmt.Sprintf("%d:%s", tenantID, ip)
+
+	chatwootAuditMu.Lock()
+	if last, ok := chatwootAuditLast[key]; ok && now.Sub(last) < 60*time.Second {
+		chatwootAuditMu.Unlock()
+		return
+	}
+	if len(chatwootAuditLast) > 2000 {
+		cutoff := now.Add(-10 * time.Minute)
+		for k, ts := range chatwootAuditLast {
+			if ts.Before(cutoff) {
+				delete(chatwootAuditLast, k)
+			}
+		}
+	}
+	chatwootAuditLast[key] = now
+	chatwootAuditMu.Unlock()
+
+	recordAuditLog(0, "webhook_security", tenantID, "webhook_rejected", "chatwoot_webhook", tenantID, ip)
+}
+
+func scrubChatwootLogString(msg string, secrets ...string) string {
+	out := msg
+	for _, s := range secrets {
+		clean := strings.TrimSpace(s)
+		if clean != "" {
+			out = strings.ReplaceAll(out, clean, "[REDACTED]")
+		}
+	}
+	return out
+}
 
 // ChatwootWebhookPayload represents incoming webhook payloads from Chatwoot
 type ChatwootWebhookPayload struct {
@@ -121,32 +312,87 @@ func resolveTenantForChatwootWebhook(inboxID, accountID int, urlSlug string) (Te
 	return Tenant{}, fmt.Errorf("no clinic/hospital mapped to inbox_id=%d account_id=%d slug=%s", inboxID, accountID, urlSlug)
 }
 
-// verifyChatwootWebhookSecret validates HMAC signature or secret token when configured
-func verifyChatwootWebhookSecret(c *fiber.Ctx, tenant Tenant, rawBody []byte) bool {
-	secret := strings.TrimSpace(tenant.ChatwootWebhookSecret)
-	if secret == "" {
-		return true // Secret verification not enabled for this tenant
-	}
-
-	// Check explicit header or query token
-	if hdr := c.Get("X-Webhook-Secret"); hdr != "" {
-		return hmac.Equal([]byte(hdr), []byte(secret))
-	}
-	if q := c.Query("secret"); q != "" {
-		return hmac.Equal([]byte(q), []byte(secret))
-	}
-
-	// Check X-Chatwoot-Signature (HMAC-SHA256)
-	sig := strings.TrimSpace(c.Get("X-Chatwoot-Signature"))
-	if sig == "" {
+func verifyChatwootHMACWithSecret(secret, tsHeader string, rawBody []byte, sigHeader string) bool {
+	if secret == "" || tsHeader == "" || sigHeader == "" {
 		return false
 	}
-	sig = strings.TrimPrefix(sig, "sha256=")
+	cleanSig := strings.ToLower(strings.TrimSpace(sigHeader))
+	if !strings.HasPrefix(cleanSig, "sha256=") {
+		return false
+	}
+	hexSig := strings.TrimPrefix(cleanSig, "sha256=")
+	sigBytes, err := hex.DecodeString(hexSig)
+	if err != nil || len(sigBytes) != sha256.Size {
+		return false
+	}
 
 	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte(tsHeader))
+	mac.Write([]byte("."))
 	mac.Write(rawBody)
-	expectedMAC := hex.EncodeToString(mac.Sum(nil))
-	return hmac.Equal([]byte(sig), []byte(expectedMAC))
+	expectedMAC := mac.Sum(nil)
+	return hmac.Equal(sigBytes, expectedMAC)
+}
+
+func verifyChatwootTimestamp(tsHeader string, now time.Time) bool {
+	clean := strings.TrimSpace(tsHeader)
+	if clean == "" {
+		return false
+	}
+	tsSec, err := strconv.ParseInt(clean, 10, 64)
+	if err != nil {
+		return false
+	}
+	skew := now.UTC().Sub(time.Unix(tsSec, 0).UTC())
+	if skew < 0 {
+		skew = -skew
+	}
+	return skew <= chatwootSignatureMaxSkew
+}
+
+// verifyChatwootWebhookSecret validates Chatwoot's HMAC-SHA256 signature (X-Chatwoot-Signature + X-Chatwoot-Timestamp)
+// over "{timestamp}.{raw_body}" or an unguessable per-tenant path token (:token).
+// Supports 24-hour rotation overlap via PrevSecret/PrevToken and fails closed when no secret/token is configured.
+func verifyChatwootWebhookSecret(c *fiber.Ctx, tenant Tenant, rawBody []byte) bool {
+	now := chatwootNowFunc().UTC()
+	prevValid := tenant.ChatwootWebhookPrevExpiresAt != nil && now.Before(*tenant.ChatwootWebhookPrevExpiresAt)
+
+	sigHeader := strings.TrimSpace(c.Get("X-Chatwoot-Signature"))
+	tsHeader := strings.TrimSpace(c.Get("X-Chatwoot-Timestamp"))
+	pathToken := strings.TrimSpace(c.Params("token"))
+
+	if sigHeader != "" {
+		if !verifyChatwootTimestamp(tsHeader, now) {
+			return false
+		}
+		curSecret := strings.TrimSpace(tenant.ChatwootWebhookSecret)
+		if curSecret != "" && verifyChatwootHMACWithSecret(curSecret, tsHeader, rawBody, sigHeader) {
+			return true
+		}
+		if prevValid {
+			prevSecret := strings.TrimSpace(tenant.ChatwootWebhookPrevSecret)
+			if prevSecret != "" && verifyChatwootHMACWithSecret(prevSecret, tsHeader, rawBody, sigHeader) {
+				return true
+			}
+		}
+		return false
+	}
+
+	if pathToken != "" {
+		curTok := strings.TrimSpace(tenant.ChatwootWebhookToken)
+		if curTok != "" && subtle.ConstantTimeCompare([]byte(pathToken), []byte(curTok)) == 1 {
+			return true
+		}
+		if prevValid {
+			prevTok := strings.TrimSpace(tenant.ChatwootWebhookPrevToken)
+			if prevTok != "" && subtle.ConstantTimeCompare([]byte(pathToken), []byte(prevTok)) == 1 {
+				return true
+			}
+		}
+		return false
+	}
+
+	return false
 }
 
 // SendChatwootMessage sends an outgoing reply into the Chatwoot conversation
@@ -333,6 +579,10 @@ func testChatwootConnectionHandler(c *fiber.Ctx) error {
 // chatwootWebhookHandler handles incoming webhooks from Chatwoot for WhatsApp messages
 func chatwootWebhookHandler(c *fiber.Ctx) error {
 	rawBody := c.Body()
+	if len(rawBody) > chatwootMaxWebhookBodyBytes {
+		return sendError(c, fiber.StatusRequestEntityTooLarge, ErrCodeValidationError, "payload too large")
+	}
+
 	var payload ChatwootWebhookPayload
 	if err := json.Unmarshal(rawBody, &payload); err != nil {
 		return fiber.NewError(fiber.StatusBadRequest, "invalid webhook payload")
@@ -347,15 +597,38 @@ func chatwootWebhookHandler(c *fiber.Ctx) error {
 		accountID = payload.Conversation.AccountID
 	}
 	urlSlug := strings.TrimSpace(c.Params("tenant"))
+	pathToken := strings.TrimSpace(c.Params("token"))
+	sigHeader := strings.TrimSpace(c.Get("X-Chatwoot-Signature"))
+	tsHeader := strings.TrimSpace(c.Get("X-Chatwoot-Timestamp"))
 
 	tenant, err := resolveTenantForChatwootWebhook(inboxID, accountID, urlSlug)
 	if err != nil {
+		if pathToken != "" || sigHeader != "" || strings.EqualFold(strings.TrimSpace(os.Getenv("CHATWOOT_WEBHOOK_ENFORCEMENT")), "enforce") {
+			recordRateLimitedChatwootWebhookAudit(0, c.IP())
+			return sendError(c, fiber.StatusUnauthorized, ErrCodePermissionDenied, "unauthorized")
+		}
 		return sendError(c, fiber.StatusNotFound, ErrCodeNotFound, err.Error())
 	}
 
-	// Verify signature / webhook secret if configured
 	if !verifyChatwootWebhookSecret(c, tenant, rawBody) {
-		return sendError(c, fiber.StatusUnauthorized, ErrCodePermissionDenied, "invalid webhook signature")
+		isUnsigned := pathToken == "" && sigHeader == "" && tsHeader == ""
+		if isUnsigned && resolveChatwootEnforcementMode(tenant) == "log" {
+			now := chatwootNowFunc().UTC()
+			log.Printf("[CHATWOOT SECURITY] Unsigned webhook accepted in log mode tenant_id=%d", tenant.ID)
+			if db != nil {
+				_ = db.Model(&Tenant{}).Where("id = ?", tenant.ID).Updates(map[string]interface{}{
+					"chatwoot_last_unsigned_at": now,
+					"chatwoot_unsigned_count":   gorm.Expr("COALESCE(chatwoot_unsigned_count, 0) + ?", 1),
+				}).Error
+				_ = db.Create(&ChatwootUnsignedWebhookEvent{
+					TenantID:   tenant.ID,
+					ReceivedAt: now,
+				}).Error
+			}
+		} else {
+			recordRateLimitedChatwootWebhookAudit(tenant.ID, c.IP())
+			return sendError(c, fiber.StatusUnauthorized, ErrCodePermissionDenied, "unauthorized")
+		}
 	}
 
 	convID := payload.Conversation.ID

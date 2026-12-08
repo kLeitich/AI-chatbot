@@ -206,6 +206,17 @@ func main() {
 		},
 	})
 
+	chatwootWebhookLimiter := limiter.New(limiter.Config{
+		Max:        120,
+		Expiration: 1 * time.Minute,
+		KeyGenerator: func(c *fiber.Ctx) string {
+			return c.IP()
+		},
+		LimitReached: func(c *fiber.Ctx) error {
+			return fiber.NewError(fiber.StatusTooManyRequests, "Too many webhook requests.")
+		},
+	})
+
 	// CORS Configuration: support comma-separated origins, localhost, *.booka.co.ke, and *.vercel.app
 	rawFrontendURL := getEnv("FRONTEND_URL", "http://localhost:3000")
 	rawAllowedOrigins := getEnv("ALLOWED_ORIGINS", "")
@@ -246,7 +257,7 @@ func main() {
 	app.Get("/auth/google-calendar/callback", googleCalendarOAuthCallbackHandler)
 
 	// Webhooks
-	app.Post("/webhooks/chatwoot", chatwootWebhookHandler)
+	app.Post("/webhooks/chatwoot", chatwootWebhookLimiter, chatwootWebhookHandler)
 	app.Post("/webhooks/payments/express/:token", darajaWebhookLimiter, darajaSTKCallbackHandler)
 	app.Post("/webhooks/payments/c2b/validation/:token", darajaWebhookLimiter, darajaC2BValidationHandler)
 	app.Post("/webhooks/payments/c2b/confirmation/:token", darajaWebhookLimiter, darajaC2BConfirmationHandler)
@@ -274,7 +285,8 @@ func main() {
 	tenant.Get("/branches", listBranchesHandler)
 	tenant.Get("/reasons", listReasons)
 	tenant.Get("/availability", getAvailability)
-	tenant.Post("/webhooks/chatwoot", chatwootWebhookHandler)
+	tenant.Post("/webhooks/chatwoot", chatwootWebhookLimiter, chatwootWebhookHandler)
+	tenant.Post("/webhooks/chatwoot/:token", chatwootWebhookLimiter, chatwootWebhookHandler)
 	tenant.Post("/auth/clerk/sync", authLimiter, clerkSyncHandler)
 
 	// Admin and staff endpoints with granular permissions
@@ -321,6 +333,7 @@ func main() {
 	admin.Get("/onboarding", getClinicOnboardingHandler)
 	admin.Patch("/onboarding", requirePermission(PermSettingsManage), updateClinicOnboardingHandler)
 	admin.Post("/integrations/chatwoot/test", requirePermission(PermSettingsManage), testChatwootConnectionHandler)
+	admin.Post("/integrations/chatwoot/webhook-secret/regenerate", requirePermission(PermSettingsManage), regenerateChatwootWebhookSecretHandler)
 	admin.Get("/integrations/chatwoot/sessions", requirePermission(PermSettingsManage), listChatwootSessionsHandler)
 	admin.Get("/integrations/chatwoot/sessions/:sessionID/messages", requirePermission(PermSettingsManage), listChatwootSessionMessagesHandler)
 	admin.Post("/integrations/chatwoot/sessions/:sessionID/reply", requirePermission(PermSettingsManage), replyChatwootSessionHandler)
@@ -398,6 +411,7 @@ func registerPlatformRoutes(app *fiber.App) {
 	platform.Get("/billing/payments", listPlatformBillingPaymentsHandler)
 	platform.Get("/billing/unallocated", listPlatformUnallocatedPaymentsHandler)
 	platform.Post("/billing/tenants/:id/adjust", platformBillingAdjustHandler)
+	platform.Get("/security/chatwoot-unsigned", listPlatformChatwootUnsignedHandler)
 }
 
 // getEnv returns env variable or fallback
