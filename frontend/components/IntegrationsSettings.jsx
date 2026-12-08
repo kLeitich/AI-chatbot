@@ -5,11 +5,12 @@ import { clinicApi } from '../services/clinicApi'
 
 export default function IntegrationsSettings({ tenant = 'default' }) {
   const [loading, setLoading] = useState(true)
-  const [saving, setSaving] = useState(false)
+  const [savingSection, setSavingSection] = useState('')
   const [testingChatwoot, setTestingChatwoot] = useState(false)
   const [copied, setCopied] = useState(false)
   const [copiedGlobal, setCopiedGlobal] = useState(false)
   const [msg, setMsg] = useState({ error: '', success: '' })
+  const [sectionStatus, setSectionStatus] = useState({})
   const [testResult, setTestResult] = useState(null)
 
   const [sessions, setSessions] = useState([])
@@ -41,22 +42,11 @@ export default function IntegrationsSettings({ tenant = 'default' }) {
 
     // Google Calendar
     google_calendar_enabled: false,
-    google_calendar_id: 'primary',
-    google_calendar_token: '',
-    google_client_id: '',
-    google_client_secret: '',
-
-    // Clerk SSO
-    clerk_enabled: false,
-    clerk_publishable_key: '',
-    clerk_secret_key: '',
   })
 
   const [showTokens, setShowTokens] = useState({
     chatwoot: false,
     chatwootSecret: false,
-    gcalendar: false,
-    clerk: false,
   })
 
   const fetchSettingsAndMonitorData = useCallback(async () => {
@@ -91,14 +81,6 @@ export default function IntegrationsSettings({ tenant = 'default' }) {
         chatwoot_webhook_secret: d.chatwoot_webhook_secret || '',
 
         google_calendar_enabled: Boolean(d.google_calendar_enabled),
-        google_calendar_id: d.google_calendar_id || 'primary',
-        google_calendar_token: d.google_calendar_token || '',
-        google_client_id: d.google_client_id || '',
-        google_client_secret: d.google_client_secret || '',
-
-        clerk_enabled: Boolean(d.clerk_enabled),
-        clerk_publishable_key: d.clerk_publishable_key || '',
-        clerk_secret_key: d.clerk_secret_key || '',
       })
       setSessions(Array.isArray(sessRes.data) ? sessRes.data : [])
       setBranches(Array.isArray(branchRes.data) ? branchRes.data : [])
@@ -117,54 +99,73 @@ export default function IntegrationsSettings({ tenant = 'default' }) {
     fetchSettingsAndMonitorData()
   }, [fetchSettingsAndMonitorData])
 
-  const handleSave = async (e) => {
-    e.preventDefault()
-    setSaving(true)
+  const saveSection = async (sectionKey, payload, successText) => {
+    setSavingSection(sectionKey)
     setMsg({ error: '', success: '' })
-
-    const payload = {
-      provider_type: form.provider_type,
-      whatsapp_number: form.whatsapp_number.trim(),
-      address: form.address.trim(),
-      phone: form.phone.trim(),
-      business_hours: form.business_hours.trim(),
-      cancellation_policy: form.cancellation_policy.trim(),
-      rescheduling_policy: form.rescheduling_policy.trim(),
-      ai_receptionist_enabled: form.ai_receptionist_enabled,
-      marketplace_enabled: form.marketplace_enabled,
-      handoff_keywords: form.handoff_keywords.trim(),
-
-      chatwoot_enabled: form.chatwoot_enabled,
-      chatwoot_base_url: form.chatwoot_base_url.trim(),
-      chatwoot_api_token: form.chatwoot_api_token.trim(),
-      chatwoot_account_id: form.chatwoot_account_id ? parseInt(form.chatwoot_account_id, 10) : 0,
-      chatwoot_inbox_id: form.chatwoot_inbox_id ? parseInt(form.chatwoot_inbox_id, 10) : 0,
-      chatwoot_webhook_secret: form.chatwoot_webhook_secret.trim(),
-
-      google_calendar_enabled: form.google_calendar_enabled,
-      google_calendar_id: form.google_calendar_id.trim(),
-      google_calendar_token: form.google_calendar_token.trim(),
-      google_client_id: form.google_client_id.trim(),
-      google_client_secret: form.google_client_secret.trim(),
-
-      clerk_enabled: form.clerk_enabled,
-      clerk_publishable_key: form.clerk_publishable_key.trim(),
-      clerk_secret_key: form.clerk_secret_key.trim(),
-    }
+    setSectionStatus((prev) => ({ ...prev, [sectionKey]: { error: '', success: '' } }))
 
     try {
       await api.patch(`/t/${tenant}/admin/settings`, payload)
-      setMsg({ error: '', success: 'Omnichannel & integration settings saved successfully!' })
-      setTimeout(() => setMsg((m) => ({ ...m, success: '' })), 4000)
+      setSectionStatus((prev) => ({ ...prev, [sectionKey]: { error: '', success: successText } }))
+      setTimeout(() => {
+        setSectionStatus((prev) => ({
+          ...prev,
+          [sectionKey]: { ...(prev[sectionKey] || {}), success: '' },
+        }))
+      }, 4000)
     } catch (err) {
-      setMsg({
-        error: err?.response?.data?.message || err?.message || 'Failed to update settings',
-        success: '',
-      })
+      setSectionStatus((prev) => ({
+        ...prev,
+        [sectionKey]: {
+          error: err?.response?.data?.message || err?.message || 'Failed to update settings',
+          success: '',
+        },
+      }))
     } finally {
-      setSaving(false)
+      setSavingSection('')
     }
   }
+
+  const handleSaveChatwoot = () =>
+    saveSection(
+      'chatwoot',
+      {
+        whatsapp_number: form.whatsapp_number.trim(),
+        chatwoot_enabled: form.chatwoot_enabled,
+        chatwoot_base_url: form.chatwoot_base_url.trim(),
+        chatwoot_api_token: form.chatwoot_api_token.trim(),
+        chatwoot_account_id: form.chatwoot_account_id ? parseInt(form.chatwoot_account_id, 10) : 0,
+        chatwoot_inbox_id: form.chatwoot_inbox_id ? parseInt(form.chatwoot_inbox_id, 10) : 0,
+        chatwoot_webhook_secret: form.chatwoot_webhook_secret.trim(),
+      },
+      'WhatsApp & Chatwoot settings saved!'
+    )
+
+  const handleSaveReceptionist = () =>
+    saveSection(
+      'receptionist',
+      {
+        provider_type: form.provider_type,
+        phone: form.phone.trim(),
+        address: form.address.trim(),
+        business_hours: form.business_hours.trim(),
+        cancellation_policy: form.cancellation_policy.trim(),
+        rescheduling_policy: form.rescheduling_policy.trim(),
+        ai_receptionist_enabled: form.ai_receptionist_enabled,
+        marketplace_enabled: form.marketplace_enabled,
+        handoff_keywords: form.handoff_keywords.trim(),
+      },
+      'AI Receptionist & provider details saved!'
+    )
+
+  const handleSaveCalendar = () =>
+    saveSection(
+      'calendar',
+      {
+        google_calendar_enabled: form.google_calendar_enabled,
+      },
+      'Google Calendar sync settings saved!'
+    )
 
   const handleTestChatwoot = async () => {
     setTestingChatwoot(true)
@@ -222,7 +223,7 @@ export default function IntegrationsSettings({ tenant = 'default' }) {
       }
     } catch (err) {
       setMsg({
-        error: err?.response?.data?.message || 'Unable to start Google Calendar SSO. Save your Google Client ID first.',
+        error: err?.response?.data?.message || 'Unable to start Google Calendar SSO. Ensure GOOGLE_CLIENT_ID is configured on the server.',
         success: '',
       })
     } finally {
@@ -280,7 +281,7 @@ export default function IntegrationsSettings({ tenant = 'default' }) {
       <div className="bg-white border rounded-xl p-6 shadow-sm">
         <h1 className="text-xl font-bold text-gray-900">Omnichannel Integrations &amp; Provider Configuration</h1>
         <p className="text-sm text-gray-500 mt-1">
-          Configure your WhatsApp Business inbox via Chatwoot, AI receptionist rules, hospital branches, Google Calendar sync, and Clerk SSO.
+          Configure your WhatsApp Business inbox via Chatwoot, AI receptionist rules, Google Calendar sync, and hospital branches. Each integration saves independently.
         </p>
       </div>
 
@@ -295,7 +296,7 @@ export default function IntegrationsSettings({ tenant = 'default' }) {
         </div>
       )}
 
-      <form onSubmit={handleSave} className="space-y-6">
+      <div className="space-y-6">
         {/* SECTION 1: WHATSAPP VIA CHATWOOT */}
         <div className="bg-white border rounded-xl p-6 shadow-sm space-y-5">
           <div className="flex items-center justify-between border-b pb-4">
@@ -465,25 +466,44 @@ export default function IntegrationsSettings({ tenant = 'default' }) {
               </div>
             </div>
 
-            {/* Test Connectivity Button */}
-            <div className="flex items-center gap-3 pt-2">
-              <button
-                type="button"
-                onClick={handleTestChatwoot}
-                disabled={testingChatwoot}
-                className="px-4 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded-lg text-xs font-semibold transition"
-              >
-                {testingChatwoot ? 'Testing Connectivity...' : '🔌 Test Chatwoot & Inbox Connection'}
-              </button>
-              {testResult && (
-                <span className={`text-xs font-medium ${testResult.ok ? 'text-emerald-700' : 'text-red-600'}`}>
-                  {testResult.ok
-                    ? `Connected! Account #${testResult.data.account_id} · Inbox Verified: ${
-                        testResult.data.inbox_verified ? `Yes (${testResult.data.matched_inbox_name})` : 'No matching inbox found'
-                      }`
-                    : testResult.error}
-                </span>
-              )}
+            {/* Test Connectivity & Save WhatsApp/Chatwoot */}
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t">
+              <div className="flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  onClick={handleTestChatwoot}
+                  disabled={testingChatwoot}
+                  className="px-4 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded-lg text-xs font-semibold transition"
+                >
+                  {testingChatwoot ? 'Testing Connectivity...' : '🔌 Test Chatwoot & Inbox Connection'}
+                </button>
+                {testResult && (
+                  <span className={`text-xs font-medium ${testResult.ok ? 'text-emerald-700' : 'text-red-600'}`}>
+                    {testResult.ok
+                      ? `Connected! Account #${testResult.data.account_id} · Inbox Verified: ${
+                          testResult.data.inbox_verified ? `Yes (${testResult.data.matched_inbox_name})` : 'No matching inbox found'
+                        }`
+                      : testResult.error}
+                  </span>
+                )}
+              </div>
+
+              <div className="flex items-center gap-3">
+                {sectionStatus.chatwoot?.error && (
+                  <span className="text-xs font-medium text-red-600">{sectionStatus.chatwoot.error}</span>
+                )}
+                {sectionStatus.chatwoot?.success && (
+                  <span className="text-xs font-medium text-emerald-700">{sectionStatus.chatwoot.success}</span>
+                )}
+                <button
+                  type="button"
+                  onClick={handleSaveChatwoot}
+                  disabled={savingSection === 'chatwoot'}
+                  className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-semibold transition shadow-sm disabled:opacity-60"
+                >
+                  {savingSection === 'chatwoot' ? 'Saving...' : 'Save WhatsApp & Chatwoot'}
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -595,6 +615,23 @@ export default function IntegrationsSettings({ tenant = 'default' }) {
               />
             </div>
           </div>
+
+          <div className="flex flex-wrap items-center justify-end gap-3 pt-2 border-t">
+            {sectionStatus.receptionist?.error && (
+              <span className="text-xs font-medium text-red-600">{sectionStatus.receptionist.error}</span>
+            )}
+            {sectionStatus.receptionist?.success && (
+              <span className="text-xs font-medium text-emerald-700">{sectionStatus.receptionist.success}</span>
+            )}
+            <button
+              type="button"
+              onClick={handleSaveReceptionist}
+              disabled={savingSection === 'receptionist'}
+              className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-semibold transition shadow-sm disabled:opacity-60"
+            >
+              {savingSection === 'receptionist' ? 'Saving...' : 'Save AI Receptionist & Details'}
+            </button>
+          </div>
         </div>
 
         {/* SECTION 3: GOOGLE CALENDAR 2-WAY SYNC */}
@@ -656,67 +693,6 @@ export default function IntegrationsSettings({ tenant = 'default' }) {
             </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-xs font-semibold text-gray-700 mb-1">
-                Calendar ID (e.g. &apos;primary&apos; or doctor@clinic.com)
-              </label>
-              <input
-                type="text"
-                placeholder="primary"
-                className="w-full border rounded-lg p-2.5 text-sm bg-white"
-                value={form.google_calendar_id}
-                onChange={(e) => setForm({ ...form, google_calendar_id: e.target.value })}
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-gray-700 mb-1">
-                Google Client ID
-              </label>
-              <input
-                type="text"
-                placeholder="apps.googleusercontent.com Client ID"
-                className="w-full border rounded-lg p-2.5 text-sm bg-white"
-                value={form.google_client_id}
-                onChange={(e) => setForm({ ...form, google_client_id: e.target.value })}
-              />
-            </div>
-
-            <div>
-              <div className="flex justify-between items-center mb-1">
-                <label className="text-xs font-semibold text-gray-700">Google Client Secret</label>
-                <button
-                  type="button"
-                  onClick={() => setShowTokens((s) => ({ ...s, gcalendar: !s.gcalendar }))}
-                  className="text-[11px] text-blue-600 hover:underline"
-                >
-                  {showTokens.gcalendar ? 'Hide' : 'Show'}
-                </button>
-              </div>
-              <input
-                type={showTokens.gcalendar ? 'text' : 'password'}
-                placeholder="Client Secret"
-                className="w-full border rounded-lg p-2.5 text-sm font-mono bg-white"
-                value={form.google_client_secret}
-                onChange={(e) => setForm({ ...form, google_client_secret: e.target.value })}
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-gray-700 mb-1">
-                OAuth Refresh Token
-              </label>
-              <input
-                type="password"
-                placeholder="Google OAuth Refresh Token"
-                className="w-full border rounded-lg p-2.5 text-sm font-mono bg-white"
-                value={form.google_calendar_token}
-                onChange={(e) => setForm({ ...form, google_calendar_token: e.target.value })}
-              />
-            </div>
-          </div>
-
           {/* Individual Doctor Calendars & Access */}
           {Array.isArray(calSummary?.doctors) && calSummary.doctors.length > 0 && (
             <div className="pt-4 border-t border-[#E6E7EB] space-y-3" data-testid="individual-calendars-section">
@@ -767,80 +743,24 @@ export default function IntegrationsSettings({ tenant = 'default' }) {
               </div>
             </div>
           )}
-        </div>
-
-        {/* SECTION 4: CLERK SINGLE SIGN-ON */}
-        <div className="bg-white border rounded-xl p-6 shadow-sm space-y-5">
-          <div className="flex items-center justify-between border-b pb-4">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-purple-100 text-purple-700 flex items-center justify-center font-bold text-lg">
-                🔐
-              </div>
-              <div>
-                <h2 className="text-base font-bold text-gray-900">Clerk Single Sign-On (SSO)</h2>
-                <p className="text-xs text-gray-500">
-                  Authenticate practice administrators, doctors, and staff with Google via Clerk.
-                </p>
-              </div>
-            </div>
-            <label className="relative inline-flex items-center cursor-pointer">
-              <input
-                type="checkbox"
-                checked={form.clerk_enabled}
-                onChange={(e) => setForm({ ...form, clerk_enabled: e.target.checked })}
-                className="sr-only peer"
-              />
-              <div className="w-11 h-6 bg-gray-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-purple-600"></div>
-            </label>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-xs font-semibold text-gray-700 mb-1">
-                Clerk Publishable Key
-              </label>
-              <input
-                type="text"
-                placeholder="pk_test_... or pk_live_..."
-                className="w-full border rounded-lg p-2.5 text-sm font-mono bg-white"
-                value={form.clerk_publishable_key}
-                onChange={(e) => setForm({ ...form, clerk_publishable_key: e.target.value })}
-              />
-            </div>
-
-            <div>
-              <div className="flex justify-between items-center mb-1">
-                <label className="text-xs font-semibold text-gray-700">Clerk Secret Key</label>
-                <button
-                  type="button"
-                  onClick={() => setShowTokens((s) => ({ ...s, clerk: !s.clerk }))}
-                  className="text-[11px] text-blue-600 hover:underline"
-                >
-                  {showTokens.clerk ? 'Hide' : 'Show'}
-                </button>
-              </div>
-              <input
-                type={showTokens.clerk ? 'text' : 'password'}
-                placeholder="sk_test_... or sk_live_..."
-                className="w-full border rounded-lg p-2.5 text-sm font-mono bg-white"
-                value={form.clerk_secret_key}
-                onChange={(e) => setForm({ ...form, clerk_secret_key: e.target.value })}
-              />
-            </div>
+          <div className="flex flex-wrap items-center justify-end gap-3 pt-2 border-t">
+            {sectionStatus.calendar?.error && (
+              <span className="text-xs font-medium text-red-600">{sectionStatus.calendar.error}</span>
+            )}
+            {sectionStatus.calendar?.success && (
+              <span className="text-xs font-medium text-emerald-700">{sectionStatus.calendar.success}</span>
+            )}
+            <button
+              type="button"
+              onClick={handleSaveCalendar}
+              disabled={savingSection === 'calendar'}
+              className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-semibold transition shadow-sm disabled:opacity-60"
+            >
+              {savingSection === 'calendar' ? 'Saving...' : 'Save Calendar Sync'}
+            </button>
           </div>
         </div>
-
-        {/* Submit */}
-        <div className="flex justify-end pt-2">
-          <button
-            type="submit"
-            disabled={saving}
-            className="px-6 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-sm font-semibold transition shadow-sm disabled:opacity-60"
-          >
-            {saving ? 'Saving...' : 'Save All Settings'}
-          </button>
-        </div>
-      </form>
+      </div>
 
       {/* HOSPITAL BRANCHES / LOCATIONS */}
       <div className="bg-white border rounded-xl p-6 shadow-sm space-y-4">
