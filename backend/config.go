@@ -153,6 +153,21 @@ func validateBillingConfig(appEnv string) error {
 			}
 		}
 		shortcode := strings.TrimSpace(os.Getenv("DARAJA_SHORTCODE"))
+		if _, err := normalizeDarajaTransactionType(os.Getenv("DARAJA_TRANSACTION_TYPE")); err != nil {
+			return err
+		}
+		cbBase := strings.ToLower(strings.TrimSpace(os.Getenv("DARAJA_CALLBACK_BASE_URL")))
+		if darajaEnv == "production" {
+			if !strings.HasPrefix(cbBase, "https://") {
+				return fmt.Errorf("DARAJA_CALLBACK_BASE_URL must use https:// when DARAJA_ENV=production")
+			}
+			if strings.Contains(cbBase, "localhost") || strings.Contains(cbBase, "127.0.0.1") {
+				return fmt.Errorf("DARAJA_CALLBACK_BASE_URL cannot point to localhost in production")
+			}
+			if strings.Contains(cbBase, "mpesa") || strings.Contains(cbBase, "safaricom") {
+				return fmt.Errorf("DARAJA_CALLBACK_BASE_URL must not contain forbidden words ('mpesa' or 'safaricom')")
+			}
+		}
 		if appEnv == "production" && (darajaEnv != "production" || shortcode == "174379") {
 			return fmt.Errorf("test/sandbox Daraja configuration is forbidden when APP_ENV=production")
 		}

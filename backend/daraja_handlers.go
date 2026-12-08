@@ -9,11 +9,35 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gofiber/fiber/v2"
 	"gorm.io/gorm"
 )
+
+var (
+	darajaPollMu   sync.Mutex
+	darajaPollLast = map[uint]time.Time{}
+)
+
+func shouldPollDarajaPayment(paymentID uint, now time.Time) bool {
+	darajaPollMu.Lock()
+	defer darajaPollMu.Unlock()
+	if last, ok := darajaPollLast[paymentID]; ok && now.Sub(last) < 5*time.Second {
+		return false
+	}
+	if len(darajaPollLast) > 2000 {
+		cutoff := now.Add(-5 * time.Minute)
+		for k, ts := range darajaPollLast {
+			if ts.Before(cutoff) {
+				delete(darajaPollLast, k)
+			}
+		}
+	}
+	darajaPollLast[paymentID] = now
+	return true
+}
 
 func verifyDarajaCallbackToken(c *fiber.Ctx) bool {
 	expected := strings.TrimSpace(os.Getenv("DARAJA_CALLBACK_TOKEN"))
@@ -125,7 +149,86 @@ func initiateMpesaCheckoutHandler(c *fiber.Ctx) error {
 	})
 }
 
+func applyDarajaConfirmedOutcomeLocked(
+	payment *Payment,
+	vRes VerifyPaymentResult,
+	evReceipt string,
+	evResultCode string,
+	evAmt int,
+	evHasAmt bool,
+	source string,
+	ip string,
+	now time.Time,
+) error {
+	expectedAmountKES, okPrice := lookupCatalogPriceKES(payment.Kind, payment.Item)
+	if !okPrice {
+		expectedAmountKES = payment.AmountKES
+	}
+
+	if vRes.Status == PaymentStatusFailed {
+		return db.Model(&Payment{}).Where("id = ? AND status = ?", payment.ID, PaymentStatusPending).Updates(map[string]interface{}{
+			"status":      PaymentStatusFailed,
+			"result_code": vRes.ResultCode,
+			"result_desc": vRes.ResultDesc,
+		}).Error
+	}
+
+	if vRes.Status != PaymentStatusSucceeded {
+		return nil
+	}
+
+	if (evHasAmt && evAmt != expectedAmountKES) ||
+		(vRes.HasAmount && vRes.AmountKES != expectedAmountKES) ||
+		payment.AmountKES != expectedAmountKES {
+		gotAmt := evAmt
+		if !evHasAmt {
+			gotAmt = payment.AmountKES
+		}
+		if vRes.HasAmount {
+			gotAmt = vRes.AmountKES
+		}
+		resCode := strings.TrimSpace(evResultCode)
+		if resCode == "" {
+			resCode = vRes.ResultCode
+		}
+		err := db.Model(&Payment{}).Where("id = ? AND status = ?", payment.ID, PaymentStatusPending).Updates(map[string]interface{}{
+			"status":      PaymentStatusAmountMismatch,
+			"result_code": resCode,
+			"result_desc": fmt.Sprintf("Amount mismatch: expected %d KES, got %d KES", expectedAmountKES, gotAmt),
+		}).Error
+		recordAuditLog(0, source, payment.TenantID, "amount_mismatch", "payment", payment.ID, ip)
+		return err
+	}
+
+	receipt := strings.TrimSpace(evReceipt)
+	if receipt == "" {
+		receipt = strings.TrimSpace(vRes.ReceiptNumber)
+	}
+	if receipt == "" {
+		receipt = "STK-" + payment.ProviderRef
+	}
+
+	return db.Transaction(func(tx *gorm.DB) error {
+		var existingEv BillingEvent
+		evID := payment.ProviderRef + ":" + receipt
+		if err := tx.Where("provider = ? AND event_id = ?", PaymentProviderDaraja, evID).First(&existingEv).Error; err == nil {
+			return nil
+		}
+		if err := tx.Create(&BillingEvent{
+			Provider:    PaymentProviderDaraja,
+			EventID:     evID,
+			ProcessedAt: now,
+		}).Error; err != nil {
+			return nil // duplicate event_id
+		}
+		_, _, fErr := FulfillSucceededPaymentTx(tx, payment.ID, receipt, vRes.ResultDesc, source, now)
+		return fErr
+	})
+}
+
 // getTenantPaymentStatusHandler allows frontend polling for a tenant-scoped payment.
+// For pending M-Pesa Daraja payments older than 6 seconds, it opportunistically checks STK Push Query
+// (debounced per payment) so delayed or unreachable callbacks still resolve promptly.
 func getTenantPaymentStatusHandler(c *fiber.Ctx) error {
 	tenantID, ok := c.Locals("tenant_id").(uint)
 	if !ok || tenantID == 0 {
@@ -140,6 +243,31 @@ func getTenantPaymentStatusHandler(c *fiber.Ctx) error {
 	if err := db.Where("id = ? AND tenant_id = ?", pid, tenantID).First(&p).Error; err != nil {
 		return sendError(c, fiber.StatusNotFound, ErrCodeNotFound, "payment not found")
 	}
+
+	now := time.Now().UTC()
+	if p.Status == PaymentStatusPending &&
+		p.Provider == PaymentProviderDaraja &&
+		strings.TrimSpace(p.ProviderRef) != "" &&
+		isDarajaEnabled() &&
+		now.Sub(p.CreatedAt) >= 6*time.Second &&
+		shouldPollDarajaPayment(p.ID, now) {
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		vRes, vErr := getDarajaProvider().Verify(ctx, p.ProviderRef)
+		cancel()
+
+		if vErr == nil && vRes.Status != PaymentStatusPending {
+			unlock := acquireTenantBillingLock(p.TenantID)
+			var latest Payment
+			if err := db.Where("id = ? AND tenant_id = ?", p.ID, p.TenantID).First(&latest).Error; err == nil && latest.Status == PaymentStatusPending {
+				if err := applyDarajaConfirmedOutcomeLocked(&latest, vRes, "", "", 0, false, "daraja_poll", c.IP(), now); err != nil {
+					log.Printf("[DARAJA POLL] Failed updating payment=%d: %v", latest.ID, err)
+				}
+			}
+			unlock()
+			_ = db.Where("id = ? AND tenant_id = ?", pid, tenantID).First(&p).Error
+		}
+	}
+
 	return c.JSON(p)
 }
 
@@ -183,18 +311,20 @@ func darajaSTKCallbackHandler(c *fiber.Ctx) error {
 	vRes, vErr := provider.Verify(ctx, ev.ProviderRef)
 	cancel()
 
+	// Production race guard: callback can arrive milliseconds before Safaricom STK Query settles (500.001.1001).
+	if vErr == nil && vRes.Status == PaymentStatusPending && ev.Success {
+		time.Sleep(1200 * time.Millisecond)
+		rCtx, rCancel := context.WithTimeout(context.Background(), 6*time.Second)
+		vRes, vErr = provider.Verify(rCtx, ev.ProviderRef)
+		rCancel()
+	}
+
 	unlock := acquireTenantBillingLock(payment.TenantID)
 	defer unlock()
 
 	// Re-fetch under lock
 	if err := db.First(&payment, payment.ID).Error; err != nil || payment.Status != PaymentStatusPending {
 		return c.JSON(acceptResp)
-	}
-
-	// Determine expected amount strictly from single-source catalogue
-	expectedAmountKES, okPrice := lookupCatalogPriceKES(payment.Kind, payment.Item)
-	if !okPrice {
-		expectedAmountKES = payment.AmountKES
 	}
 
 	// Check whether callback & STK Query agree on failure/success
@@ -204,11 +334,7 @@ func darajaSTKCallbackHandler(c *fiber.Ctx) error {
 	}
 
 	if vRes.Status == PaymentStatusFailed {
-		_ = db.Model(&Payment{}).Where("id = ? AND status = ?", payment.ID, PaymentStatusPending).Updates(map[string]interface{}{
-			"status":      PaymentStatusFailed,
-			"result_code": vRes.ResultCode,
-			"result_desc": vRes.ResultDesc,
-		}).Error
+		_ = applyDarajaConfirmedOutcomeLocked(&payment, vRes, ev.ReceiptNumber, ev.ResultCode, ev.AmountKES, ev.HasAmount, "daraja_webhook", c.IP(), time.Now().UTC())
 		return c.JSON(acceptResp)
 	}
 
@@ -229,48 +355,7 @@ func darajaSTKCallbackHandler(c *fiber.Ctx) error {
 		return c.JSON(acceptResp)
 	}
 
-	// Verify amount equality with catalogue price
-	if (ev.HasAmount && ev.AmountKES != expectedAmountKES) ||
-		(vRes.HasAmount && vRes.AmountKES != expectedAmountKES) ||
-		payment.AmountKES != expectedAmountKES {
-		gotAmt := ev.AmountKES
-		if vRes.HasAmount {
-			gotAmt = vRes.AmountKES
-		}
-		_ = db.Model(&Payment{}).Where("id = ? AND status = ?", payment.ID, PaymentStatusPending).Updates(map[string]interface{}{
-			"status":      PaymentStatusAmountMismatch,
-			"result_code": ev.ResultCode,
-			"result_desc": fmt.Sprintf("Amount mismatch: expected %d KES, got %d KES", expectedAmountKES, gotAmt),
-		}).Error
-		recordAuditLog(0, "daraja_webhook", payment.TenantID, "amount_mismatch", "payment", payment.ID, c.IP())
-		return c.JSON(acceptResp)
-	}
-
-	receipt := strings.TrimSpace(ev.ReceiptNumber)
-	if receipt == "" {
-		receipt = strings.TrimSpace(vRes.ReceiptNumber)
-	}
-	if receipt == "" {
-		receipt = "STK-" + ev.ProviderRef
-	}
-
-	err = db.Transaction(func(tx *gorm.DB) error {
-		var existingEv BillingEvent
-		evID := ev.ProviderRef + ":" + receipt
-		if err := tx.Where("provider = ? AND event_id = ?", PaymentProviderDaraja, evID).First(&existingEv).Error; err == nil {
-			return nil
-		}
-		if err := tx.Create(&BillingEvent{
-			Provider:    PaymentProviderDaraja,
-			EventID:     evID,
-			ProcessedAt: time.Now().UTC(),
-		}).Error; err != nil {
-			return nil // duplicate event_id
-		}
-		_, _, fErr := FulfillSucceededPaymentTx(tx, payment.ID, receipt, vRes.ResultDesc, "daraja_webhook", time.Now().UTC())
-		return fErr
-	})
-	if err != nil {
+	if err := applyDarajaConfirmedOutcomeLocked(&payment, vRes, ev.ReceiptNumber, ev.ResultCode, ev.AmountKES, ev.HasAmount, "daraja_webhook", c.IP(), time.Now().UTC()); err != nil {
 		log.Printf("[DARAJA STK ERROR] Failed to fulfill payment=%d: %v", payment.ID, err)
 	}
 
@@ -300,8 +385,8 @@ func registerDarajaC2BHandler(c *fiber.Ctx) error {
 	provider := getDarajaProvider()
 	token := strings.TrimSpace(os.Getenv("DARAJA_CALLBACK_TOKEN"))
 	base := strings.TrimRight(strings.TrimSpace(os.Getenv("DARAJA_CALLBACK_BASE_URL")), "/")
-	confURL := fmt.Sprintf("%s/webhooks/mpesa/c2b/confirmation/%s", base, token)
-	valURL := fmt.Sprintf("%s/webhooks/mpesa/c2b/validation/%s", base, token)
+	confURL := fmt.Sprintf("%s%s%s", base, darajaC2BConfirmationPath, token)
+	valURL := fmt.Sprintf("%s%s%s", base, darajaC2BValidationPath, token)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -479,7 +564,7 @@ func initiateDarajaRatibaHandler(c *fiber.Ctx) error {
 
 	token := strings.TrimSpace(os.Getenv("DARAJA_CALLBACK_TOKEN"))
 	base := strings.TrimRight(strings.TrimSpace(os.Getenv("DARAJA_CALLBACK_BASE_URL")), "/")
-	cbURL := fmt.Sprintf("%s/webhooks/mpesa/stk/%s", base, token)
+	cbURL := fmt.Sprintf("%s%s%s", base, darajaExpressCallbackPath, token)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

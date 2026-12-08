@@ -65,6 +65,9 @@ func setupDarajaTestEnv(t *testing.T, serverURL string) (*fiber.App, uint, strin
 
 	app := fiber.New(fiber.Config{ErrorHandler: customErrorHandler})
 	registerPlatformRoutes(app)
+	app.Post("/webhooks/payments/express/:token", darajaSTKCallbackHandler)
+	app.Post("/webhooks/payments/c2b/validation/:token", darajaC2BValidationHandler)
+	app.Post("/webhooks/payments/c2b/confirmation/:token", darajaC2BConfirmationHandler)
 	app.Post("/webhooks/mpesa/stk/:token", darajaSTKCallbackHandler)
 	app.Post("/webhooks/mpesa/c2b/validation/:token", darajaC2BValidationHandler)
 	app.Post("/webhooks/mpesa/c2b/confirmation/:token", darajaC2BConfirmationHandler)
@@ -628,5 +631,200 @@ func TestDarajaRatibaFallbackAndSTKRenewalAttempts(t *testing.T) {
 	db.Model(&Payment{}).Where("tenant_id = ? AND kind = ? AND item = ?", tenantID, PaymentKindPlan, "starter").Count(&attempts)
 	if attempts != 3 {
 		t.Fatalf("expected max 3 STK renewal attempts, got %d", attempts)
+	}
+}
+
+func TestDarajaProductionBuyGoodsNeutralCallbackHTTP500PendingAndErrorPropagation(t *testing.T) {
+	var capturedSTKPayload map[string]interface{}
+	var oauthSeq int32
+	var stkRetryOn401 int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/oauth/v1/generate"):
+			if r.URL.Query().Get("fail") == "1" {
+				w.WriteHeader(http.StatusUnauthorized)
+				_ = json.NewEncoder(w).Encode(map[string]string{
+					"errorCode":    "400.008.02",
+					"errorMessage": "Invalid Authentication passed",
+				})
+				return
+			}
+			n := atomic.AddInt32(&oauthSeq, 1)
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"access_token": fmt.Sprintf("tok-%d", n),
+				"expires_in":   "3599",
+			})
+		case r.URL.Path == "/mpesa/stkpush/v1/processrequest":
+			// First call with tok-1 returns 401 to verify automatic OAuth token invalidation + retry
+			if r.Header.Get("Authorization") == "Bearer tok-1" && atomic.AddInt32(&stkRetryOn401, 1) == 1 {
+				w.WriteHeader(http.StatusUnauthorized)
+				_ = json.NewEncoder(w).Encode(map[string]string{
+					"errorCode":    "404.001.03",
+					"errorMessage": "Invalid Access Token",
+				})
+				return
+			}
+			_ = json.NewDecoder(r.Body).Decode(&capturedSTKPayload)
+			if capturedSTKPayload["AccountReference"] == "bad-cb" {
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]string{
+					"errorCode":    "400.002.02",
+					"errorMessage": "Bad Request - Invalid CallBackURL",
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"MerchantRequestID":   "mr-prod-1",
+				"CheckoutRequestID":   "ws_CO_prod_till_1",
+				"ResponseCode":        "0",
+				"ResponseDescription": "Success",
+				"CustomerMessage":     "Success",
+			})
+		case r.URL.Path == "/mpesa/stkpushquery/v1/query":
+			var q map[string]interface{}
+			_ = json.NewDecoder(r.Body).Decode(&q)
+			if q["CheckoutRequestID"] == "ws_CO_http500_pending" {
+				// Real Safaricom returns HTTP 500 JSON for in-progress STK queries
+				w.WriteHeader(http.StatusInternalServerError)
+				_ = json.NewEncoder(w).Encode(map[string]string{
+					"requestId":    "req-500",
+					"errorCode":    "500.001.1001",
+					"errorMessage": "The transaction is being processed",
+				})
+				return
+			}
+			// Real Safaricom STK Query often returns ResultCode=0 without Amount/ReceiptNumber
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"ResponseCode":        "0",
+				"ResponseDescription": "The service request has been accepted successfully",
+				"MerchantRequestID":   "mr-prod-1",
+				"CheckoutRequestID":   q["CheckoutRequestID"],
+				"ResultCode":          "0",
+				"ResultDesc":          "The service request is processed successfully.",
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	app, tenantID, slug, adminTok, _ := setupDarajaTestEnv(t, srv.URL)
+	db.Where("tenant_id = ?", tenantID).Delete(&CreditLot{})
+
+	// 1. Production config validations: BuyGoods allowed, http:// & forbidden 'mpesa' rejected
+	t.Setenv("DARAJA_ENV", "production")
+	t.Setenv("DARAJA_SHORTCODE", "800100")
+	t.Setenv("DARAJA_PARTYB", "900200")
+	t.Setenv("DARAJA_TRANSACTION_TYPE", "CustomerBuyGoodsOnline")
+	t.Setenv("DARAJA_CALLBACK_BASE_URL", "https://api.booka.co.ke")
+	if err := validateBillingConfig("production"); err != nil {
+		t.Fatalf("expected valid BuyGoods production config, got %v", err)
+	}
+	t.Setenv("DARAJA_CALLBACK_BASE_URL", "http://api.booka.co.ke")
+	if err := validateBillingConfig("production"); err == nil {
+		t.Fatalf("expected non-HTTPS callback base URL to be rejected in production")
+	}
+	t.Setenv("DARAJA_CALLBACK_BASE_URL", "https://mpesa.booka.co.ke")
+	if err := validateBillingConfig("production"); err == nil {
+		t.Fatalf("expected callback URL containing 'mpesa' to be rejected in production")
+	}
+	t.Setenv("DARAJA_TRANSACTION_TYPE", "InvalidType")
+	if err := validateBillingConfig("production"); err == nil {
+		t.Fatalf("expected invalid DARAJA_TRANSACTION_TYPE to be rejected")
+	}
+
+	// Restore valid BuyGoods Till test env (keeping APP_ENV=development for test server)
+	t.Setenv("APP_ENV", "development")
+	t.Setenv("DARAJA_ENV", "sandbox")
+	t.Setenv("DARAJA_TRANSACTION_TYPE", "CustomerBuyGoodsOnline")
+	t.Setenv("DARAJA_SHORTCODE", "800100")
+	t.Setenv("DARAJA_PARTYB", "900200")
+	t.Setenv("DARAJA_CALLBACK_BASE_URL", "https://api.booka.co.ke/")
+	resetDarajaProviderCache()
+
+	// 2. Verify CustomerBuyGoodsOnline, PartyB till, neutral CallBackURL, and 401 token refresh
+	req := httptest.NewRequest("POST", "/t/"+slug+"/admin/billing/checkout/mpesa",
+		strings.NewReader(`{"kind":"pack","item":"pack_20","phone":"0712345678"}`))
+	req.Header.Set("Authorization", "Bearer "+adminTok)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := app.Test(req, 10000)
+	if err != nil || resp.StatusCode != fiber.StatusCreated {
+		t.Fatalf("expected 201 after 401 refresh, got status=%v err=%v", resp.StatusCode, err)
+	}
+	if atomic.LoadInt32(&oauthSeq) != 2 {
+		t.Fatalf("expected 2 OAuth calls after 401 refresh, got %d", oauthSeq)
+	}
+	if capturedSTKPayload["TransactionType"] != "CustomerBuyGoodsOnline" {
+		t.Fatalf("expected CustomerBuyGoodsOnline, got %v", capturedSTKPayload["TransactionType"])
+	}
+	if capturedSTKPayload["BusinessShortCode"] != "800100" || capturedSTKPayload["PartyB"] != "900200" {
+		t.Fatalf("expected ShortCode=800100 PartyB=900200, got BusinessShortCode=%v PartyB=%v",
+			capturedSTKPayload["BusinessShortCode"], capturedSTKPayload["PartyB"])
+	}
+	cbURL, _ := capturedSTKPayload["CallBackURL"].(string)
+	wantCB := "https://api.booka.co.ke/webhooks/payments/express/secret-daraja-cb-token-123"
+	if cbURL != wantCB || strings.Contains(strings.ToLower(cbURL), "mpesa") {
+		t.Fatalf("expected neutral callback URL %q without 'mpesa', got %q", wantCB, cbURL)
+	}
+
+	// 3. Verify neutral callback path fulfills payment cleanly
+	cbPayload := makeSTKCallbackPayload("ws_CO_prod_till_1", 0, "Success", 500, "RCDLIVE001")
+	cbReq := httptest.NewRequest("POST", "/webhooks/payments/express/secret-daraja-cb-token-123", bytes.NewReader(cbPayload))
+	cbReq.Header.Set("Content-Type", "application/json")
+	cbResp, _ := app.Test(cbReq, 10000)
+	if cbResp.StatusCode != 200 {
+		t.Fatalf("expected 200 on neutral callback endpoint, got %d", cbResp.StatusCode)
+	}
+	_, _, bal, _, _ := ComputeTenantBalanceTx(db, tenantID, time.Now().UTC())
+	if bal != 20 {
+		t.Fatalf("expected 20 credits after neutral callback, got %d", bal)
+	}
+
+	// 4. Verify Safaricom HTTP 500 (500.001.1001) returns PaymentStatusPending with nil error
+	provider := getDarajaProvider()
+	vRes, vErr := provider.Verify(t.Context(), "ws_CO_http500_pending")
+	if vErr != nil || vRes.Status != PaymentStatusPending || vRes.ResultCode != "500.001.1001" {
+		t.Fatalf("expected HTTP 500 500.001.1001 to return PaymentStatusPending without error, got res=%+v err=%v", vRes, vErr)
+	}
+
+	// 5. Verify Safaricom STK Push rejection surfaces exact errorCode & errorMessage
+	_, stkErr := provider.Initiate(t.Context(), InitiateCheckoutInput{
+		Tenant:  Tenant{ID: tenantID, Slug: "bad-cb"},
+		Payment: Payment{AmountKES: 500},
+		Phone:   "0712345678",
+	})
+	if stkErr == nil || !strings.Contains(stkErr.Error(), "400.002.02") || !strings.Contains(stkErr.Error(), "Invalid CallBackURL") {
+		t.Fatalf("expected propagated Safaricom error message, got %v", stkErr)
+	}
+
+	// 6. Verify active polling fallback resolves a >=6s old pending payment without needing webhook callback
+	pollPayment := Payment{
+		TenantID:    tenantID,
+		Provider:    PaymentProviderDaraja,
+		Kind:        PaymentKindPack,
+		Item:        "pack_20",
+		AmountKES:   500,
+		Status:      PaymentStatusPending,
+		ProviderRef: "ws_CO_poll_fallback_1",
+		MaskedPhone: "***678",
+		CreatedAt:   time.Now().UTC().Add(-10 * time.Second),
+	}
+	db.Create(&pollPayment)
+	pollReq := httptest.NewRequest("GET", fmt.Sprintf("/t/%s/admin/billing/payments/%d", slug, pollPayment.ID), nil)
+	pollReq.Header.Set("Authorization", "Bearer "+adminTok)
+	pollResp, _ := app.Test(pollReq, 10000)
+	if pollResp.StatusCode != 200 {
+		t.Fatalf("expected 200 from poll endpoint, got %d", pollResp.StatusCode)
+	}
+	var updated Payment
+	_ = json.NewDecoder(pollResp.Body).Decode(&updated)
+	if updated.Status != PaymentStatusSucceeded {
+		t.Fatalf("expected active poll fallback to fulfill payment, got status=%s (%s)", updated.Status, updated.ResultDesc)
+	}
+	_, _, balAfterPoll, _, _ := ComputeTenantBalanceTx(db, tenantID, time.Now().UTC())
+	if balAfterPoll != 40 {
+		t.Fatalf("expected 40 total credits after poll fallback, got %d", balAfterPoll)
 	}
 }

@@ -247,6 +247,10 @@ func main() {
 
 	// Webhooks
 	app.Post("/webhooks/chatwoot", chatwootWebhookHandler)
+	app.Post("/webhooks/payments/express/:token", darajaWebhookLimiter, darajaSTKCallbackHandler)
+	app.Post("/webhooks/payments/c2b/validation/:token", darajaWebhookLimiter, darajaC2BValidationHandler)
+	app.Post("/webhooks/payments/c2b/confirmation/:token", darajaWebhookLimiter, darajaC2BConfirmationHandler)
+	// Legacy /webhooks/mpesa/* aliases kept for backwards compatibility
 	app.Post("/webhooks/mpesa/stk/:token", darajaWebhookLimiter, darajaSTKCallbackHandler)
 	app.Post("/webhooks/mpesa/c2b/validation/:token", darajaWebhookLimiter, darajaC2BValidationHandler)
 	app.Post("/webhooks/mpesa/c2b/confirmation/:token", darajaWebhookLimiter, darajaC2BConfirmationHandler)
