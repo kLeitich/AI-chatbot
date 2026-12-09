@@ -60,9 +60,11 @@ type Tenant struct {
 	ClerkPublishableKey string `gorm:"size:255" json:"clerk_publishable_key,omitempty"`
 	ClerkSecretKey      string `gorm:"size:255" json:"clerk_secret_key,omitempty"`
 
-	// Clinic Onboarding
-	OnboardingCompleted bool `gorm:"default:false" json:"onboarding_completed"`
-	OnboardingStep      int  `gorm:"default:1" json:"onboarding_step"`
+	// Clinic Onboarding & Clinical Migration Notice
+	OnboardingCompleted        bool   `gorm:"default:false" json:"onboarding_completed"`
+	OnboardingStep             int    `gorm:"default:1" json:"onboarding_step"`
+	ClinicalMigrationNotice    string `gorm:"type:text" json:"-"`
+	ClinicalMigrationDismissed bool   `gorm:"default:false" json:"-"`
 
 	CreatedAt           time.Time `json:"created_at"`
 	UpdatedAt           time.Time `json:"updated_at"`
@@ -101,15 +103,17 @@ type User struct {
 	GoogleCalendarToken     string    `gorm:"type:text" json:"-"`
 	CalendarScope           string    `gorm:"size:32;default:'all'" json:"calendar_scope"` // "all" or "own"
 	CanSyncOwnCalendar      bool      `gorm:"default:true" json:"can_sync_own_calendar"`
-	Password                string    `json:"-"`
-	Role                    string    `gorm:"size:100;default:staff" json:"role"`
-	Status                  string    `gorm:"size:50;default:active" json:"status"` // "active", "disabled"
-	MustChangePassword      bool      `gorm:"default:false" json:"must_change_password"`
-	TokenVersion            int       `gorm:"default:1" json:"token_version"`
-	TenantID                uint      `gorm:"index" json:"tenant_id"`
-	ClerkUserID             string    `gorm:"index;size:255" json:"clerk_user_id,omitempty"`
-	CreatedAt               time.Time `json:"created_at"`
-	UpdatedAt               time.Time `json:"updated_at"`
+	Password             string     `json:"-"`
+	Role                 string     `gorm:"size:100;default:staff" json:"role"`
+	Status               string     `gorm:"size:50;default:active" json:"status"` // "active", "disabled"
+	MustChangePassword   bool       `gorm:"default:false" json:"must_change_password"`
+	TokenVersion         int        `gorm:"default:1" json:"token_version"`
+	TenantID             uint       `gorm:"index" json:"tenant_id"`
+	ClerkUserID          string     `gorm:"index;size:255" json:"clerk_user_id,omitempty"`
+	InviteTokenHash      string     `gorm:"size:128;index" json:"-"`
+	InviteTokenExpiresAt *time.Time `json:"-"`
+	CreatedAt            time.Time  `json:"created_at"`
+	UpdatedAt            time.Time  `json:"updated_at"`
 }
 
 const (

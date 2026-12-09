@@ -67,6 +67,7 @@ export default function AdminDashboard({ tenant = 'default' }) {
   const [billingSummary, setBillingSummary] = useState(null)
   const [gcalBanner, setGcalBanner] = useState(null)
   const [webhookWarning, setWebhookWarning] = useState(null)
+  const [clinicalNoticeDismissed, setClinicalNoticeDismissed] = useState(false)
   const onboardingDismissedRef = useRef(false)
   const hasAutoOpenedOnboardingRef = useRef(false)
   const userOnboardingDismissedRef = useRef(false)
@@ -256,11 +257,37 @@ export default function AdminDashboard({ tenant = 'default' }) {
   const canCancelAppointments = can('appointments.cancel')
   const canDeleteAppointments = can('appointments.delete')
   const canAccessDoctors = can('doctors.view') || can('doctors.manage')
+  const canViewPatients = can('patients.view')
+  const canManagePatients = can('patients.manage')
+  const canViewRecords = can('records.view')
+  const canWriteRecords = can('records.write')
+  const canWritePrescriptions = can('prescriptions.write')
+  const canViewFlow = can('flow.view')
+  const canManageFlow = can('flow.manage')
   const canAccessSetup = can('reasons.manage') || can('settings.manage')
   const canManageSettings = can('settings.manage')
   const canAccessAudit = isTenantAdmin
   const canViewBilling = isTenantAdmin || can('billing.view')
   const canAccessOnboarding = isTenantAdmin || canManageSettings || can('doctors.manage')
+
+  const lostClinicalUsers = useMemo(() => {
+    if (!isTenantAdmin || clinicalNoticeDismissed || userProfile?.clinical_migration_dismissed) {
+      return []
+    }
+    return Array.isArray(userProfile?.clinical_migration_lost_users)
+      ? userProfile.clinical_migration_lost_users
+      : []
+  }, [isTenantAdmin, clinicalNoticeDismissed, userProfile])
+
+  const handleDismissClinicalNotice = async () => {
+    setClinicalNoticeDismissed(true)
+    try {
+      await clinicApi.dismissClinicalAccessNotice(tenant)
+      await permCtx.refresh?.()
+    } catch {
+      // keep dismissed in current session
+    }
+  }
   const isAccountSuspended = Boolean(
     billingSummary?.billing_enabled &&
       (billingSummary?.status === 'suspended' ||
@@ -368,7 +395,7 @@ export default function AdminDashboard({ tenant = 'default' }) {
 
   useEffect(() => {
     let cancelled = false
-    if (!canViewAppointments) {
+    if (!canViewPatients) {
       setPatients([])
       return
     }
@@ -391,7 +418,7 @@ export default function AdminDashboard({ tenant = 'default' }) {
     return () => {
       cancelled = true
     }
-  }, [tenant, canViewAppointments, appointments])
+  }, [tenant, canViewPatients, appointments])
 
   const loadOnboardingStatus = useCallback(async () => {
     if (!canAccessOnboarding) return
@@ -652,6 +679,9 @@ export default function AdminDashboard({ tenant = 'default' }) {
       clinicLogoUrl={clinicLogoUrl}
       permissions={{
         canViewAppointments,
+        canViewPatients,
+        canViewRecords,
+        canViewFlow,
         canViewDoctors: canAccessDoctors,
         canManageSetup: canAccessSetup,
         canManageSettings,
@@ -897,6 +927,35 @@ export default function AdminDashboard({ tenant = 'default' }) {
         </div>
       )}
 
+      {lostClinicalUsers.length > 0 && !loadError && (
+        <div
+          role="status"
+          data-testid="clinical-access-migration-notice"
+          className="rounded-2xl border border-[#BECBFF] bg-[#EEF1FF] px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-[#171923]"
+        >
+          <div>
+            <span className="font-bold text-[#304BFF]">Clinical Access Updated (Least Privilege):</span>{' '}
+            Non-doctor staff ({lostClinicalUsers.map((u) => u.email || u.full_name).join(', ')}) no longer have access to clinical notes, allergies, or prescriptions by default. Review Team &amp; Access to assign the Clinician preset or clinical permissions if needed.
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setView('team')}
+              className="px-3 py-1.5 rounded-xl bg-[#304BFF] hover:bg-[#243CE0] text-white text-xs font-semibold transition"
+            >
+              Review Team
+            </button>
+            <button
+              type="button"
+              onClick={handleDismissClinicalNotice}
+              className="px-3 py-1.5 rounded-xl border border-[#BECBFF] bg-white hover:bg-[#F5F5F0] text-[#171923] text-xs font-semibold transition"
+            >
+              Dismiss Notice
+            </button>
+          </div>
+        </div>
+      )}
+
       {gcalBanner && !loadError && (
         <div
           className={`rounded-2xl border px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs ${
@@ -1005,6 +1064,7 @@ export default function AdminDashboard({ tenant = 'default' }) {
           onNavigate={handleSidebarSelect}
           onSelectAppointment={(ap) => setInspectedAppointment(ap)}
           onSelectPatient={(pt) => {
+            if (!canViewPatients) return
             setSelectedPatient(pt)
             setView('patients')
           }}
@@ -1012,66 +1072,90 @@ export default function AdminDashboard({ tenant = 'default' }) {
           canCreateAppointment={canCreateAppointments && !isAccountSuspended}
         />
       ) : view === 'flow' ? (
-        <PatientFlowBoard
-          tenant={tenant}
-          appointments={appointments}
-          doctors={activeDoctors}
-          canCreate={canCreateAppointments && !isAccountSuspended}
-          canEdit={canEditAppointments && !isAccountSuspended}
-          onAppointmentsChanged={loadProfileAndData}
-        />
+        canViewFlow ? (
+          <PatientFlowBoard
+            tenant={tenant}
+            appointments={appointments}
+            doctors={activeDoctors}
+            canCreate={canManageFlow && !isAccountSuspended}
+            canEdit={canManageFlow && !isAccountSuspended}
+            onAppointmentsChanged={loadProfileAndData}
+          />
+        ) : (
+          <div className="rounded-2xl border border-amber-200 bg-amber-50 p-5 text-xs text-amber-900">
+            You do not have permission (flow.view) to access Patient Flow.
+          </div>
+        )
       ) : view === 'patients' ? (
-        <PatientDirectory
-          tenant={tenant}
-          patients={patients}
-          appointments={appointments}
-          selectedPatient={selectedPatient}
-          onSelectPatient={setSelectedPatient}
-          onPatientCreated={(created) => setPatients((prev) => [created, ...prev])}
-          onPatientUpdated={(updated) =>
-            setPatients((prev) =>
-              prev.map((item) =>
-                item.id === updated.id || (item.phone && item.phone === updated.phone)
-                  ? { ...item, ...updated }
-                  : item
+        canViewPatients ? (
+          <PatientDirectory
+            tenant={tenant}
+            patients={patients}
+            appointments={appointments}
+            selectedPatient={selectedPatient}
+            onSelectPatient={setSelectedPatient}
+            onPatientCreated={(created) => setPatients((prev) => [created, ...prev])}
+            onPatientUpdated={(updated) =>
+              setPatients((prev) =>
+                prev.map((item) =>
+                  item.id === updated.id || (item.phone && item.phone === updated.phone)
+                    ? { ...item, ...updated }
+                    : item
+                )
               )
-            )
-          }
-          onBookForPatient={(pt) => {
-            loadDoctors()
-            setEditing({
-              patient_name: pt.name || '',
-              patient_phone: pt.phone || '',
-              patient_email: pt.email || '',
-              doctor: activeDoctors[0]?.name || '',
-              date: todayInNairobi,
-              time: '10:30',
-              reason: '',
-              status: 'pending',
-            })
-          }}
-          canCreatePatient={canCreateAppointments && !isAccountSuspended}
-          canViewClinicalRecords={canViewAppointments}
-        />
+            }
+            onBookForPatient={(pt) => {
+              loadDoctors()
+              setEditing({
+                patient_name: pt.name || '',
+                patient_phone: pt.phone || '',
+                patient_email: pt.email || '',
+                doctor: activeDoctors[0]?.name || '',
+                date: todayInNairobi,
+                time: '10:30',
+                reason: '',
+                status: 'pending',
+              })
+            }}
+            canCreatePatient={canManagePatients && !isAccountSuspended}
+            canManagePatient={canManagePatients && !isAccountSuspended}
+            canCreateAppointment={canCreateAppointments && !isAccountSuspended}
+            canViewClinicalRecords={canViewRecords}
+            canWriteClinicalRecords={canWriteRecords && !isAccountSuspended}
+            canWritePrescriptions={canWritePrescriptions && !isAccountSuspended}
+          />
+        ) : (
+          <div className="rounded-2xl border border-amber-200 bg-amber-50 p-5 text-xs text-amber-900">
+            You do not have permission (patients.view) to access the Patient Directory.
+          </div>
+        )
       ) : view === 'records' ? (
-        <VisitsRecordsView
-          tenant={tenant}
-          appointments={appointments}
-          doctors={activeDoctors}
-          onSelectAppointment={(ap) => setInspectedAppointment(ap)}
-          onQuickBookSlot={({ date, time, doctor }) => {
-            loadDoctors()
-            setEditing({
-              patient_name: '',
-              doctor: doctor || '',
-              date: date || todayInNairobi,
-              time: time || '10:30',
-              reason: 'Follow-up Consultation',
-              status: 'confirmed',
-            })
-          }}
-          canCreateAppointment={canCreateAppointments && !isAccountSuspended}
-        />
+        canViewRecords ? (
+          <VisitsRecordsView
+            tenant={tenant}
+            appointments={appointments}
+            doctors={activeDoctors}
+            onSelectAppointment={(ap) => setInspectedAppointment(ap)}
+            onQuickBookSlot={({ date, time, doctor }) => {
+              loadDoctors()
+              setEditing({
+                patient_name: '',
+                doctor: doctor || '',
+                date: date || todayInNairobi,
+                time: time || '10:30',
+                reason: 'Follow-up Consultation',
+                status: 'confirmed',
+              })
+            }}
+            canCreateAppointment={canCreateAppointments && !isAccountSuspended}
+            canViewRecords={canViewRecords}
+            canWriteRecords={canWriteRecords && !isAccountSuspended}
+          />
+        ) : (
+          <div className="rounded-2xl border border-amber-200 bg-amber-50 p-5 text-xs text-amber-900">
+            You do not have permission (records.view) to access Visits &amp; Medical Records.
+          </div>
+        )
       ) : view === 'conversations' ? (
         <AIConversationsInbox
           tenant={tenant}

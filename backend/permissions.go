@@ -2,7 +2,10 @@ package main
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net/mail"
 	"strconv"
@@ -26,7 +29,26 @@ const (
 	PermSettingsManage     = "settings.manage"
 	PermBillingView        = "billing.view"
 	PermBillingManage      = "billing.manage"
+
+	// Clinical permissions (4.3)
+	PermPatientsView       = "patients.view"
+	PermPatientsManage     = "patients.manage"
+	PermRecordsView        = "records.view"
+	PermRecordsWrite       = "records.write"
+	PermPrescriptionsWrite = "prescriptions.write"
+	PermFlowView           = "flow.view"
+	PermFlowManage         = "flow.manage"
 )
+
+var ClinicalPermissions = []string{
+	PermPatientsView,
+	PermPatientsManage,
+	PermRecordsView,
+	PermRecordsWrite,
+	PermPrescriptionsWrite,
+	PermFlowView,
+	PermFlowManage,
+}
 
 var AllPermissions = []string{
 	PermAppointmentsView,
@@ -40,6 +62,13 @@ var AllPermissions = []string{
 	PermSettingsManage,
 	PermBillingView,
 	PermBillingManage,
+	PermPatientsView,
+	PermPatientsManage,
+	PermRecordsView,
+	PermRecordsWrite,
+	PermPrescriptionsWrite,
+	PermFlowView,
+	PermFlowManage,
 }
 
 var ValidPermissionsMap = map[string]bool{
@@ -54,6 +83,13 @@ var ValidPermissionsMap = map[string]bool{
 	PermSettingsManage:     true,
 	PermBillingView:        true,
 	PermBillingManage:      true,
+	PermPatientsView:       true,
+	PermPatientsManage:     true,
+	PermRecordsView:        true,
+	PermRecordsWrite:       true,
+	PermPrescriptionsWrite: true,
+	PermFlowView:           true,
+	PermFlowManage:         true,
 }
 
 var PermissionPresets = map[string][]string{
@@ -67,12 +103,28 @@ var PermissionPresets = map[string][]string{
 		PermAppointmentsEdit,
 		PermAppointmentsCancel,
 		PermDoctorsView,
+		PermPatientsView,
+		PermPatientsManage,
+		PermFlowView,
+		PermFlowManage,
+	},
+	"clinician": {
+		PermPatientsView,
+		PermRecordsView,
+		PermRecordsWrite,
+		PermPrescriptionsWrite,
+		PermFlowView,
 	},
 	"doctor": {
 		PermAppointmentsView,
 		PermAppointmentsCreate,
 		PermAppointmentsEdit,
 		PermDoctorsView,
+		PermPatientsView,
+		PermRecordsView,
+		PermRecordsWrite,
+		PermPrescriptionsWrite,
+		PermFlowView,
 	},
 	"manager": {
 		PermAppointmentsView,
@@ -84,7 +136,32 @@ var PermissionPresets = map[string][]string{
 		PermDoctorsManage,
 		PermReasonsManage,
 		PermSettingsManage,
+		PermPatientsView,
+		PermPatientsManage,
+		PermFlowView,
+		PermFlowManage,
+		PermRecordsView,
 	},
+}
+
+type ClinicalAccessLostUser struct {
+	ID       uint   `json:"id"`
+	Email    string `json:"email"`
+	FullName string `json:"full_name,omitempty"`
+}
+
+func hashInviteToken(raw string) string {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(raw)))
+	return hex.EncodeToString(sum[:])
+}
+
+func generateInviteToken() (raw string, hash string, err error) {
+	buf := make([]byte, 32)
+	if _, err = rand.Read(buf); err != nil {
+		return "", "", err
+	}
+	raw = base64.RawURLEncoding.EncodeToString(buf)
+	return raw, hashInviteToken(raw), nil
 }
 
 type UserPermission struct {
@@ -208,11 +285,27 @@ func requirePermission(perm string) fiber.Handler {
 	}
 }
 
-// listPermissionsHandler returns catalogue of all permissions and presets
+// listPermissionsHandler returns catalogue of all permissions, groups, and presets
 func listPermissionsHandler(c *fiber.Ctx) error {
 	return c.JSON(fiber.Map{
 		"permissions": AllPermissions,
 		"presets":     PermissionPresets,
+		"groups": fiber.Map{
+			"scheduling": []string{
+				PermAppointmentsView,
+				PermAppointmentsCreate,
+				PermAppointmentsEdit,
+				PermAppointmentsCancel,
+				PermAppointmentsDelete,
+				PermDoctorsView,
+				PermDoctorsManage,
+				PermReasonsManage,
+				PermSettingsManage,
+				PermBillingView,
+				PermBillingManage,
+			},
+			"clinical": ClinicalPermissions,
+		},
 	})
 }
 
@@ -364,6 +457,12 @@ func createTenantUserHandler(c *fiber.Ctx) error {
 		canSyncOwn = *req.CanSyncOwnCalendar
 	}
 
+	inviteToken, inviteHash, invErr := generateInviteToken()
+	if invErr != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, "failed to generate invite token")
+	}
+	inviteExp := time.Now().UTC().Add(7 * 24 * time.Hour)
+
 	newUser := User{
 		Email:                   cleanEmail,
 		FullName:                strings.TrimSpace(req.Name),
@@ -380,6 +479,8 @@ func createTenantUserHandler(c *fiber.Ctx) error {
 		MustChangePassword:      true,
 		TokenVersion:            1,
 		TenantID:                tenantID,
+		InviteTokenHash:         inviteHash,
+		InviteTokenExpiresAt:    &inviteExp,
 	}
 
 	err = db.Transaction(func(tx *gorm.DB) error {
@@ -414,6 +515,7 @@ func createTenantUserHandler(c *fiber.Ctx) error {
 		"status":                    newUser.Status,
 		"must_change_password":      newUser.MustChangePassword,
 		"temporary_password":        tempPassword,
+		"invite_token":              inviteToken,
 		"permissions":               cleanPerms,
 	})
 }
@@ -653,7 +755,15 @@ func getTenantMeHandler(c *fiber.Ctx) error {
 		calScope = "all"
 	}
 
-	return c.JSON(fiber.Map{
+	var lostClinicalUsers []ClinicalAccessLostUser
+	if user.Role == RoleTenantAdmin && user.TenantID > 0 {
+		var tenant Tenant
+		if err := db.First(&tenant, user.TenantID).Error; err == nil && !tenant.ClinicalMigrationDismissed && strings.TrimSpace(tenant.ClinicalMigrationNotice) != "" {
+			_ = json.Unmarshal([]byte(tenant.ClinicalMigrationNotice), &lostClinicalUsers)
+		}
+	}
+
+	resp := fiber.Map{
 		"id":                        user.ID,
 		"email":                     user.Email,
 		"full_name":                 user.FullName,
@@ -671,7 +781,22 @@ func getTenantMeHandler(c *fiber.Ctx) error {
 		"status":                    user.Status,
 		"must_change_password":      user.MustChangePassword,
 		"permissions":               perms,
-	})
+	}
+	if len(lostClinicalUsers) > 0 {
+		resp["clinical_migration_lost_users"] = lostClinicalUsers
+	}
+	return c.JSON(resp)
+}
+
+func dismissClinicalAccessNoticeHandler(c *fiber.Ctx) error {
+	tenantID, ok := c.Locals("tenant_id").(uint)
+	if !ok || tenantID == 0 {
+		return sendError(c, fiber.StatusUnauthorized, ErrCodeTokenExpired, "tenant not found in token")
+	}
+	if err := db.Model(&Tenant{}).Where("id = ?", tenantID).Update("clinical_migration_dismissed", true).Error; err != nil {
+		return sendError(c, fiber.StatusInternalServerError, ErrCodeServerError, "failed to dismiss notice")
+	}
+	return c.JSON(fiber.Map{"dismissed": true})
 }
 
 // updateMyOnboardingHandler saves the logged-in user's personal profile, optional linked doctor schedule, and personal onboarding state
@@ -781,7 +906,15 @@ func updateMyOnboardingHandler(c *fiber.Ctx) error {
 		calScope = "all"
 	}
 
-	return c.JSON(fiber.Map{
+	var lostClinicalUsers []ClinicalAccessLostUser
+	if user.Role == RoleTenantAdmin && user.TenantID > 0 {
+		var tenant Tenant
+		if err := db.First(&tenant, user.TenantID).Error; err == nil && !tenant.ClinicalMigrationDismissed && strings.TrimSpace(tenant.ClinicalMigrationNotice) != "" {
+			_ = json.Unmarshal([]byte(tenant.ClinicalMigrationNotice), &lostClinicalUsers)
+		}
+	}
+
+	resp := fiber.Map{
 		"id":                        user.ID,
 		"email":                     user.Email,
 		"full_name":                 user.FullName,
@@ -799,7 +932,11 @@ func updateMyOnboardingHandler(c *fiber.Ctx) error {
 		"status":                    user.Status,
 		"must_change_password":      user.MustChangePassword,
 		"permissions":               perms,
-	})
+	}
+	if len(lostClinicalUsers) > 0 {
+		resp["clinical_migration_lost_users"] = lostClinicalUsers
+	}
+	return c.JSON(resp)
 }
 
 // updateUserVisibilityHandler allows tenant admin to configure who can see which calendars/schedules and whether a user can sync their own calendar

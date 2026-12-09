@@ -46,11 +46,27 @@ func listPatientsHandler(c *fiber.Ctx) error {
 		return sendError(c, fiber.StatusInternalServerError, ErrCodeServerError, "failed to load patient appointments")
 	}
 
+	restricted, docID, matchNames := resolveUserAppointmentScope(c, tenantID)
+	nameSet := make(map[string]bool, len(matchNames))
+	for _, nm := range matchNames {
+		nameSet[strings.ToLower(strings.TrimSpace(nm))] = true
+	}
+
+	patientVisible := func(p Patient) bool {
+		if !restricted {
+			return true
+		}
+		return isPatientVisibleToDoctorScope(tenantID, doctorScopeFilter{doctorID: docID, matchNames: matchNames}, p)
+	}
+
 	today := time.Now().Format("2006-01-02")
 	byKey := make(map[string]*PatientDirectoryItem, len(stored))
 	ordered := make([]*PatientDirectoryItem, 0, len(stored)+8)
 
 	for _, p := range stored {
+		if !patientVisible(p) {
+			continue
+		}
 		item := &PatientDirectoryItem{
 			ID:                p.ID,
 			TenantID:          p.TenantID,
@@ -73,6 +89,9 @@ func listPatientsHandler(c *fiber.Ctx) error {
 
 	syntheticID := uint(900000)
 	for _, a := range appts {
+		if restricted && !appointmentMatchesDoctorScope(a, docID, nameSet) {
+			continue
+		}
 		key := patientMergeKey(a.PatientPhone, a.PatientName)
 		item, exists := byKey[key]
 		if !exists {
@@ -129,6 +148,40 @@ func listPatientsHandler(c *fiber.Ctx) error {
 	return c.JSON(ordered)
 }
 
+// getPatientHandler returns patient demographics only (no clinical records, allergies, or prescriptions).
+func getPatientHandler(c *fiber.Ctx) error {
+	tenantID, ok := c.Locals("tenant_id").(uint)
+	if !ok || tenantID == 0 {
+		return sendError(c, fiber.StatusUnauthorized, ErrCodeTokenExpired, "tenant not found in token")
+	}
+	patientID, err := c.ParamsInt("id")
+	if err != nil || patientID <= 0 {
+		return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "invalid patient id")
+	}
+	var p Patient
+	if err := db.Where("id = ? AND tenant_id = ?", patientID, tenantID).First(&p).Error; err != nil {
+		return sendError(c, fiber.StatusNotFound, ErrCodeNotFound, "patient not found")
+	}
+	if !canAccessPatientForUserScope(c, tenantID, p) {
+		return sendError(c, fiber.StatusForbidden, ErrCodePermissionDenied, "access denied: patient is not assigned to your linked doctor schedule")
+	}
+	return c.JSON(PatientDirectoryItem{
+		ID:                p.ID,
+		TenantID:          p.TenantID,
+		Name:              p.Name,
+		Phone:             p.Phone,
+		Email:             p.Email,
+		Gender:            p.Gender,
+		DOB:               p.DOB,
+		BloodType:         p.BloodType,
+		Insurance:         p.Insurance,
+		ChatwootContactID: p.ChatwootContactID,
+		Source:            "directory",
+		CreatedAt:         p.CreatedAt,
+		UpdatedAt:         p.UpdatedAt,
+	})
+}
+
 func createPatientHandler(c *fiber.Ctx) error {
 	tenantID, ok := c.Locals("tenant_id").(uint)
 	if !ok || tenantID == 0 {
@@ -181,6 +234,9 @@ func patchPatientHandler(c *fiber.Ctx) error {
 	var patient Patient
 	if err := db.Where("id = ? AND tenant_id = ?", patientID, tenantID).First(&patient).Error; err != nil {
 		return sendError(c, fiber.StatusNotFound, ErrCodeNotFound, "patient not found")
+	}
+	if !canAccessPatientForUserScope(c, tenantID, patient) {
+		return sendError(c, fiber.StatusForbidden, ErrCodePermissionDenied, "access denied: patient is not assigned to your linked doctor schedule")
 	}
 
 	var req struct {

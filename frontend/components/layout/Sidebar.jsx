@@ -39,8 +39,8 @@ export const SIDEBAR_NAV_GROUPS = [
         lockedTestId: 'tab-appointments-locked',
         lockedTitle: 'Requires appointments.view permission',
       },
-      { id: 'flow', label: 'Patient Flow', icon: ArrowRightLeft, permKey: 'appointments' },
-      { id: 'patients', label: 'Patients', icon: Users, permKey: 'appointments' },
+      { id: 'flow', label: 'Patient Flow', icon: ArrowRightLeft, permKey: 'flow', hideWhenUnauthorized: true },
+      { id: 'patients', label: 'Patients', icon: Users, permKey: 'patients', hideWhenUnauthorized: true },
       {
         id: 'doctors',
         label: 'Doctors',
@@ -49,7 +49,7 @@ export const SIDEBAR_NAV_GROUPS = [
         lockedTestId: 'tab-doctors-locked',
         lockedTitle: 'Requires doctors.view permission',
       },
-      { id: 'records', label: 'Visits & Medical Records', icon: FileText, permKey: 'appointments' },
+      { id: 'records', label: 'Visits & Medical Records', icon: FileText, permKey: 'records', hideWhenUnauthorized: true },
       {
         id: 'conversations',
         label: 'AI Conversations',
@@ -135,6 +135,9 @@ export default function Sidebar({
   const isItemAllowed = (item) => {
     if (!item.permKey) return true
     if (item.permKey === 'appointments') return !!permissions.canViewAppointments
+    if (item.permKey === 'patients') return !!permissions.canViewPatients || !!permissions.isAdmin
+    if (item.permKey === 'records') return !!permissions.canViewRecords || !!permissions.isAdmin
+    if (item.permKey === 'flow') return !!permissions.canViewFlow || !!permissions.isAdmin
     if (item.permKey === 'doctors') return !!permissions.canViewDoctors
     if (item.permKey === 'setup') return !!permissions.canManageSetup || !!permissions.isAdmin
     if (item.permKey === 'settings') return !!permissions.canManageSettings || !!permissions.isAdmin
@@ -238,19 +241,24 @@ export default function Sidebar({
 
       {/* Navigation Groups */}
       <nav className="flex-1 overflow-y-auto px-3 py-2 space-y-5" aria-label="Main Navigation">
-        {SIDEBAR_NAV_GROUPS.map((group) => (
-          <div key={group.label}>
-            {!collapsed && (
-              <div className="px-2.5 pb-1.5 text-[10px] font-semibold uppercase tracking-wider text-blue-200/70">
-                {group.label}
-              </div>
-            )}
-            <div className="space-y-1">
-              {group.items.map((item) => {
-                const Icon = item.icon
-                const active = isSectionActive(item.id)
-                const allowed = isItemAllowed(item)
-                return (
+        {SIDEBAR_NAV_GROUPS.map((group) => {
+          const visibleItems = group.items.filter(
+            (item) => !(item.hideWhenUnauthorized && !isItemAllowed(item))
+          )
+          if (visibleItems.length === 0) return null
+          return (
+            <div key={group.label}>
+              {!collapsed && (
+                <div className="px-2.5 pb-1.5 text-[10px] font-semibold uppercase tracking-wider text-blue-200/70">
+                  {group.label}
+                </div>
+              )}
+              <div className="space-y-1">
+                {visibleItems.map((item) => {
+                  const Icon = item.icon
+                  const active = isSectionActive(item.id)
+                  const allowed = isItemAllowed(item)
+                  return (
                   <button
                     key={item.id}
                     type="button"
@@ -316,7 +324,8 @@ export default function Sidebar({
               })}
             </div>
           </div>
-        ))}
+          )
+        })}
       </nav>
 
       {/* Bottom User Section */}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -33,6 +34,25 @@ func setupPermissionsTestApp(t *testing.T) (*fiber.App, uint, string, string, Us
 	admin.Post("/appointments", requirePermission(PermAppointmentsCreate), createAppointment)
 	admin.Put("/appointments/:id", updateAppointment)
 	admin.Delete("/appointments/:id", requirePermission(PermAppointmentsDelete), deleteAppointment)
+	admin.Get("/patients", requirePermission(PermPatientsView), listPatientsHandler)
+	admin.Get("/patients/:id", requirePermission(PermPatientsView), getPatientHandler)
+	admin.Post("/patients", requirePermission(PermPatientsManage), createPatientHandler)
+	admin.Patch("/patients/:id", requirePermission(PermPatientsManage), patchPatientHandler)
+	admin.Get("/patients/:id/records", requirePermission(PermRecordsView), listPatientRecordsHandler)
+	admin.Get("/patients/:id/allergies", requirePermission(PermRecordsView), listPatientAllergiesHandler)
+	admin.Post("/patients/:id/allergies", requirePermission(PermRecordsWrite), createPatientAllergyHandler)
+	admin.Patch("/patients/:id/allergies/:allergyId", requirePermission(PermRecordsWrite), patchPatientAllergyHandler)
+	admin.Delete("/patients/:id/allergies/:allergyId", requirePermission(PermRecordsWrite), deletePatientAllergyHandler)
+	admin.Get("/patients/:id/prescriptions", requirePermission(PermRecordsView), listPatientPrescriptionsHandler)
+	admin.Post("/patients/:id/prescriptions", requirePermission(PermPrescriptionsWrite), createPatientPrescriptionHandler)
+	admin.Patch("/patients/:id/prescriptions/:rxId", requirePermission(PermPrescriptionsWrite), patchPatientPrescriptionHandler)
+	admin.Get("/visits", requirePermission(PermRecordsView), listVisitsHandler)
+	admin.Post("/visits", requirePermission(PermRecordsWrite), createVisitHandler)
+	admin.Patch("/visits/:id", requirePermission(PermRecordsWrite), patchVisitHandler)
+	admin.Get("/patient-flow", requirePermission(PermFlowView), listPatientFlowHandler)
+	admin.Post("/patient-flow", requirePermission(PermFlowManage), createPatientFlowHandler)
+	admin.Patch("/patient-flow/:id/move", requirePermission(PermFlowManage), movePatientFlowHandler)
+	admin.Get("/patient-flow/:id/events", requirePermission(PermFlowView), listPatientFlowEventsHandler)
 	admin.Get("/doctors", requirePermission(PermDoctorsView), listDoctors)
 	admin.Post("/doctors", requirePermission(PermDoctorsManage), createDoctor)
 	admin.Patch("/doctors/:id", requirePermission(PermDoctorsManage), patchDoctor)
@@ -83,17 +103,20 @@ func TestPermissionsCatalogueAndPresets(t *testing.T) {
 	}
 	json.NewDecoder(resp.Body).Decode(&data)
 
-	if len(data.Permissions) != 11 {
-		t.Errorf("Expected 11 permissions, got %d", len(data.Permissions))
+	if len(data.Permissions) != 18 {
+		t.Errorf("Expected 18 permissions, got %d", len(data.Permissions))
 	}
 	if len(data.Presets["viewer"]) != 2 {
 		t.Errorf("Expected 2 permissions in viewer preset, got %d", len(data.Presets["viewer"]))
 	}
-	if len(data.Presets["receptionist"]) != 5 {
-		t.Errorf("Expected 5 permissions in receptionist preset, got %d", len(data.Presets["receptionist"]))
+	if len(data.Presets["receptionist"]) != 9 {
+		t.Errorf("Expected 9 permissions in receptionist preset, got %d", len(data.Presets["receptionist"]))
 	}
-	if len(data.Presets["manager"]) != 9 {
-		t.Errorf("Expected 9 permissions in manager preset, got %d", len(data.Presets["manager"]))
+	if len(data.Presets["clinician"]) != 5 {
+		t.Errorf("Expected 5 permissions in clinician preset, got %d", len(data.Presets["clinician"]))
+	}
+	if len(data.Presets["manager"]) != 14 {
+		t.Errorf("Expected 14 permissions in manager preset, got %d", len(data.Presets["manager"]))
 	}
 }
 
@@ -128,8 +151,8 @@ func TestUserManagementCRUDAndRevocation(t *testing.T) {
 	if created.Role != RoleStaff || !created.MustChangePassword {
 		t.Fatalf("Created user properties incorrect: %+v", created)
 	}
-	if len(created.Permissions) != 5 {
-		t.Fatalf("Expected 5 permissions for receptionist, got %d", len(created.Permissions))
+	if len(created.Permissions) != 9 {
+		t.Fatalf("Expected 9 permissions for receptionist, got %d", len(created.Permissions))
 	}
 
 	// 2. Fetch /t/:tenant/admin/users
@@ -708,8 +731,8 @@ func TestUserPersonalOnboardingAndClinicNameChange(t *testing.T) {
 	if createdUser.DoctorID == nil || *createdUser.DoctorID != doc.ID {
 		t.Fatalf("Expected invited doctor user linked to doctor %d, got %v", doc.ID, createdUser.DoctorID)
 	}
-	if len(createdUser.Permissions) != 4 {
-		t.Fatalf("Expected 4 permissions for doctor preset, got %v", createdUser.Permissions)
+	if len(createdUser.Permissions) != len(PermissionPresets["doctor"]) {
+		t.Fatalf("Expected %d permissions for doctor preset, got %v", len(PermissionPresets["doctor"]), createdUser.Permissions)
 	}
 
 	// 3. Doctor completes personal onboarding via PATCH /t/:tenant/me/onboarding (without admin settings perm)
@@ -842,4 +865,329 @@ func TestCalendarVisibilityScopeAndPersonalSyncPermission(t *testing.T) {
 		t.Fatalf("Expected Dr. Alpha to see both apA (%d) and apB (%d) after visibility updated to 'all', got %d appointments", apA.ID, apB.ID, len(appts2))
 	}
 }
+
+func TestClinicalPermissionsMatrixAndDemographicsLeakCheck(t *testing.T) {
+	app, tenantID, tenantSlug, adminTok, _ := setupPermissionsTestApp(t)
+
+	doc := Doctor{TenantID: tenantID, Name: "Dr. Matrix", WorkDays: "Mon,Tue,Wed,Thu,Fri", WorkStart: "08:00", WorkEnd: "17:00", SlotMinutes: 30, Active: true}
+	db.Create(&doc)
+	pat := Patient{TenantID: tenantID, Name: "Jane Clinical", Phone: "+254700111222", Email: "jane@example.com"}
+	db.Create(&pat)
+	db.Create(&PatientAllergy{TenantID: tenantID, PatientID: pat.ID, Allergen: "Penicillin", Reaction: "Anaphylaxis", Severity: "High", Verified: true})
+	db.Create(&PatientPrescription{TenantID: tenantID, PatientID: pat.ID, Medication: "Amoxicillin 500mg", Dosage: "TID 7d", Prescriber: doc.Name, Status: "active"})
+	db.Create(&VisitRecord{TenantID: tenantID, PatientID: &pat.ID, PatientName: pat.Name, Doctor: doc.Name, Date: "2026-12-01", Time: "09:00", Diagnosis: "Acute Bronchitis", ClinicalNote: "Private clinical finding"})
+
+	createPresetUser := func(email, preset string) string {
+		b, _ := json.Marshal(map[string]any{"email": email, "preset": preset})
+		req := httptest.NewRequest("POST", fmt.Sprintf("/t/%s/admin/users", tenantSlug), bytes.NewReader(b))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+adminTok)
+		resp, err := app.Test(req, 10000)
+		if err != nil || resp.StatusCode != http.StatusCreated {
+			t.Fatalf("failed creating preset user %s: err=%v status=%d", preset, err, resp.StatusCode)
+		}
+		var u struct {
+			ID uint `json:"id"`
+		}
+		_ = json.NewDecoder(resp.Body).Decode(&u)
+		tok, _ := createTenantJWTToken(u.ID, email, tenantID, RoleStaff, 1)
+		return tok
+	}
+
+	viewerTok := createPresetUser("viewer_matrix@test.internal", "viewer")
+	recepTok := createPresetUser("recep_matrix@test.internal", "receptionist")
+	managerTok := createPresetUser("manager_matrix@test.internal", "manager")
+	clinicianTok := createPresetUser("clinician_matrix@test.internal", "clinician")
+
+	doReq := func(tok, method, path string, payload any) int {
+		var body io.Reader
+		if payload != nil {
+			b, _ := json.Marshal(payload)
+			body = bytes.NewReader(b)
+		}
+		req := httptest.NewRequest(method, fmt.Sprintf("/t/%s%s", tenantSlug, path), body)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		if payload != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, err := app.Test(req, 10000)
+		if err != nil {
+			t.Fatalf("request %s %s failed: %v", method, path, err)
+		}
+		return resp.StatusCode
+	}
+
+	// Viewer has none of the clinical permissions
+	if got := doReq(viewerTok, "GET", "/admin/patients", nil); got != http.StatusForbidden {
+		t.Fatalf("viewer GET /admin/patients want 403 got %d", got)
+	}
+	if got := doReq(viewerTok, "GET", fmt.Sprintf("/admin/patients/%d", pat.ID), nil); got != http.StatusForbidden {
+		t.Fatalf("viewer GET /admin/patients/:id want 403 got %d", got)
+	}
+	if got := doReq(viewerTok, "GET", fmt.Sprintf("/admin/patients/%d/records", pat.ID), nil); got != http.StatusForbidden {
+		t.Fatalf("viewer GET records want 403 got %d", got)
+	}
+	if got := doReq(viewerTok, "GET", "/admin/visits", nil); got != http.StatusForbidden {
+		t.Fatalf("viewer GET visits want 403 got %d", got)
+	}
+	if got := doReq(viewerTok, "GET", "/admin/patient-flow", nil); got != http.StatusForbidden {
+		t.Fatalf("viewer GET patient-flow want 403 got %d", got)
+	}
+
+	// Receptionist: demographics + flow allowed, clinical records/visits/prescriptions forbidden
+	if got := doReq(recepTok, "GET", "/admin/patients", nil); got != http.StatusOK {
+		t.Fatalf("receptionist GET /admin/patients want 200 got %d", got)
+	}
+	if got := doReq(recepTok, "GET", fmt.Sprintf("/admin/patients/%d", pat.ID), nil); got != http.StatusOK {
+		t.Fatalf("receptionist GET /admin/patients/:id want 200 got %d", got)
+	}
+	if got := doReq(recepTok, "PATCH", fmt.Sprintf("/admin/patients/%d", pat.ID), map[string]string{"insurance": "SHA"}); got != http.StatusOK {
+		t.Fatalf("receptionist PATCH /admin/patients/:id want 200 got %d", got)
+	}
+	if got := doReq(recepTok, "GET", fmt.Sprintf("/admin/patients/%d/records", pat.ID), nil); got != http.StatusForbidden {
+		t.Fatalf("receptionist GET records want 403 got %d", got)
+	}
+	if got := doReq(recepTok, "GET", "/admin/visits", nil); got != http.StatusForbidden {
+		t.Fatalf("receptionist GET visits want 403 got %d", got)
+	}
+	if got := doReq(recepTok, "POST", "/admin/patient-flow", map[string]any{"patient_name": pat.Name}); got != http.StatusCreated {
+		t.Fatalf("receptionist POST patient-flow want 201 got %d", got)
+	}
+
+	// Demographic endpoints MUST NOT return clinical allergies, prescriptions, or visits
+	for _, ep := range []string{"/admin/patients", fmt.Sprintf("/admin/patients/%d", pat.ID)} {
+		req := httptest.NewRequest("GET", fmt.Sprintf("/t/%s%s", tenantSlug, ep), nil)
+		req.Header.Set("Authorization", "Bearer "+adminTok)
+		resp, _ := app.Test(req, 10000)
+		rawBytes, _ := io.ReadAll(resp.Body)
+		rawStr := string(rawBytes)
+		for _, forbiddenKey := range []string{`"allergies"`, `"prescriptions"`, `"visits"`, `"clinical_note"`, "Penicillin", "Amoxicillin 500mg", "Acute Bronchitis"} {
+			if strings.Contains(rawStr, forbiddenKey) {
+				t.Fatalf("Demographic endpoint %s leaked clinical field/content %s: %s", ep, forbiddenKey, rawStr)
+			}
+		}
+	}
+
+	// Manager: records.view allowed, records.write & prescriptions.write forbidden
+	if got := doReq(managerTok, "GET", fmt.Sprintf("/admin/patients/%d/records", pat.ID), nil); got != http.StatusOK {
+		t.Fatalf("manager GET records want 200 got %d", got)
+	}
+	if got := doReq(managerTok, "POST", fmt.Sprintf("/admin/patients/%d/allergies", pat.ID), map[string]string{"allergen": "Dust"}); got != http.StatusForbidden {
+		t.Fatalf("manager POST allergy want 403 got %d", got)
+	}
+	if got := doReq(managerTok, "POST", fmt.Sprintf("/admin/patients/%d/prescriptions", pat.ID), map[string]string{"medication": "Ibuprofen"}); got != http.StatusForbidden {
+		t.Fatalf("manager POST prescription want 403 got %d", got)
+	}
+
+	// Clinician: records/prescriptions read & write allowed, flow.view allowed, flow.manage & patients.manage forbidden
+	if got := doReq(clinicianTok, "POST", fmt.Sprintf("/admin/patients/%d/allergies", pat.ID), map[string]string{"allergen": "Latex"}); got != http.StatusCreated {
+		t.Fatalf("clinician POST allergy want 201 got %d", got)
+	}
+	if got := doReq(clinicianTok, "POST", fmt.Sprintf("/admin/patients/%d/prescriptions", pat.ID), map[string]string{"medication": "Paracetamol 500mg"}); got != http.StatusCreated {
+		t.Fatalf("clinician POST prescription want 201 got %d", got)
+	}
+	if got := doReq(clinicianTok, "POST", "/admin/patient-flow", map[string]any{"patient_name": pat.Name}); got != http.StatusForbidden {
+		t.Fatalf("clinician POST patient-flow want 403 got %d", got)
+	}
+	if got := doReq(clinicianTok, "PATCH", fmt.Sprintf("/admin/patients/%d", pat.ID), map[string]string{"insurance": "NHIF"}); got != http.StatusForbidden {
+		t.Fatalf("clinician PATCH demographics want 403 got %d", got)
+	}
+}
+
+func TestClinicalOwnScopeRestrictionAndAuditReads(t *testing.T) {
+	app, tenantID, tenantSlug, adminTok, _ := setupPermissionsTestApp(t)
+
+	docA := Doctor{TenantID: tenantID, Name: "Dr. OwnA", WorkDays: "Mon,Tue,Wed,Thu,Fri", WorkStart: "08:00", WorkEnd: "17:00", SlotMinutes: 30, Active: true}
+	docB := Doctor{TenantID: tenantID, Name: "Dr. OwnB", WorkDays: "Mon,Tue,Wed,Thu,Fri", WorkStart: "08:00", WorkEnd: "17:00", SlotMinutes: 30, Active: true}
+	db.Create(&docA)
+	db.Create(&docB)
+
+	patA := Patient{TenantID: tenantID, Name: "Own Scope Patient A", Phone: "+254711000001"}
+	patB := Patient{TenantID: tenantID, Name: "Other Scope Patient B", Phone: "+254711000002"}
+	db.Create(&patA)
+	db.Create(&patB)
+	db.Create(&Appointment{TenantID: tenantID, PatientName: patA.Name, PatientPhone: patA.Phone, Doctor: docA.Name, DoctorID: &docA.ID, Date: "2026-12-20", Time: "09:00", Status: StatusConfirmed})
+	db.Create(&Appointment{TenantID: tenantID, PatientName: patB.Name, PatientPhone: patB.Phone, Doctor: docB.Name, DoctorID: &docB.ID, Date: "2026-12-20", Time: "10:00", Status: StatusConfirmed})
+	db.Create(&PatientAllergy{TenantID: tenantID, PatientID: patA.ID, Allergen: "SECRET_ALLERGEN_PEANUTS", Severity: "High", Verified: true})
+	db.Create(&PatientPrescription{TenantID: tenantID, PatientID: patA.ID, Medication: "SECRET_MED_METFORMIN", Dosage: "500mg", Prescriber: docA.Name, Status: "active"})
+	db.Create(&VisitRecord{TenantID: tenantID, PatientID: &patA.ID, PatientName: patA.Name, Doctor: docA.Name, Date: "2026-12-20", Time: "09:00", Diagnosis: "SECRET_DIAGNOSIS_NOTE"})
+
+	b, _ := json.Marshal(map[string]any{
+		"email":          "doca_own@testclinic.internal",
+		"preset":         "clinician",
+		"doctor_id":      docA.ID,
+		"calendar_scope": "own",
+	})
+	reqInv := httptest.NewRequest("POST", fmt.Sprintf("/t/%s/admin/users", tenantSlug), bytes.NewReader(b))
+	reqInv.Header.Set("Content-Type", "application/json")
+	reqInv.Header.Set("Authorization", "Bearer "+adminTok)
+	respInv, err := app.Test(reqInv, 10000)
+	if err != nil || respInv.StatusCode != http.StatusCreated {
+		t.Fatalf("failed to create scoped clinician: err=%v status=%d", err, respInv.StatusCode)
+	}
+	var created struct {
+		ID uint `json:"id"`
+	}
+	_ = json.NewDecoder(respInv.Body).Decode(&created)
+	tokA, _ := createTenantJWTToken(created.ID, "doca_own@testclinic.internal", tenantID, RoleStaff, 1)
+
+	// Patient list is filtered to only Patient A
+	reqList := httptest.NewRequest("GET", fmt.Sprintf("/t/%s/admin/patients", tenantSlug), nil)
+	reqList.Header.Set("Authorization", "Bearer "+tokA)
+	respList, _ := app.Test(reqList, 10000)
+	var listed []Patient
+	_ = json.NewDecoder(respList.Body).Decode(&listed)
+	if len(listed) != 1 || listed[0].ID != patA.ID {
+		t.Fatalf("Expected scoped clinician to see only Patient A (%d), got %+v", patA.ID, listed)
+	}
+
+	// Reading Patient B clinical endpoints is rejected with 403
+	for _, path := range []string{
+		fmt.Sprintf("/admin/patients/%d", patB.ID),
+		fmt.Sprintf("/admin/patients/%d/records", patB.ID),
+		fmt.Sprintf("/admin/patients/%d/allergies", patB.ID),
+		fmt.Sprintf("/admin/patients/%d/prescriptions", patB.ID),
+	} {
+		req := httptest.NewRequest("GET", fmt.Sprintf("/t/%s%s", tenantSlug, path), nil)
+		req.Header.Set("Authorization", "Bearer "+tokA)
+		resp, _ := app.Test(req, 10000)
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("Expected 403 for own-scoped clinician on %s, got %d", path, resp.StatusCode)
+		}
+	}
+
+	// Reading Patient A records/allergies/prescriptions/visits succeeds AND records audit entries with no clinical content
+	for _, path := range []string{
+		fmt.Sprintf("/admin/patients/%d/records", patA.ID),
+		fmt.Sprintf("/admin/patients/%d/allergies", patA.ID),
+		fmt.Sprintf("/admin/patients/%d/prescriptions", patA.ID),
+		"/admin/visits",
+	} {
+		req := httptest.NewRequest("GET", fmt.Sprintf("/t/%s%s", tenantSlug, path), nil)
+		req.Header.Set("Authorization", "Bearer "+tokA)
+		resp, _ := app.Test(req, 10000)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("Expected 200 for own-scoped clinician on %s, got %d", path, resp.StatusCode)
+		}
+	}
+
+	var audits []AuditLog
+	db.Where("tenant_id = ? AND action = ?", tenantID, "read").Find(&audits)
+	if len(audits) < 4 {
+		t.Fatalf("Expected >=4 read audit entries, got %d", len(audits))
+	}
+	seenEntities := map[string]bool{}
+	for _, al := range audits {
+		seenEntities[al.Entity] = true
+		if al.ActorUserID != created.ID || al.Action != "read" {
+			t.Fatalf("Unexpected audit actor/action: %+v", al)
+		}
+		if al.Entity != "visit_records" && al.EntityID != patA.ID {
+			t.Fatalf("Expected audit EntityID=%d for %s, got %d", patA.ID, al.Entity, al.EntityID)
+		}
+		serialized, _ := json.Marshal(al)
+		for _, secret := range []string{"SECRET_ALLERGEN_PEANUTS", "SECRET_MED_METFORMIN", "SECRET_DIAGNOSIS_NOTE"} {
+			if strings.Contains(string(serialized), secret) {
+				t.Fatalf("Audit log entry leaked clinical content %s: %s", secret, string(serialized))
+			}
+		}
+	}
+	for _, expected := range []string{"patient_records", "patient_allergies", "patient_prescriptions", "visit_records"} {
+		if !seenEntities[expected] {
+			t.Errorf("Missing read audit entry for entity %s", expected)
+		}
+	}
+}
+
+func TestLeastPrivilegeClinicalMigrationAndNotice(t *testing.T) {
+	tempDir := t.TempDir()
+	dbPath := filepath.Join(tempDir, "clinical_mig_test.db")
+	tenantID := initDatabase(dbPath, "development")
+
+	doc := Doctor{TenantID: tenantID, Name: "Dr. Mig", WorkDays: "Mon,Tue,Wed,Thu,Fri", WorkStart: "08:00", WorkEnd: "17:00", SlotMinutes: 30, Active: true}
+	db.Create(&doc)
+
+	// Simulate pre-migration DB state (reset migration marker)
+	db.Where("key = ?", "migration_clinical_perms_v1").Delete(&AppMetadata{})
+
+	adminUser := User{Email: "admin_mig@clinic.test", Role: RoleTenantAdmin, TenantID: tenantID, Status: "active", TokenVersion: 1}
+	viewerUser := User{Email: "viewer_mig@clinic.test", Role: RoleStaff, TenantID: tenantID, Status: "active", TokenVersion: 1}
+	recepUser := User{Email: "recep_mig@clinic.test", Role: RoleStaff, TenantID: tenantID, Status: "active", TokenVersion: 1}
+	docUser := User{Email: "doc_mig@clinic.test", Role: RoleStaff, TenantID: tenantID, DoctorID: &doc.ID, Status: "active", TokenVersion: 1}
+	db.Create(&adminUser)
+	db.Create(&viewerUser)
+	db.Create(&recepUser)
+	db.Create(&docUser)
+
+	_ = assignUserPermissions(db, viewerUser.ID, []string{PermAppointmentsView})
+	_ = assignUserPermissions(db, recepUser.ID, []string{PermAppointmentsView, PermAppointmentsEdit})
+	_ = assignUserPermissions(db, docUser.ID, []string{PermAppointmentsView, PermAppointmentsEdit})
+
+	runLeastPrivilegeClinicalMigration()
+
+	has := func(list []string, target string) bool {
+		for _, p := range list {
+			if p == target {
+				return true
+			}
+		}
+		return false
+	}
+
+	viewerPerms, _ := getUserPermissions(viewerUser.ID)
+	if !has(viewerPerms, PermPatientsView) || !has(viewerPerms, PermFlowView) || has(viewerPerms, PermRecordsView) || has(viewerPerms, PermPrescriptionsWrite) {
+		t.Fatalf("Unexpected viewer permissions after migration: %v", viewerPerms)
+	}
+
+	recepPerms, _ := getUserPermissions(recepUser.ID)
+	if !has(recepPerms, PermPatientsView) || !has(recepPerms, PermPatientsManage) || !has(recepPerms, PermFlowView) || has(recepPerms, PermRecordsView) || has(recepPerms, PermRecordsWrite) {
+		t.Fatalf("Unexpected receptionist permissions after migration: %v", recepPerms)
+	}
+
+	docPerms, _ := getUserPermissions(docUser.ID)
+	for _, expected := range PermissionPresets["clinician"] {
+		if !has(docPerms, expected) {
+			t.Fatalf("Doctor-linked user missing clinician permission %s: got %v", expected, docPerms)
+		}
+	}
+
+	// Tenant notice lists viewerUser & recepUser, NOT docUser
+	var tenant Tenant
+	db.First(&tenant, tenantID)
+	if !strings.Contains(tenant.ClinicalMigrationNotice, "viewer_mig@clinic.test") ||
+		!strings.Contains(tenant.ClinicalMigrationNotice, "recep_mig@clinic.test") ||
+		strings.Contains(tenant.ClinicalMigrationNotice, "doc_mig@clinic.test") {
+		t.Fatalf("Unexpected clinical migration notice payload: %s", tenant.ClinicalMigrationNotice)
+	}
+
+	// Calling /me as tenant_admin surfaces the notice and POST dismiss clears it
+	app := fiber.New()
+	tGroup := app.Group("/t/:tenant")
+	tGroup.Get("/me", jwtMiddleware, tenantUserMiddleware, getTenantMeHandler)
+	tGroup.Post("/admin/notices/clinical-access/dismiss", jwtMiddleware, tenantUserMiddleware, tenantAdminMiddleware, dismissClinicalAccessNoticeHandler)
+
+	adminTok, _ := createTenantJWTToken(adminUser.ID, adminUser.Email, tenantID, RoleTenantAdmin, 1)
+	reqMe := httptest.NewRequest("GET", fmt.Sprintf("/t/%s/me", tenant.Slug), nil)
+	reqMe.Header.Set("Authorization", "Bearer "+adminTok)
+	respMe, _ := app.Test(reqMe, 10000)
+	var meData map[string]any
+	_ = json.NewDecoder(respMe.Body).Decode(&meData)
+	lost, _ := meData["clinical_migration_lost_users"].([]any)
+	if len(lost) != 2 {
+		t.Fatalf("Expected 2 lost clinical users in /me response, got %+v", meData["clinical_migration_lost_users"])
+	}
+
+	reqDis := httptest.NewRequest("POST", fmt.Sprintf("/t/%s/admin/notices/clinical-access/dismiss", tenant.Slug), nil)
+	reqDis.Header.Set("Authorization", "Bearer "+adminTok)
+	respDis, _ := app.Test(reqDis, 10000)
+	if respDis.StatusCode != http.StatusOK {
+		t.Fatalf("Expected 200 dismissing clinical notice, got %d", respDis.StatusCode)
+	}
+
+	db.First(&tenant, tenantID)
+	if !tenant.ClinicalMigrationDismissed {
+		t.Fatalf("Expected ClinicalMigrationDismissed to be true")
+	}
+}
+
 
