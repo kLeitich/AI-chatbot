@@ -178,6 +178,8 @@ async function exchangeClerkSessionWithBooka(
     companyName = '',
     tokenOverride = '',
     confirmLink = false,
+    linkPassword = '',
+    inviteToken = '',
     onProgress = null,
     onSuccess = null,
     onLinkRequired = null,
@@ -191,10 +193,22 @@ async function exchangeClerkSessionWithBooka(
       throw new Error('No authentication session token returned by Clerk')
     }
 
+    const effectiveInviteToken =
+      inviteToken ||
+      (typeof window !== 'undefined'
+        ? new URLSearchParams(window.location.search).get('invite_token') || ''
+        : '')
+
     const syncEndpoint = tenant ? `/t/${tenant}/auth/clerk/sync` : '/auth/clerk/sync'
     const payload = {
       token,
       company_name: companyName,
+    }
+    if (effectiveInviteToken) {
+      payload.invite_token = effectiveInviteToken
+    }
+    if (linkPassword) {
+      payload.link_password = linkPassword
     }
     if (confirmLink) {
       payload.confirm_link = true
@@ -643,6 +657,7 @@ export async function checkAndSyncClerkSession({
  */
 export async function confirmClerkAccountLink({
   password = '',
+  inviteToken = '',
   onProgress = null,
   onSuccess = null,
   onError = null,
@@ -675,6 +690,8 @@ export async function confirmClerkAccountLink({
         tenant: ctx.tenant,
         companyName: ctx.companyName,
         confirmLink: true,
+        linkPassword: password,
+        inviteToken,
         onProgress,
         onSuccess,
         onError,
@@ -686,6 +703,8 @@ export async function confirmClerkAccountLink({
       companyName: ctx.companyName,
       tokenOverride: ctx.token,
       confirmLink: true,
+      linkPassword: password,
+      inviteToken,
       onProgress,
       onSuccess,
       onError,

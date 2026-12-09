@@ -206,6 +206,7 @@ export default function TeamManagement({ tenant }) {
       setTempPasswordNotice({
         email: res.data?.email || addEmail,
         password: res.data?.temporary_password,
+        inviteToken: res.data?.invite_token || '',
         action: 'create',
       })
       setShowAddModal(false)
@@ -335,6 +336,14 @@ export default function TeamManagement({ tenant }) {
             <p className="text-sm mt-1">
               Temporary Password: <strong className="bg-white px-2 py-0.5 border border-amber-200 rounded font-mono text-base">{tempPasswordNotice.password}</strong>
             </p>
+            {tempPasswordNotice.inviteToken && (
+              <p className="text-xs mt-1.5">
+                Google SSO Invite Token (7d):{' '}
+                <strong className="bg-white px-2 py-0.5 border border-amber-200 rounded font-mono select-all">
+                  {tempPasswordNotice.inviteToken}
+                </strong>
+              </p>
+            )}
             <p className="text-xs text-amber-700 mt-2">
               Please copy this password and securely share it with the team member. They will be required to change it on their next login.
             </p>

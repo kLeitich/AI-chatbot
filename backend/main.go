@@ -217,6 +217,8 @@ func main() {
 		},
 	})
 
+	clerkSyncLimiter := newClerkSyncRateLimiter()
+
 	// CORS Configuration: support comma-separated origins, localhost, *.booka.co.ke, and *.vercel.app
 	rawFrontendURL := getEnv("FRONTEND_URL", "http://localhost:3000")
 	rawAllowedOrigins := getEnv("ALLOWED_ORIGINS", "")
@@ -253,7 +255,7 @@ func main() {
 	app.Post("/auth/change-password", jwtMiddleware, changePasswordHandler)
 	app.Post("/auth/forgot-password", passwordResetLimiter, forgotPasswordHandler)
 	app.Post("/auth/reset-password", passwordResetLimiter, resetPasswordHandler)
-	app.Post("/auth/clerk/sync", authLimiter, clerkSyncHandler)
+	app.Post("/auth/clerk/sync", clerkSyncLimiter, clerkSyncHandler)
 	app.Get("/auth/google-calendar/callback", googleCalendarOAuthCallbackHandler)
 
 	// Webhooks
@@ -287,7 +289,7 @@ func main() {
 	tenant.Get("/availability", getAvailability)
 	tenant.Post("/webhooks/chatwoot", chatwootWebhookLimiter, chatwootWebhookHandler)
 	tenant.Post("/webhooks/chatwoot/:token", chatwootWebhookLimiter, chatwootWebhookHandler)
-	tenant.Post("/auth/clerk/sync", authLimiter, clerkSyncHandler)
+	tenant.Post("/auth/clerk/sync", clerkSyncLimiter, clerkSyncHandler)
 
 	// Admin and staff endpoints with granular permissions
 	admin := tenant.Group("/admin", jwtMiddleware, tenantUserMiddleware, requireBillingActiveWrite)
