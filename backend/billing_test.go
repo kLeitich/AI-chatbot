@@ -109,7 +109,7 @@ func TestBillingCatalogueIntegrityAndVATMath(t *testing.T) {
 		}
 	}
 
-	if SignupGrantCredits != 10 || BookingGraceLimit != 10 {
+	if SignupGrantCredits != 5 || BookingGraceLimit != 10 {
 		t.Fatalf("unexpected signup/grace constants: signup=%d grace=%d", SignupGrantCredits, BookingGraceLimit)
 	}
 
@@ -176,7 +176,12 @@ func TestBillingGraceLimitStaffExemptAndConcurrencyRace(t *testing.T) {
 	app, tenantID, _, adminTok, _ := setupBillingTestApp(t)
 	now := time.Now().UTC()
 
-	// Grant 1 real credit + Grace limit is 10 => max 11 online bookings can succeed across 20 racing goroutines
+	// Active paid subscription: grant 1 real credit + Grace limit is 10 => max 11 online bookings can succeed across 20 racing goroutines
+	subActive := Subscription{
+		TenantID: tenantID, Plan: "starter", Status: SubStatusActive,
+		PeriodStart: now, PeriodEnd: now.AddDate(0, 1, 0),
+	}
+	db.Create(&subActive)
 	_, err := GrantCreditsTx(db, tenantID, LotSourcePack, 1, now.AddDate(1, 0, 0), "test:last_credit", "test", "1 credit")
 	if err != nil {
 		t.Fatalf("grant failed: %v", err)

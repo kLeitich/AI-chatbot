@@ -1880,13 +1880,13 @@ func buildOnboardingStatusPayload(tenant Tenant) fiber.Map {
 	whatsappReady := tenant.ChatwootEnabled && strings.TrimSpace(tenant.ChatwootAPIToken) != "" && tenant.ChatwootInboxID > 0
 
 	now := time.Now().UTC()
-	sub, _ := EnsureTenantSubscriptionTx(db, tenant.ID)
+	lotRem, _, _, sub, _ := ComputeTenantBalanceTx(db, tenant.ID, now)
+	trialEnded := isFreeTrialExpired(sub, lotRem, now)
 	trialDaysRemaining := 0
-	if sub.TrialEndsAt != nil && sub.TrialEndsAt.After(now) {
+	if !trialEnded && sub.TrialEndsAt != nil && sub.TrialEndsAt.After(now) {
 		trialDaysRemaining = int(sub.TrialEndsAt.Sub(now).Hours()/24) + 1
 	}
-	subReady := sub.Status == SubStatusActive ||
-		(sub.Status == SubStatusTrialing && (sub.TrialEndsAt == nil || !now.After(*sub.TrialEndsAt)))
+	subReady := sub.Status == SubStatusActive || (sub.Status == SubStatusTrialing && !trialEnded)
 
 	step := tenant.OnboardingStep
 	if step < 1 {

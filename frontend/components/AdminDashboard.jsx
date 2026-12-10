@@ -842,7 +842,7 @@ export default function AdminDashboard({ tenant = 'default' }) {
           <div>
             <span className="font-bold">Account Suspended (Read-Only):</span>{' '}
             {billingSummary?.trial_expired
-              ? 'Your 7-day free trial has expired. Subscribe to a plan under Billing to restore full access.'
+              ? 'Your free trial has ended (7 days or 5 trial credits reached). Subscribe to a plan under Billing to restore full access.'
               : 'Your clinic subscription is suspended due to non-payment. Dashboard actions are read-only until settled.'}
           </div>
           {canViewBilling && (
@@ -860,8 +860,8 @@ export default function AdminDashboard({ tenant = 'default' }) {
       {!isAccountSuspended && billingSummary?.billing_enabled && billingSummary?.status === 'trialing' && !billingSummary?.trial_expired && view !== 'billing' && canViewBilling && !loadError && (
         <div className="bg-[#EEF1FF] border border-[#BECBFF] rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-[#171923]">
           <div>
-            <span className="font-bold text-[#304BFF]">7-Day Free Trial Active:</span>{' '}
-            {billingSummary?.trial_days_remaining ?? 7} day(s) remaining ({billingSummary?.balance ?? 0} booking credits available). Subscribe anytime to keep online booking uninterrupted.
+            <span className="font-bold text-[#304BFF]">Free Trial Active:</span>{' '}
+            {billingSummary?.trial_days_remaining ?? 7} day(s) or {billingSummary?.balance ?? 0} trial credit(s) remaining (trial ends when either runs out). Subscribe anytime to keep online booking uninterrupted.
           </div>
           <button
             type="button"

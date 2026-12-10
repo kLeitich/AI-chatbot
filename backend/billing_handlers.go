@@ -121,10 +121,10 @@ func getTenantBillingHandler(c *fiber.Ctx) error {
 		graceRemaining = 0
 	}
 
-	trialActive := sub.Status == SubStatusTrialing && (sub.TrialEndsAt == nil || !now.After(*sub.TrialEndsAt))
-	trialExpired := sub.Status == SubStatusTrialing && sub.TrialEndsAt != nil && now.After(*sub.TrialEndsAt)
+	trialExpired := isFreeTrialExpired(sub, lotRem, now)
+	trialActive := sub.Status == SubStatusTrialing && !trialExpired
 	trialDaysRemaining := 0
-	if sub.TrialEndsAt != nil && sub.TrialEndsAt.After(now) {
+	if !trialExpired && sub.TrialEndsAt != nil && sub.TrialEndsAt.After(now) {
 		trialDaysRemaining = int(sub.TrialEndsAt.Sub(now).Hours()/24) + 1
 	}
 
@@ -493,6 +493,11 @@ func platformBillingAdjustHandler(c *fiber.Ctx) error {
 				"provider":       "trial",
 			}).Error; err != nil {
 				return err
+			}
+			// Ensure a depleted tenant granted a fresh trial gets SignupGrantCredits (5) if remaining is 0.
+			if rem, remErr := activeLotRemainingTx(tx, tenantID, now); remErr == nil && rem <= 0 {
+				grantKey := fmt.Sprintf("adjust:trial:grant:%d:%d", tenantID, now.UnixNano())
+				_, _ = GrantCreditsTx(tx, tenantID, LotSourceSignup, SignupGrantCredits, now.AddDate(0, SignupGrantExpiryMonths, 0), grantKey, actorEmail, fmt.Sprintf("Granted %d trial credits on trial reset", SignupGrantCredits))
 			}
 			adjKey := fmt.Sprintf("adjust:trial:%d:%d", tenantID, now.UnixNano())
 			_ = tx.Create(&CreditLedger{

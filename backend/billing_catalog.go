@@ -3,7 +3,7 @@ package main
 import "strings"
 
 const (
-	SignupGrantCredits      = 10
+	SignupGrantCredits      = 5
 	SignupGrantExpiryMonths = 12
 	TrialPeriodDays         = 7
 	PackExpiryMonths        = 12

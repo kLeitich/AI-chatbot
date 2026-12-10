@@ -1261,7 +1261,7 @@ export default function ClinicOnboarding({
             <div>
               <h3 className="text-base font-bold text-slate-900">5. Subscription Plan & 7-Day Free Trial</h3>
               <p className="text-xs text-slate-500">
-                Every new clinic starts with a 7-day free trial and 10 trial booking credits. Select a monthly plan now or continue with your free trial.
+                Every new clinic starts with 5 free trial booking credits or a 7-day free trial (whichever ends first). Select a monthly plan now or continue with your free trial.
               </p>
             </div>
 
@@ -1273,7 +1273,7 @@ export default function ClinicOnboarding({
                 <div className="text-blue-900 mt-0.5">
                   {billingInfo?.status === 'active' && billingInfo?.plan && billingInfo.plan !== 'free'
                     ? `Active Plan: ${billingInfo.plan} (${billingInfo.balance ?? 0} credits remaining)`
-                    : `7-Day Free Trial Active (${billingInfo?.trial_days_remaining ?? 7} day(s) remaining · ${billingInfo?.balance ?? 10} credits available)`}
+                    : `7-Day Free Trial Active (${billingInfo?.trial_days_remaining ?? 7} day(s) remaining · ${billingInfo?.balance ?? 5} credits available)`}
                 </div>
               </div>
               <span className="px-2.5 py-1 rounded-full bg-white border border-blue-200 text-blue-800 font-bold text-[11px]">
