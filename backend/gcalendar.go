@@ -670,8 +670,11 @@ func sanitizeCalendarReturnURL(raw, tenantSlug string) string {
 	if err != nil || parsed.Host == "" {
 		return fallback
 	}
-	allowedOrigins := strings.Split(getEnv("CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000"), ",")
 	origin := strings.ToLower(parsed.Scheme + "://" + parsed.Host)
+	if isAllowedCORSOrigin(origin, resolveConfiguredCORSOrigins(os.Getenv("APP_ENV"))) {
+		return clean
+	}
+	allowedOrigins := strings.Split(getEnv("CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000"), ",")
 	for _, ao := range allowedOrigins {
 		if strings.ToLower(strings.TrimSpace(ao)) == origin {
 			return clean

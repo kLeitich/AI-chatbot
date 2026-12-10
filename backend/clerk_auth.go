@@ -164,12 +164,15 @@ func resolveAllowedClerkOrigins() []string {
 		}
 		return origins
 	}
-	for _, envName := range []string{"FRONTEND_URL", "ALLOWED_ORIGINS"} {
+	for _, envName := range []string{"CORS_ALLOWED_ORIGINS", "FRONTEND_URL", "ALLOWED_ORIGINS"} {
 		for _, item := range strings.Split(os.Getenv(envName), ",") {
 			if trimmed := strings.TrimRight(strings.TrimSpace(item), "/"); trimmed != "" {
 				origins = append(origins, trimmed)
 			}
 		}
+	}
+	if len(origins) == 0 && !strings.EqualFold(getEnv("APP_ENV", "development"), "production") {
+		origins = append(origins, "http://localhost:3000", "http://127.0.0.1:3000")
 	}
 	return origins
 }

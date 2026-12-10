@@ -48,7 +48,8 @@ cp frontend/env.example frontend/.env
 - `SQLITE_PATH` (default: appointments.db, use `/data/appointments.db` on Render)
 - `DEFAULT_ADMIN_EMAIL` (optional seed email in development)
 - `DEFAULT_ADMIN_PASSWORD` (optional seed password in development)
-- `FRONTEND_URL` (default: http://localhost:3000 for local dev) - **Required in production**: Set to your Vercel URL (e.g., https://ai-chatbot-gamma-blue-98.vercel.app)
+- `FRONTEND_URL` (default: http://localhost:3000 for local dev) - **Required in production**: Set to your exact primary frontend URL (e.g., `https://www.booka.co.ke`)
+- `CORS_ALLOWED_ORIGINS` (**recommended/required in production**): Comma-separated explicit exact origins allowed for CORS (e.g., `https://www.booka.co.ke,https://app.booka.co.ke`). Wildcard `*.booka.co.ke` subdomains are permitted only when `*.booka.co.ke` is explicitly listed; prefix/suffix wildcards and wildcard `*.vercel.app` origins are not allowed in production.
 
 **Frontend (.env)** (Next.js): 
 - `NEXT_PUBLIC_API_URL` (default: http://localhost:8080 for local dev) - **Required in production**: Set to your Render backend URL (e.g., https://ai-chatbot-1vkx.onrender.com)
@@ -173,7 +174,8 @@ Access:
    - `PORT=8080` (Render will override this automatically)
    - `TRUST_PROXY=true` (Required on Render so Fiber reads client IPs from X-Forwarded-For for accurate rate limiting)
    - `GROQ_API_KEY` - Your Groq API key
-   - `FRONTEND_URL` - Your Vercel frontend URL (e.g., `https://ai-chatbot-gamma-blue-98.vercel.app`)
+   - `FRONTEND_URL` - Your exact primary frontend URL (e.g., `https://www.booka.co.ke`)
+   - `CORS_ALLOWED_ORIGINS` - Comma-separated exact origins allowed by CORS (e.g., `https://www.booka.co.ke,https://app.booka.co.ke`; include `*.booka.co.ke` only if explicitly needed; no wildcard `*.vercel.app` origins in production)
    - `JWT_SECRET` - A strong, random secret of at least 32 characters (the server exits fatally if empty or weak)
    - `SQLITE_PATH` - Path to database file (e.g. `/data/appointments.db` on persistent disk)
    - `DEFAULT_PLATFORM_ADMIN_EMAIL` & `DEFAULT_PLATFORM_ADMIN_PASSWORD` - (Optional) Initial platform admin credentials
@@ -192,7 +194,7 @@ Access:
    - `NEXT_PUBLIC_API_URL` - Your Render backend URL (e.g., `https://ai-chatbot-1vkx.onrender.com`)
 3. Vercel will automatically detect Next.js and build/deploy
 
-**Important**: Make sure the `FRONTEND_URL` in your backend matches your Vercel URL exactly, otherwise you'll get CORS errors.
+**Important**: Make sure `CORS_ALLOWED_ORIGINS` (or `FRONTEND_URL`) in your backend matches your deployed frontend origin(s) exactly, otherwise you'll get CORS errors.
 
 ## Initial Setup & Credentials
 

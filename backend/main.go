@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"log"
+	"net/url"
 	"os"
 	"os/signal"
 	"strings"
@@ -43,54 +44,137 @@ func loadEnvFile() {
 	}
 }
 
-// isAllowedCORSOrigin checks whether an incoming request Origin is permitted to access the API.
+func normalizeExactCORSOrigin(raw string) string {
+	clean := strings.ToLower(strings.TrimRight(strings.TrimSpace(raw), "/"))
+	if clean == "" || strings.Contains(clean, "*") {
+		return ""
+	}
+	u, err := url.Parse(clean)
+	if err != nil || u.Scheme == "" || u.Host == "" || u.User != nil || u.Opaque != "" || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+		return ""
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return ""
+	}
+	return u.Scheme + "://" + strings.ToLower(u.Host)
+}
+
+func isListedBookaWildcard(entry string) bool {
+	clean := strings.ToLower(strings.TrimRight(strings.TrimSpace(entry), "/"))
+	return clean == "*.booka.co.ke" || clean == "https://*.booka.co.ke"
+}
+
+func matchesBookaSubdomainOrigin(normalizedOrigin string) bool {
+	if !strings.HasPrefix(normalizedOrigin, "https://") {
+		return false
+	}
+	u, err := url.Parse(normalizedOrigin)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	if strings.ToLower(u.Host) != host {
+		return false
+	}
+	if !strings.HasSuffix(host, ".booka.co.ke") {
+		return false
+	}
+	sub := strings.TrimSuffix(host, ".booka.co.ke")
+	if sub == "" || strings.HasPrefix(sub, ".") || strings.HasSuffix(sub, ".") || strings.Contains(sub, "..") {
+		return false
+	}
+	for i := 0; i < len(sub); i++ {
+		c := sub[i]
+		isValid := (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '.'
+		if !isValid {
+			return false
+		}
+	}
+	return true
+}
+
+func appendUniqueCORSOrigin(dst []string, seen map[string]struct{}, candidate string) []string {
+	if candidate == "" {
+		return dst
+	}
+	if _, ok := seen[candidate]; ok {
+		return dst
+	}
+	seen[candidate] = struct{}{}
+	return append(dst, candidate)
+}
+
+// resolveConfiguredCORSOrigins parses CORS_ALLOWED_ORIGINS as an explicit allowlist of exact origins
+// (allowing *.booka.co.ke only when explicitly listed, and never allowing wildcard Vercel origins).
+func resolveConfiguredCORSOrigins(appEnv string) []string {
+	var origins []string
+	seen := make(map[string]struct{})
+
+	rawCORS := strings.TrimSpace(os.Getenv("CORS_ALLOWED_ORIGINS"))
+	if rawCORS != "" {
+		for _, item := range strings.Split(rawCORS, ",") {
+			trimmed := strings.TrimSpace(item)
+			if trimmed == "" {
+				continue
+			}
+			if isListedBookaWildcard(trimmed) {
+				origins = appendUniqueCORSOrigin(origins, seen, "*.booka.co.ke")
+				continue
+			}
+			if exact := normalizeExactCORSOrigin(trimmed); exact != "" {
+				origins = appendUniqueCORSOrigin(origins, seen, exact)
+			}
+		}
+		return origins
+	}
+
+	// Fallback when CORS_ALLOWED_ORIGINS is unset: exact FRONTEND_URL / legacy ALLOWED_ORIGINS (no wildcards),
+	// plus localhost defaults in development only.
+	for _, envName := range []string{"FRONTEND_URL", "ALLOWED_ORIGINS"} {
+		for _, item := range strings.Split(os.Getenv(envName), ",") {
+			if exact := normalizeExactCORSOrigin(item); exact != "" {
+				origins = appendUniqueCORSOrigin(origins, seen, exact)
+			}
+		}
+	}
+	if strings.EqualFold(strings.TrimSpace(appEnv), "development") {
+		origins = appendUniqueCORSOrigin(origins, seen, "http://localhost:3000")
+		origins = appendUniqueCORSOrigin(origins, seen, "http://127.0.0.1:3000")
+	}
+	return origins
+}
+
+// isAllowedCORSOrigin checks whether an incoming request Origin matches the explicit CORS allowlist.
 func isAllowedCORSOrigin(origin string, configuredOrigins []string) bool {
-	origin = strings.ToLower(strings.TrimSpace(origin))
-	if origin == "" {
+	norm := normalizeExactCORSOrigin(origin)
+	if norm == "" {
 		return false
 	}
 
-	// 1. Check configured origins from FRONTEND_URL and ALLOWED_ORIGINS
 	for _, allowed := range configuredOrigins {
-		clean := strings.ToLower(strings.TrimSpace(allowed))
-		if clean == "" {
+		if isListedBookaWildcard(allowed) {
+			if matchesBookaSubdomainOrigin(norm) {
+				return true
+			}
 			continue
 		}
-		if origin == clean {
+		if exact := normalizeExactCORSOrigin(allowed); exact != "" && norm == exact {
 			return true
 		}
-		if strings.HasPrefix(clean, "*.") && strings.HasSuffix(origin, clean[1:]) {
-			return true
-		}
-	}
-
-	// 2. Localhost development origins
-	if strings.HasPrefix(origin, "http://localhost:") || origin == "http://localhost" ||
-		strings.HasPrefix(origin, "http://127.0.0.1:") || origin == "http://127.0.0.1" {
-		return true
-	}
-
-	// 3. Official domain and subdomains
-	if origin == "https://www.booka.co.ke" || origin == "https://booka.co.ke" ||
-		strings.HasSuffix(origin, ".booka.co.ke") {
-		return true
-	}
-
-	// 4. Official Booka project Vercel deployments (restrict to booka/ai-chatbot prefixes to block arbitrary *.vercel.app attacker tenants)
-	if strings.HasPrefix(origin, "https://") && strings.HasSuffix(origin, ".vercel.app") {
-		subdomain := strings.TrimPrefix(origin, "https://")
-		subdomain = strings.TrimSuffix(subdomain, ".vercel.app")
-		if strings.HasPrefix(subdomain, "ai-chatbot") || strings.HasPrefix(subdomain, "booka") {
-			return true
-		}
-	}
-
-	// 5. Official Booka Render web service self-origin
-	if origin == "https://ai-chatbot-1vkx.onrender.com" {
-		return true
 	}
 
 	return false
+}
+
+func newCORSMiddleware(configuredOrigins []string) fiber.Handler {
+	return cors.New(cors.Config{
+		AllowOriginsFunc: func(origin string) bool {
+			return isAllowedCORSOrigin(origin, configuredOrigins)
+		},
+		AllowHeaders:     "Origin, Content-Type, Accept, Authorization, X-Requested-With",
+		AllowMethods:     "GET,POST,PUT,PATCH,DELETE,OPTIONS,HEAD",
+		AllowCredentials: true,
+	})
 }
 
 func main() {
@@ -229,27 +313,11 @@ func main() {
 
 	clerkSyncLimiter := newClerkSyncRateLimiter()
 
-	// CORS Configuration: support comma-separated origins, localhost, *.booka.co.ke, and *.vercel.app
-	rawFrontendURL := getEnv("FRONTEND_URL", "http://localhost:3000")
-	rawAllowedOrigins := getEnv("ALLOWED_ORIGINS", "")
-	var configuredOrigins []string
-	for _, item := range strings.Split(rawFrontendURL+","+rawAllowedOrigins, ",") {
-		trimmed := strings.TrimSpace(item)
-		if trimmed != "" {
-			configuredOrigins = append(configuredOrigins, trimmed)
-		}
-	}
+	// CORS Configuration: explicit allowlist from CORS_ALLOWED_ORIGINS (*.booka.co.ke only if listed; no wildcard Vercel origins)
+	configuredOrigins := resolveConfiguredCORSOrigins(appEnv)
+	log.Printf("[config] CORS allowed origins (%s): %v", appEnv, configuredOrigins)
 
-	log.Printf("[config] Configured frontend origins: %v (also allowing localhost, *.booka.co.ke, *.vercel.app)", configuredOrigins)
-
-	app.Use(cors.New(cors.Config{
-		AllowOriginsFunc: func(origin string) bool {
-			return isAllowedCORSOrigin(origin, configuredOrigins)
-		},
-		AllowHeaders:     "Origin, Content-Type, Accept, Authorization, X-Requested-With",
-		AllowMethods:     "GET,POST,PUT,PATCH,DELETE,OPTIONS,HEAD",
-		AllowCredentials: true,
-	}))
+	app.Use(newCORSMiddleware(configuredOrigins))
 
 	// Health check
 	app.Get("/health", func(c *fiber.Ctx) error {
