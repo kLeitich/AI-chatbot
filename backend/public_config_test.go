@@ -82,6 +82,7 @@ func TestPublicConfigEndpoint(t *testing.T) {
 			"booking_enabled",
 			"chatwoot_enabled",
 			"clerk_enabled",
+			"consent_policy_version",
 			"emergency_number",
 			"name",
 			"privacy_url",

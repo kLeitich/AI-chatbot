@@ -25,6 +25,7 @@ export default function IntegrationsSettings({ tenant = 'default' }) {
   const [webhookMeta, setWebhookMeta] = useState({
     configured: false,
     apiTokenMasked: '',
+    whatsappConsentMode: 'notice',
     secretMasked: '',
     tokenMasked: '',
     prevExpiresAt: null,
@@ -96,6 +97,7 @@ export default function IntegrationsSettings({ tenant = 'default' }) {
       setWebhookMeta({
         configured: Boolean(d.chatwoot_webhook_configured),
         apiTokenMasked: d.chatwoot_api_token_masked || '',
+        whatsappConsentMode: d.whatsapp_consent_mode || 'notice',
         secretMasked: d.chatwoot_webhook_secret_masked || '',
         tokenMasked: d.chatwoot_webhook_token_masked || '',
         prevExpiresAt: d.chatwoot_webhook_prev_expires_at || null,
@@ -133,6 +135,7 @@ export default function IntegrationsSettings({ tenant = 'default' }) {
           setWebhookMeta({
             configured: Boolean(d.chatwoot_webhook_configured),
             apiTokenMasked: d.chatwoot_api_token_masked || webhookMeta.apiTokenMasked || '',
+            whatsappConsentMode: d.whatsapp_consent_mode || webhookMeta.whatsappConsentMode || 'notice',
             secretMasked: d.chatwoot_webhook_secret_masked || '',
             tokenMasked: d.chatwoot_webhook_token_masked || '',
             prevExpiresAt: d.chatwoot_webhook_prev_expires_at || null,
@@ -566,6 +569,28 @@ export default function IntegrationsSettings({ tenant = 'default' }) {
                 </p>
               </div>
             )}
+
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="text-xs font-semibold text-gray-800">WhatsApp Consent Mode</div>
+                <p className="text-[11px] text-slate-600">
+                  Notice (default) includes the privacy link in the first reply; Explicit requires patients to reply YES before booking.
+                </p>
+              </div>
+              <select
+                aria-label="WhatsApp Consent Mode"
+                value={webhookMeta.whatsappConsentMode || 'notice'}
+                onChange={(e) => {
+                  const nextMode = e.target.value
+                  setWebhookMeta((prev) => ({ ...prev, whatsappConsentMode: nextMode }))
+                  saveSection('chatwoot', { whatsapp_consent_mode: nextMode }, 'WhatsApp consent mode updated!')
+                }}
+                className="border rounded-lg px-3 py-1.5 text-xs bg-white font-medium text-slate-800"
+              >
+                <option value="notice">Notice on first reply (default)</option>
+                <option value="explicit">Explicit YES before scheduling</option>
+              </select>
+            </div>
 
             {(revealedWebhook.secret || revealedWebhook.token) && (
               <div className="rounded-xl border border-emerald-300 bg-emerald-50 p-4 space-y-3 text-xs text-emerald-950">

@@ -148,8 +148,9 @@ func TestChatContextValidationAndCrossTenantIsolation(t *testing.T) {
 	t.Run("Cross-tenant doctor ID is silently ignored", func(t *testing.T) {
 		sessID, _ := generateSessionID()
 		reqBody, _ := json.Marshal(ChatRequest{
-			Message:   "hi",
-			SessionID: sessID,
+			Message:         "hi",
+			SessionID:       sessID,
+			ConsentAccepted: true,
 			Context: &ChatContext{
 				DoctorID: &docBActive.ID,
 			},
@@ -171,8 +172,9 @@ func TestChatContextValidationAndCrossTenantIsolation(t *testing.T) {
 	t.Run("Inactive doctor ID is silently ignored", func(t *testing.T) {
 		sessID, _ := generateSessionID()
 		reqBody, _ := json.Marshal(ChatRequest{
-			Message:   "hi",
-			SessionID: sessID,
+			Message:         "hi",
+			SessionID:       sessID,
+			ConsentAccepted: true,
 			Context: &ChatContext{
 				DoctorID: &docAInactive.ID,
 			},
@@ -194,8 +196,9 @@ func TestChatContextValidationAndCrossTenantIsolation(t *testing.T) {
 	t.Run("Cross-tenant reason ID is silently ignored", func(t *testing.T) {
 		sessID, _ := generateSessionID()
 		reqBody, _ := json.Marshal(ChatRequest{
-			Message:   "hi",
-			SessionID: sessID,
+			Message:         "hi",
+			SessionID:       sessID,
+			ConsentAccepted: true,
 			Context: &ChatContext{
 				ReasonID: &reasonB.ID,
 			},
@@ -218,8 +221,9 @@ func TestChatContextValidationAndCrossTenantIsolation(t *testing.T) {
 		sessID, _ := generateSessionID()
 		src := "INSTAGRAM_AD_2026!"
 		reqBody, _ := json.Marshal(ChatRequest{
-			Message:   "hello",
-			SessionID: sessID,
+			Message:         "hello",
+			SessionID:       sessID,
+			ConsentAccepted: true,
 			Context: &ChatContext{
 				DoctorID: &docAActive.ID,
 				ReasonID: &reasonA.ID,

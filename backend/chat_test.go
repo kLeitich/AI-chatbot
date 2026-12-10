@@ -131,8 +131,9 @@ func TestChatSlotFillingRegression(t *testing.T) {
 	for _, s := range steps {
 		t.Run(s.name, func(t *testing.T) {
 			reqBody, _ := json.Marshal(ChatRequest{
-				Message:   s.userMessage,
-				SessionID: sessionID,
+				Message:         s.userMessage,
+				SessionID:       sessionID,
+				ConsentAccepted: true,
 			})
 			req := httptest.NewRequest(http.MethodPost, "/t/default/chat", bytes.NewReader(reqBody))
 			req.Header.Set("Content-Type", "application/json")
@@ -200,8 +201,9 @@ func TestChatValidateAtConfirmTime(t *testing.T) {
 
 	// Now user sends "yes" to confirm their draft
 	reqBody, _ := json.Marshal(ChatRequest{
-		Message:   "yes",
-		SessionID: sessionID,
+		Message:         "yes",
+		SessionID:       sessionID,
+		ConsentAccepted: true,
 	})
 	req := httptest.NewRequest(http.MethodPost, "/t/default/chat", bytes.NewReader(reqBody))
 	req.Header.Set("Content-Type", "application/json")
@@ -275,8 +277,9 @@ func TestChatEmergencyResponseFlags(t *testing.T) {
 
 	// Verify non-emergency message does NOT set emergency flag
 	reqBodyNorm, _ := json.Marshal(ChatRequest{
-		Message:   "Hi, my name is Kevin",
-		SessionID: sessionID,
+		Message:         "Hi, my name is Kevin",
+		SessionID:       sessionID,
+		ConsentAccepted: true,
 	})
 	reqNorm := httptest.NewRequest(http.MethodPost, "/t/default/chat", bytes.NewReader(reqBodyNorm))
 	reqNorm.Header.Set("Content-Type", "application/json")
@@ -323,8 +326,9 @@ func TestChatInactiveDoctorRejected(t *testing.T) {
 
 	// Send inactive doctor name
 	reqBody, _ := json.Marshal(ChatRequest{
-		Message:   "Dr. Ghost",
-		SessionID: sessionID,
+		Message:         "Dr. Ghost",
+		SessionID:       sessionID,
+		ConsentAccepted: true,
 	})
 	req := httptest.NewRequest(http.MethodPost, "/t/default/chat", bytes.NewReader(reqBody))
 	req.Header.Set("Content-Type", "application/json")

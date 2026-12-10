@@ -359,6 +359,7 @@ func processChatwootFallback(tenant Tenant, session *ChatSession, messageText st
 				Status:                 StatusConfirmed,
 				Source:                 &sourceWA,
 				ChatwootConversationID: &session.ChatwootConversationID,
+				ConsentRecordID:        session.ConsentRecordID,
 			}
 
 			bErr := db.Transaction(func(tx *gorm.DB) error {

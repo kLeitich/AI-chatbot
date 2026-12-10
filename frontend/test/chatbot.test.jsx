@@ -32,6 +32,7 @@ describe('Chatbot Component', () => {
 
     render(<Chatbot tenant="test-clinic" />)
 
+    fireEvent.click(screen.getByTestId('consent-checkbox'))
     const input = screen.getByPlaceholderText(/Book me with Dr./i)
     fireEvent.change(input, { target: { value: 'I have severe chest pain and cannot breathe' } })
 
@@ -67,6 +68,7 @@ describe('Chatbot Component', () => {
     })
 
     render(<Chatbot tenant="test-clinic" />)
+    fireEvent.click(screen.getByTestId('consent-checkbox'))
     const input = screen.getByPlaceholderText(/Book me with Dr./i)
     fireEvent.change(input, { target: { value: 'help' } })
     fireEvent.click(screen.getByRole('button', { name: /Send/i }))
@@ -91,6 +93,7 @@ describe('Chatbot Component', () => {
     })
 
     render(<Chatbot tenant="test-clinic" />)
+    fireEvent.click(screen.getByTestId('consent-checkbox'))
     const input = screen.getByPlaceholderText(/Book me with Dr./i)
     fireEvent.change(input, { target: { value: 'Are you open for emergencies?' } })
     fireEvent.click(screen.getByRole('button', { name: /Send/i }))
@@ -114,6 +117,7 @@ describe('Chatbot Component', () => {
 
     render(<Chatbot tenant="test-clinic" />)
 
+    fireEvent.click(screen.getByTestId('consent-checkbox'))
     const input = screen.getByPlaceholderText(/Book me with Dr./i)
     fireEvent.change(input, { target: { value: 'Check schedule' } })
     fireEvent.click(screen.getByRole('button', { name: /Send/i }))
@@ -140,6 +144,7 @@ describe('Chatbot Component', () => {
 
     render(<Chatbot tenant="test-clinic" />)
 
+    fireEvent.click(screen.getByTestId('consent-checkbox'))
     const input = screen.getByPlaceholderText(/Book me with Dr./i)
     fireEvent.change(input, { target: { value: 'Book with Dr. Jane' } })
     fireEvent.click(screen.getByRole('button', { name: /Send/i }))
@@ -167,6 +172,7 @@ describe('Chatbot Component', () => {
     })
 
     render(<Chatbot tenant="test-clinic" publicConfig={{ name: 'City Clinic', emergency_number: '+254799111222' }} />)
+    fireEvent.click(screen.getByTestId('consent-checkbox'))
     const input = screen.getByPlaceholderText(/Book me with Dr./i)
     fireEvent.change(input, { target: { value: 'Book me tomorrow' } })
     fireEvent.click(screen.getByRole('button', { name: /Send/i }))
@@ -190,6 +196,32 @@ describe('Chatbot Component', () => {
     const faviconLink = document.head.querySelector('link[rel="icon"]')
     expect(faviconLink).not.toBeNull()
     expect(faviconLink.getAttribute('href')).toBe(customLogo)
+  })
+
+  it('requires explicit I agree consent before first message and unlocks Send once checked', async () => {
+    api.post.mockResolvedValueOnce({
+      data: { reply: 'Hello!', session_id: 'sess-consent' },
+    })
+    render(<Chatbot tenant="test-clinic" publicConfig={{ name: 'Consent Clinic', consent_policy_version: '2026-12' }} />)
+
+    const sendBtn = screen.getByRole('button', { name: /Send/i })
+    expect(sendBtn).toBeDisabled()
+
+    const checkbox = screen.getByTestId('consent-checkbox')
+    fireEvent.click(checkbox)
+    expect(sendBtn).not.toBeDisabled()
+
+    const input = screen.getByPlaceholderText(/Book me with Dr./i)
+    fireEvent.change(input, { target: { value: 'Hi there' } })
+    fireEvent.click(sendBtn)
+
+    await waitFor(() => {
+      expect(api.post).toHaveBeenCalledWith('/t/test-clinic/chat', {
+        message: 'Hi there',
+        consent_accepted: true,
+        policy_version: '2026-12',
+      })
+    })
   })
 })
 

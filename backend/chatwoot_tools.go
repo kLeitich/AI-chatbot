@@ -436,6 +436,7 @@ func ExecuteBookingTool(tenant Tenant, session *ChatSession, toolName string, ra
 			Status:                 StatusConfirmed,
 			Source:                 &sourceWA,
 			ChatwootConversationID: &session.ChatwootConversationID,
+			ConsentRecordID:        session.ConsentRecordID,
 		}
 
 		err := db.Transaction(func(tx *gorm.DB) error {

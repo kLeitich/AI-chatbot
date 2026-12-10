@@ -787,8 +787,58 @@ func executeChatwootWebhookMessage(tenant Tenant, payload ChatwootWebhookPayload
 		}
 	}
 
+	consentSubject := phone
+	if strings.TrimSpace(consentSubject) == "" {
+		consentSubject = fmt.Sprintf("conv:%d:%d", tenant.ID, convID)
+	}
+	consentMode := resolveTenantWhatsAppConsentMode(tenant)
+	includeNoticeInReply := false
+	if session.ConsentRecordID == nil {
+		if consentMode == "explicit" {
+			if session.ConsentState == "pending_explicit" && isAffirmative(strings.ToLower(strings.TrimSpace(messageText))) {
+				if cr, cErr := recordWhatsAppConsent(tenant, consentSubject, "explicit"); cErr == nil && cr != nil {
+					session.ConsentRecordID = &cr.ID
+					session.ConsentState = "accepted"
+					_ = db.Save(session).Error
+				}
+				ackText := "Thank you for agreeing. How can I help you book or manage an appointment today?"
+				if payload.ID > 0 {
+					session.LastProcessedMessageID = payload.ID
+				}
+				session.LastUserMessage = messageText
+				session.LastAIMessage = ackText
+				_ = db.Save(session).Error
+				appendChatMessage(tenant.ID, session.SessionID, "ai", ackText, 0)
+				_ = SendChatwootMessage(baseURL, apiToken, accountID, convID, ackText)
+				return fiber.Map{"status": "consent_accepted", "reply": ackText}
+			}
+			session.ConsentState = "pending_explicit"
+			if payload.ID > 0 {
+				session.LastProcessedMessageID = payload.ID
+			}
+			session.LastUserMessage = messageText
+			promptMsg := formatWhatsAppConsentNotice(tenant, true)
+			session.LastAIMessage = promptMsg
+			_ = db.Save(session).Error
+			appendChatMessage(tenant.ID, session.SessionID, "ai", promptMsg, 0)
+			_ = SendChatwootMessage(baseURL, apiToken, accountID, convID, promptMsg)
+			return fiber.Map{"status": "consent_prompt_sent", "reply": promptMsg}
+		}
+
+		// Default 'notice' mode: record consent_mode=notice and include notice + privacy link on first reply
+		if cr, cErr := recordWhatsAppConsent(tenant, consentSubject, "notice"); cErr == nil && cr != nil {
+			session.ConsentRecordID = &cr.ID
+			session.ConsentState = "notice_sent"
+			_ = db.Save(session).Error
+		}
+		includeNoticeInReply = true
+	}
+
 	// Execute AI Agent & Tool-Calling Orchestration
 	replyText, confirmedApp, aiHandover, handoverReason := RunChatwootAIAgent(tenant, session, messageText)
+	if includeNoticeInReply && replyText != "" {
+		replyText = replyText + "\n\n" + formatWhatsAppConsentNotice(tenant, false)
+	}
 
 	if payload.ID > 0 {
 		session.LastProcessedMessageID = payload.ID

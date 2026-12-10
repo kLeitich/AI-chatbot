@@ -114,6 +114,25 @@ func chatHandler(c *fiber.Ctx) error {
 	// Get conversation history
 	conv := getConversation(convKey)
 
+	// Require explicit consent before the first web scheduling turn (emergency safety bypasses above).
+	if conv.ConsentRecordID == nil {
+		var existingCR ConsentRecord
+		if err := db.Where("tenant_id = ? AND subject_hash = ? AND channel = ?", tenant.ID, hashConsentValue(sessionID), "web").
+			Order("id DESC").First(&existingCR).Error; err == nil {
+			conv.ConsentRecordID = &existingCR.ID
+		} else {
+			if !req.ConsentAccepted {
+				return sendError(c, fiber.StatusBadRequest, ErrCodeConsentRequired, "Please agree to the scheduling and privacy notice before sending your first message.")
+			}
+			cr, crErr := recordWebConsent(tenant, sessionID, req.PolicyVersion, c.IP())
+			if crErr != nil {
+				return sendError(c, fiber.StatusInternalServerError, ErrCodeServerError, "failed to record consent")
+			}
+			conv.ConsentRecordID = &cr.ID
+			setConversation(convKey, conv)
+		}
+	}
+
 	// Seed draft context deterministically on first message only
 	if conv.LastUserMessage == "" && req.Context != nil {
 		if req.Context.DoctorID != nil {
@@ -172,8 +191,9 @@ func chatHandler(c *fiber.Ctx) error {
 				Date:        conv.Draft.Date,
 				Time:        finalTime,
 				Reason:      finalReason,
-				Status:      StatusPending,
-				Source:      conv.Draft.Source,
+				Status:          StatusPending,
+				Source:          conv.Draft.Source,
+				ConsentRecordID: conv.ConsentRecordID,
 			}
 
 			// Validate at confirm time:
@@ -1096,6 +1116,10 @@ type TenantSettingsRequest struct {
 	ClerkPublishableKey *string `json:"clerk_publishable_key"`
 	ClerkSecretKey      *string `json:"clerk_secret_key"`
 
+	// Consent preferences
+	WhatsAppConsentMode  *string `json:"whatsapp_consent_mode"`
+	ConsentPolicyVersion *string `json:"consent_policy_version"`
+
 	// Provider Profile & Omnichannel AI Preferences
 	ProviderType          *string `json:"provider_type"`
 	Description           *string `json:"description"`
@@ -1170,21 +1194,24 @@ type TenantSettingsResponse struct {
 	AIReceptionistEnabled bool   `json:"ai_receptionist_enabled"`
 	MarketplaceEnabled    bool   `json:"marketplace_enabled"`
 	HandoffKeywords       string `json:"handoff_keywords,omitempty"`
+	WhatsAppConsentMode   string `json:"whatsapp_consent_mode"`
+	ConsentPolicyVersion  string `json:"consent_policy_version"`
 }
 
 type TenantPublicConfigResponse struct {
-	Name                string   `json:"name"`
-	Slug                string   `json:"slug"`
-	BookingEnabled      bool     `json:"booking_enabled"`
-	EmergencyNumber     string   `json:"emergency_number"`
-	PrivacyURL          string   `json:"privacy_url"`
-	LogoURL             string   `json:"logo_url,omitempty"`
-	AllowedEmbedOrigins []string `json:"allowed_embed_origins"`
-	ChatwootEnabled     bool     `json:"chatwoot_enabled"`
-	ChatwootBaseURL     string   `json:"chatwoot_base_url,omitempty"`
-	ChatwootInboxID     int      `json:"chatwoot_inbox_id,omitempty"`
-	ClerkEnabled        bool     `json:"clerk_enabled"`
-	ClerkPublishableKey string   `json:"clerk_publishable_key,omitempty"`
+	Name                 string   `json:"name"`
+	Slug                 string   `json:"slug"`
+	BookingEnabled       bool     `json:"booking_enabled"`
+	EmergencyNumber      string   `json:"emergency_number"`
+	PrivacyURL           string   `json:"privacy_url"`
+	ConsentPolicyVersion string   `json:"consent_policy_version"`
+	LogoURL              string   `json:"logo_url,omitempty"`
+	AllowedEmbedOrigins  []string `json:"allowed_embed_origins"`
+	ChatwootEnabled      bool     `json:"chatwoot_enabled"`
+	ChatwootBaseURL      string   `json:"chatwoot_base_url,omitempty"`
+	ChatwootInboxID      int      `json:"chatwoot_inbox_id,omitempty"`
+	ClerkEnabled         bool     `json:"clerk_enabled"`
+	ClerkPublishableKey  string   `json:"clerk_publishable_key,omitempty"`
 }
 
 var emergencyNumberRegex = regexp.MustCompile(`^[0-9+ ]{0,20}$`)
@@ -1403,6 +1430,8 @@ func buildTenantSettingsResponse(tenant Tenant) TenantSettingsResponse {
 		AIReceptionistEnabled: tenant.AIReceptionistEnabled,
 		MarketplaceEnabled:    tenant.MarketplaceEnabled,
 		HandoffKeywords:       tenant.HandoffKeywords,
+		WhatsAppConsentMode:   resolveTenantWhatsAppConsentMode(tenant),
+		ConsentPolicyVersion:  resolveTenantConsentPolicyVersion(tenant),
 	}
 }
 
@@ -1642,6 +1671,20 @@ func updateTenantSettingsHandler(c *fiber.Ctx) error {
 	if req.HandoffKeywords != nil {
 		tenant.HandoffKeywords = strings.TrimSpace(*req.HandoffKeywords)
 	}
+	if req.WhatsAppConsentMode != nil {
+		mode := strings.ToLower(strings.TrimSpace(*req.WhatsAppConsentMode))
+		if mode != "" && mode != "notice" && mode != "explicit" {
+			return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "whatsapp_consent_mode must be 'notice' or 'explicit'")
+		}
+		if mode != "" {
+			tenant.WhatsAppConsentMode = mode
+		}
+	}
+	if req.ConsentPolicyVersion != nil {
+		if pv := strings.TrimSpace(*req.ConsentPolicyVersion); pv != "" {
+			tenant.ConsentPolicyVersion = pv
+		}
+	}
 
 	if err := db.Save(&tenant).Error; err != nil {
 		return sendError(c, fiber.StatusInternalServerError, ErrCodeServerError, "failed to update settings")
@@ -1805,12 +1848,13 @@ func getTenantPublicConfigHandler(c *fiber.Ctx) error {
 	}
 
 	return c.JSON(TenantPublicConfigResponse{
-		Name:                tenant.Name,
-		Slug:                tenant.Slug,
-		BookingEnabled:      bookingEnabled,
-		EmergencyNumber:     emergNum,
-		PrivacyURL:          tenant.PrivacyURL,
-		LogoURL:             tenant.LogoURL,
+		Name:                 tenant.Name,
+		Slug:                 tenant.Slug,
+		BookingEnabled:       bookingEnabled,
+		EmergencyNumber:      emergNum,
+		PrivacyURL:           tenant.PrivacyURL,
+		ConsentPolicyVersion: resolveTenantConsentPolicyVersion(tenant),
+		LogoURL:              tenant.LogoURL,
 		AllowedEmbedOrigins: tenant.GetAllowedEmbedOrigins(),
 		ChatwootEnabled:     tenant.ChatwootEnabled,
 		ChatwootBaseURL:     tenant.ChatwootBaseURL,
