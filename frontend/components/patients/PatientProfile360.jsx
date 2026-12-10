@@ -59,6 +59,8 @@ const PROFILE_TABS = [
   { id: 'visits', label: 'Visits & Clinical Notes', icon: ClipboardList },
 ]
 
+const CLINICAL_TAB_IDS = ['history', 'allergies', 'prescriptions', 'visits']
+
 export default function PatientProfile360({
   tenant,
   patient,
@@ -66,9 +68,23 @@ export default function PatientProfile360({
   onBack,
   onPatientUpdated,
   onBookForPatient,
+  canManagePatient = true,
+  canCreateAppointment = true,
   canViewClinicalRecords = true,
+  canWriteClinicalRecords = canViewClinicalRecords,
+  canWritePrescriptions = canViewClinicalRecords,
 }) {
-  const [activeTab, setActiveTab] = useState('history')
+  const [activeTab, setActiveTab] = useState(canViewClinicalRecords ? 'history' : 'overview')
+  const visibleTabs = useMemo(
+    () => PROFILE_TABS.filter((tab) => canViewClinicalRecords || !CLINICAL_TAB_IDS.includes(tab.id)),
+    [canViewClinicalRecords]
+  )
+
+  useEffect(() => {
+    if (!canViewClinicalRecords && CLINICAL_TAB_IDS.includes(activeTab)) {
+      setActiveTab('overview')
+    }
+  }, [canViewClinicalRecords, activeTab])
   const baseProfile = useMemo(
     () => buildPatientClinicalProfile(patient, appointments),
     [patient, appointments]
@@ -117,7 +133,7 @@ export default function PatientProfile360({
   }, [patient, baseProfile.gender, baseProfile.dob, baseProfile.bloodType, baseProfile.insurance])
 
   useEffect(() => {
-    if (!isPersistedPatient) {
+    if (!isPersistedPatient || !canViewClinicalRecords) {
       setDbRecords({ allergies: null, prescriptions: null, visits: null })
       return
     }
@@ -153,7 +169,7 @@ export default function PatientProfile360({
     return () => {
       cancelled = true
     }
-  }, [tenant, patient?.id, isPersistedPatient])
+  }, [tenant, patient?.id, isPersistedPatient, canViewClinicalRecords])
 
   // Ensure a synthetic patient row is saved cleanly in DB if staff log records for them
   const ensureStoredPatientId = async () => {
@@ -328,33 +344,39 @@ export default function PatientProfile360({
         </button>
 
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setShowEditProfile(true)}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-[#E6E7EB] bg-white px-3.5 py-2 text-xs font-semibold text-[#171923] hover:bg-[#F5F5F0]"
-          >
-            <Edit3 className="h-3.5 w-3.5 text-[#304BFF]" />
-            Edit Demographics
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setActiveTab('allergies')
-              setShowAllergyModal(true)
-            }}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-[#E6E7EB] bg-white px-3.5 py-2 text-xs font-semibold text-[#171923] hover:bg-[#F5F5F0]"
-          >
-            <Plus className="h-3.5 w-3.5 text-[#304BFF]" />
-            Log Reaction
-          </button>
-          <button
-            type="button"
-            onClick={() => onBookForPatient?.(patient)}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-[#304BFF] hover:bg-[#243CE0] px-4 py-2 text-xs font-semibold text-white shadow-sm"
-          >
-            <CalendarPlus className="h-3.5 w-3.5" />
-            Book Appointment
-          </button>
+          {canManagePatient && (
+            <button
+              type="button"
+              onClick={() => setShowEditProfile(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[#E6E7EB] bg-white px-3.5 py-2 text-xs font-semibold text-[#171923] hover:bg-[#F5F5F0]"
+            >
+              <Edit3 className="h-3.5 w-3.5 text-[#304BFF]" />
+              Edit Demographics
+            </button>
+          )}
+          {canViewClinicalRecords && canWriteClinicalRecords && (
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('allergies')
+                setShowAllergyModal(true)
+              }}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[#E6E7EB] bg-white px-3.5 py-2 text-xs font-semibold text-[#171923] hover:bg-[#F5F5F0]"
+            >
+              <Plus className="h-3.5 w-3.5 text-[#304BFF]" />
+              Log Reaction
+            </button>
+          )}
+          {canCreateAppointment && (
+            <button
+              type="button"
+              onClick={() => onBookForPatient?.(patient)}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#304BFF] hover:bg-[#243CE0] px-4 py-2 text-xs font-semibold text-white shadow-sm"
+            >
+              <CalendarPlus className="h-3.5 w-3.5" />
+              Book Appointment
+            </button>
+          )}
         </div>
       </div>
 
@@ -371,7 +393,7 @@ export default function PatientProfile360({
                 <span className="rounded-full bg-[#EEF1FF] px-2.5 py-0.5 text-xs font-bold text-[#304BFF]">
                   {baseProfile.patientCode}
                 </span>
-                {verifiedAllergies.length > 0 && (
+                {canViewClinicalRecords && verifiedAllergies.length > 0 && (
                   <span className="inline-flex items-center gap-1 rounded-full bg-rose-50 border border-rose-200 px-2.5 py-0.5 text-[11px] font-semibold text-rose-700">
                     <AlertTriangle className="h-3 w-3" />
                     {verifiedAllergies.length} Verified Allergies
@@ -412,7 +434,7 @@ export default function PatientProfile360({
 
         {/* Sub-navigation Tabs */}
         <div className="mt-6 flex flex-wrap gap-1.5 border-t border-[#E6E7EB] pt-4">
-          {PROFILE_TABS.map((tab) => {
+          {visibleTabs.map((tab) => {
             const Icon = tab.icon
             const active = activeTab === tab.id
             return (
@@ -440,13 +462,15 @@ export default function PatientProfile360({
           <div className="rounded-2xl border border-[#E6E7EB] bg-white p-5 shadow-card space-y-3">
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-bold text-[#171923]">Demographics &amp; Contact</h3>
-              <button
-                type="button"
-                onClick={() => setShowEditProfile(true)}
-                className="text-xs font-semibold text-[#304BFF] hover:underline"
-              >
-                Edit
-              </button>
+              {canManagePatient && (
+                <button
+                  type="button"
+                  onClick={() => setShowEditProfile(true)}
+                  className="text-xs font-semibold text-[#304BFF] hover:underline"
+                >
+                  Edit
+                </button>
+              )}
             </div>
             <dl className="grid grid-cols-2 gap-3 text-xs">
               <div>
@@ -561,7 +585,7 @@ export default function PatientProfile360({
         </div>
       )}
 
-      {activeTab === 'allergies' && (
+      {canViewClinicalRecords && activeTab === 'allergies' && (
         <div className="space-y-6">
           <div className="flex items-center justify-between">
             <div>
@@ -570,14 +594,16 @@ export default function PatientProfile360({
                 Clinician-verified alerts vs unverified patient-reported sensitivities
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => setShowAllergyModal(true)}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-[#304BFF] hover:bg-[#243CE0] px-3.5 py-2 text-xs font-semibold text-white"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              Log Allergy / Reaction
-            </button>
+            {canWriteClinicalRecords && (
+              <button
+                type="button"
+                onClick={() => setShowAllergyModal(true)}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[#304BFF] hover:bg-[#243CE0] px-3.5 py-2 text-xs font-semibold text-white"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Log Allergy / Reaction
+              </button>
+            )}
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -609,7 +635,7 @@ export default function PatientProfile360({
                       >
                         {alg.severity} Severity
                       </span>
-                      {typeof alg.id === 'number' && (
+                      {canWriteClinicalRecords && typeof alg.id === 'number' && (
                         <button
                           type="button"
                           onClick={() => handleDeleteAllergy(alg)}
@@ -624,13 +650,15 @@ export default function PatientProfile360({
                   <p className="text-xs text-[#707582]">Reaction: {alg.reaction}</p>
                   <div className="flex items-center justify-between text-[11px] text-[#707582] pt-1">
                     <span>{alg.documentedBy} • {alg.recordedAt}</span>
-                    <button
-                      type="button"
-                      onClick={() => handleToggleVerifyAllergy(alg, false)}
-                      className="font-semibold text-[#304BFF] hover:underline"
-                    >
-                      Mark unverified
-                    </button>
+                    {canWriteClinicalRecords && (
+                      <button
+                        type="button"
+                        onClick={() => handleToggleVerifyAllergy(alg, false)}
+                        className="font-semibold text-[#304BFF] hover:underline"
+                      >
+                        Mark unverified
+                      </button>
+                    )}
                   </div>
                 </div>
               ))}
@@ -662,13 +690,15 @@ export default function PatientProfile360({
                     <p className="text-xs text-[#707582]">Reaction: {alg.reaction}</p>
                     <div className="flex items-center justify-between text-[11px] text-[#707582] pt-1">
                       <span>{alg.documentedBy} • {alg.recordedAt}</span>
-                      <button
-                        type="button"
-                        onClick={() => handleToggleVerifyAllergy(alg, true)}
-                        className="font-semibold text-emerald-700 hover:underline"
-                      >
-                        Verify clinically →
-                      </button>
+                      {canWriteClinicalRecords && (
+                        <button
+                          type="button"
+                          onClick={() => handleToggleVerifyAllergy(alg, true)}
+                          className="font-semibold text-emerald-700 hover:underline"
+                        >
+                          Verify clinically →
+                        </button>
+                      )}
                     </div>
                   </div>
                 ))
@@ -678,18 +708,20 @@ export default function PatientProfile360({
         </div>
       )}
 
-      {activeTab === 'prescriptions' && (
+      {canViewClinicalRecords && activeTab === 'prescriptions' && (
         <div className="space-y-4">
           <div className="flex items-center justify-between">
             <h3 className="text-base font-bold text-[#171923]">Active Prescriptions</h3>
-            <button
-              type="button"
-              onClick={() => setShowRxModal(true)}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-[#304BFF] hover:bg-[#243CE0] px-3.5 py-2 text-xs font-semibold text-white"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              Add Prescription
-            </button>
+            {canWritePrescriptions && (
+              <button
+                type="button"
+                onClick={() => setShowRxModal(true)}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[#304BFF] hover:bg-[#243CE0] px-3.5 py-2 text-xs font-semibold text-white"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Add Prescription
+              </button>
+            )}
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {prescriptions.map((rx) => (

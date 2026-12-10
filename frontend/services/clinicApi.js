@@ -187,4 +187,9 @@ export const clinicApi = {
     const res = await api.patch(`/t/${tenant}/admin/users/${userId}/visibility`, payload)
     return res.data
   },
+
+  async dismissClinicalAccessNotice(tenant) {
+    const res = await api.post(`/t/${tenant}/admin/notices/clinical-access/dismiss`, {})
+    return res.data
+  },
 }

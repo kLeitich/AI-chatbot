@@ -17,7 +17,7 @@ import (
 func TestSevenDayTrialEnforcementAndPlatformManagement(t *testing.T) {
 	app, _, _, _, platTok := setupBillingTestApp(t)
 
-	// 1. Register new clinic -> starts in 7-day free trial with 10 signup credits
+	// 1. Register new clinic -> starts in 7-day free trial with 5 signup credits
 	regBody := []byte(`{"company_name":"Kilimani Clinic","admin_email":"founder@kilimani.test","admin_password":"StrongPassword!123"}`)
 	regReq := httptest.NewRequest("POST", "/auth/register", bytes.NewReader(regBody))
 	regReq.Header.Set("Content-Type", "application/json")
@@ -44,6 +44,10 @@ func TestSevenDayTrialEnforcementAndPlatformManagement(t *testing.T) {
 	}
 	if diff := sub.TrialEndsAt.Sub(sub.PeriodStart); diff < 6*24*time.Hour || diff > 8*24*time.Hour {
 		t.Fatalf("expected ~7-day trial duration, got %v", diff)
+	}
+	lotRem, _, netBal, _, _ := ComputeTenantBalanceTx(db, kilimani.ID, time.Now().UTC())
+	if lotRem != SignupGrantCredits || netBal != 5 {
+		t.Fatalf("expected %d (5) signup trial credits, got lotRem=%d netBal=%d", SignupGrantCredits, lotRem, netBal)
 	}
 
 	// Verify active trial allows online booking
@@ -171,5 +175,125 @@ func TestSevenDayTrialEnforcementAndPlatformManagement(t *testing.T) {
 	db.First(&sub, sub.ID)
 	if sub.Status != SubStatusSuspended {
 		t.Fatalf("expected suspended after set_status, got %s", sub.Status)
+	}
+}
+
+func TestTrialEndsImmediatelyWhenFiveCreditsExhaustedBeforeSevenDays(t *testing.T) {
+	app, _, _, _, _ := setupBillingTestApp(t)
+
+	// 1. Register clinic -> 7-day trial + 5 free credits
+	regBody := []byte(`{"company_name":"Westlands Trial Clinic","admin_email":"trial5@westlands.test","admin_password":"StrongPassword!123"}`)
+	regReq := httptest.NewRequest("POST", "/auth/register", bytes.NewReader(regBody))
+	regReq.Header.Set("Content-Type", "application/json")
+	regResp, err := app.Test(regReq, 10000)
+	if err != nil || regResp.StatusCode != http.StatusCreated {
+		t.Fatalf("register failed: err=%v status=%v", err, regResp)
+	}
+	var regOut companyRegisterResponse
+	_ = json.NewDecoder(regResp.Body).Decode(&regOut)
+
+	var tenant Tenant
+	if err := db.Where("slug = ?", regOut.TenantID).First(&tenant).Error; err != nil {
+		t.Fatalf("failed loading tenant: %v", err)
+	}
+	doc := Doctor{
+		TenantID: tenant.ID, Name: "Dr. Five Credits", WorkDays: "Mon,Tue,Wed,Thu,Fri,Sat,Sun",
+		WorkStart: "08:00", WorkEnd: "18:00", SlotMinutes: 30, Active: true,
+	}
+	db.Create(&doc)
+
+	targetDate := nowInAppLocation().Add(48 * time.Hour).Format("2006-01-02")
+	slots := []string{"09:00", "09:30", "10:00", "10:30", "11:00"}
+
+	// Book 4 appointments -> trial remains active with 1 credit remaining
+	for i := 0; i < 4; i++ {
+		appt := Appointment{
+			TenantID: tenant.ID, PatientName: fmt.Sprintf("Trial P%d", i+1), Doctor: doc.Name,
+			Date: targetDate, Time: slots[i], Reason: "checkup", Status: StatusConfirmed,
+		}
+		bErr := db.Transaction(func(tx *gorm.DB) error {
+			_, innerErr := bookSlot(tx, tenant.ID, &appt)
+			return innerErr
+		})
+		if bErr != nil {
+			t.Fatalf("booking %d of 5 failed: %v", i+1, bErr)
+		}
+	}
+
+	var subMid Subscription
+	db.Where("tenant_id = ?", tenant.ID).First(&subMid)
+	if subMid.Status != SubStatusTrialing {
+		t.Fatalf("expected status=trialing while 1 credit remains before 7 days, got %s", subMid.Status)
+	}
+	if allowed, _, _ := CanTenantBookOnline(tenant.ID, time.Now().UTC()); !allowed {
+		t.Fatalf("expected online booking allowed while 1 trial credit remains")
+	}
+
+	// 5th booking consumes last free credit -> trial period MUST end immediately (even though <7 days elapsed)
+	appt5 := Appointment{
+		TenantID: tenant.ID, PatientName: "Trial P5", Doctor: doc.Name,
+		Date: targetDate, Time: slots[4], Reason: "checkup", Status: StatusConfirmed,
+	}
+	bErr5 := db.Transaction(func(tx *gorm.DB) error {
+		_, innerErr := bookSlot(tx, tenant.ID, &appt5)
+		return innerErr
+	})
+	if bErr5 != nil {
+		t.Fatalf("5th booking should succeed using the last trial credit, got %v", bErr5)
+	}
+
+	var subAfter Subscription
+	db.Where("tenant_id = ?", tenant.ID).First(&subAfter)
+	if subAfter.Status != SubStatusSuspended || subAfter.GraceDebt != 0 {
+		t.Fatalf("expected trial to end immediately (status=suspended, grace_debt=0) after 5th credit spent, got %+v", subAfter)
+	}
+
+	// 6th online booking must be blocked (no grace bookings allowed on free trial)
+	allowed6, code6, _ := CanTenantBookOnline(tenant.ID, time.Now().UTC())
+	if allowed6 || code6 != ErrCodeTenantSuspended {
+		t.Fatalf("expected 6th online booking blocked with TENANT_SUSPENDED, got allowed=%v code=%s", allowed6, code6)
+	}
+	appt6 := Appointment{
+		TenantID: tenant.ID, PatientName: "Trial P6 Blocked", Doctor: doc.Name,
+		Date: targetDate, Time: "11:30", Reason: "checkup", Status: StatusConfirmed,
+	}
+	bErr6 := db.Transaction(func(tx *gorm.DB) error {
+		_, innerErr := bookSlot(tx, tenant.ID, &appt6)
+		return innerErr
+	})
+	var ce *InsufficientCreditsError
+	if !errors.As(bErr6, &ce) || ce.Code != ErrCodeTenantSuspended {
+		t.Fatalf("expected 6th bookSlot blocked with TENANT_SUSPENDED, got %v", bErr6)
+	}
+
+	// Billing status reports trial_active=false, trial_expired=true, balance=0
+	billReq := httptest.NewRequest("GET", fmt.Sprintf("/t/%s/admin/billing", tenant.Slug), nil)
+	billReq.Header.Set("Authorization", "Bearer "+regOut.Token)
+	billResp, _ := app.Test(billReq, 10000)
+	if billResp.StatusCode != 200 {
+		t.Fatalf("expected 200 GET /admin/billing, got %d", billResp.StatusCode)
+	}
+	var billData map[string]interface{}
+	_ = json.NewDecoder(billResp.Body).Decode(&billData)
+	if billData["trial_active"] != false || billData["trial_expired"] != true || billData["status"] != SubStatusSuspended {
+		t.Fatalf("expected trial_active=false, trial_expired=true, status=suspended; got %+v", billData)
+	}
+
+	// Dashboard write mutations become read-only (403) while emergency safety chat remains 200
+	docReq := httptest.NewRequest("POST", fmt.Sprintf("/t/%s/admin/doctors", tenant.Slug),
+		strings.NewReader(`{"name":"Dr. Blocked After 5","work_days":"Mon","work_start":"09:00","work_end":"17:00"}`))
+	docReq.Header.Set("Authorization", "Bearer "+regOut.Token)
+	docReq.Header.Set("Content-Type", "application/json")
+	docResp, _ := app.Test(docReq, 10000)
+	if docResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 read-only dashboard after 5 credits exhausted, got %d", docResp.StatusCode)
+	}
+
+	emergReq := httptest.NewRequest("POST", fmt.Sprintf("/t/%s/chat", tenant.Slug),
+		strings.NewReader(`{"message":"severe chest pain"}`))
+	emergReq.Header.Set("Content-Type", "application/json")
+	emergResp, _ := app.Test(emergReq, 10000)
+	if emergResp.StatusCode != 200 {
+		t.Fatalf("expected emergency chat 200 after trial credits exhausted, got %d", emergResp.StatusCode)
 	}
 }

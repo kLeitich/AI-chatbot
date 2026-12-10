@@ -114,6 +114,25 @@ func chatHandler(c *fiber.Ctx) error {
 	// Get conversation history
 	conv := getConversation(convKey)
 
+	// Require explicit consent before the first web scheduling turn (emergency safety bypasses above).
+	if conv.ConsentRecordID == nil {
+		var existingCR ConsentRecord
+		if err := db.Where("tenant_id = ? AND subject_hash = ? AND channel = ?", tenant.ID, hashConsentValue(sessionID), "web").
+			Order("id DESC").First(&existingCR).Error; err == nil {
+			conv.ConsentRecordID = &existingCR.ID
+		} else {
+			if !req.ConsentAccepted {
+				return sendError(c, fiber.StatusBadRequest, ErrCodeConsentRequired, "Please agree to the scheduling and privacy notice before sending your first message.")
+			}
+			cr, crErr := recordWebConsent(tenant, sessionID, req.PolicyVersion, c.IP())
+			if crErr != nil {
+				return sendError(c, fiber.StatusInternalServerError, ErrCodeServerError, "failed to record consent")
+			}
+			conv.ConsentRecordID = &cr.ID
+			setConversation(convKey, conv)
+		}
+	}
+
 	// Seed draft context deterministically on first message only
 	if conv.LastUserMessage == "" && req.Context != nil {
 		if req.Context.DoctorID != nil {
@@ -172,8 +191,9 @@ func chatHandler(c *fiber.Ctx) error {
 				Date:        conv.Draft.Date,
 				Time:        finalTime,
 				Reason:      finalReason,
-				Status:      StatusPending,
-				Source:      conv.Draft.Source,
+				Status:          StatusPending,
+				Source:          conv.Draft.Source,
+				ConsentRecordID: conv.ConsentRecordID,
 			}
 
 			// Validate at confirm time:
@@ -1078,12 +1098,11 @@ type TenantSettingsRequest struct {
 	OnboardingStep      *int      `json:"onboarding_step"`
 
 	// Chatwoot & WhatsApp
-	ChatwootEnabled       *bool   `json:"chatwoot_enabled"`
-	ChatwootBaseURL       *string `json:"chatwoot_base_url"`
-	ChatwootAPIToken      *string `json:"chatwoot_api_token"`
-	ChatwootAccountID     *int    `json:"chatwoot_account_id"`
-	ChatwootInboxID       *int    `json:"chatwoot_inbox_id"`
-	ChatwootWebhookSecret *string `json:"chatwoot_webhook_secret"`
+	ChatwootEnabled   *bool   `json:"chatwoot_enabled"`
+	ChatwootBaseURL   *string `json:"chatwoot_base_url"`
+	ChatwootAPIToken  *string `json:"chatwoot_api_token"`
+	ChatwootAccountID *int    `json:"chatwoot_account_id"`
+	ChatwootInboxID   *int    `json:"chatwoot_inbox_id"`
 
 	// Google Calendar
 	GoogleCalendarEnabled *bool   `json:"google_calendar_enabled"`
@@ -1096,6 +1115,10 @@ type TenantSettingsRequest struct {
 	ClerkEnabled        *bool   `json:"clerk_enabled"`
 	ClerkPublishableKey *string `json:"clerk_publishable_key"`
 	ClerkSecretKey      *string `json:"clerk_secret_key"`
+
+	// Consent preferences
+	WhatsAppConsentMode  *string `json:"whatsapp_consent_mode"`
+	ConsentPolicyVersion *string `json:"consent_policy_version"`
 
 	// Provider Profile & Omnichannel AI Preferences
 	ProviderType          *string `json:"provider_type"`
@@ -1125,25 +1148,37 @@ type TenantSettingsResponse struct {
 	OnboardingStep      int      `json:"onboarding_step"`
 
 	// Chatwoot & WhatsApp
-	ChatwootEnabled       bool   `json:"chatwoot_enabled"`
-	ChatwootBaseURL       string `json:"chatwoot_base_url,omitempty"`
-	ChatwootAPIToken      string `json:"chatwoot_api_token,omitempty"`
-	ChatwootAccountID     int    `json:"chatwoot_account_id,omitempty"`
-	ChatwootInboxID       int    `json:"chatwoot_inbox_id,omitempty"`
-	ChatwootWebhookSecret string `json:"chatwoot_webhook_secret,omitempty"`
+	ChatwootEnabled                bool       `json:"chatwoot_enabled"`
+	ChatwootBaseURL                string     `json:"chatwoot_base_url,omitempty"`
+	ChatwootAPITokenConfigured     bool       `json:"chatwoot_api_token_configured"`
+	ChatwootAPITokenMasked         string     `json:"chatwoot_api_token_masked,omitempty"`
+	ChatwootAccountID              int        `json:"chatwoot_account_id,omitempty"`
+	ChatwootInboxID                int        `json:"chatwoot_inbox_id,omitempty"`
+	ChatwootWebhookConfigured      bool       `json:"chatwoot_webhook_configured"`
+	ChatwootWebhookSecretMasked    string     `json:"chatwoot_webhook_secret_masked,omitempty"`
+	ChatwootWebhookTokenMasked     string     `json:"chatwoot_webhook_token_masked,omitempty"`
+	ChatwootWebhookPrevExpiresAt   *time.Time `json:"chatwoot_webhook_prev_expires_at,omitempty"`
+	ChatwootWebhookEnforcement     string     `json:"chatwoot_webhook_enforcement"`
+	ChatwootWebhookNotSecured      bool       `json:"chatwoot_webhook_not_secured"`
+	ChatwootUnsignedLast24h        int64      `json:"chatwoot_unsigned_last_24h"`
+	ChatwootLastUnsignedAt         *time.Time `json:"chatwoot_last_unsigned_at,omitempty"`
+	RevealedChatwootWebhookSecret  string     `json:"revealed_chatwoot_webhook_secret,omitempty"`
+	RevealedChatwootWebhookToken   string     `json:"revealed_chatwoot_webhook_token,omitempty"`
 
 	// Google Calendar
-	GoogleCalendarEnabled bool   `json:"google_calendar_enabled"`
-	GoogleCalendarID      string `json:"google_calendar_id,omitempty"`
-	GoogleConnectedEmail  string `json:"google_connected_email,omitempty"`
-	GoogleCalendarToken   string `json:"google_calendar_token,omitempty"`
-	GoogleClientID        string `json:"google_client_id,omitempty"`
-	GoogleClientSecret    string `json:"google_client_secret,omitempty"`
+	GoogleCalendarEnabled       bool   `json:"google_calendar_enabled"`
+	GoogleCalendarID            string `json:"google_calendar_id,omitempty"`
+	GoogleConnectedEmail        string `json:"google_connected_email,omitempty"`
+	GoogleCalendarTokenMasked   string `json:"google_calendar_token_masked,omitempty"`
+	GoogleClientID              string `json:"google_client_id,omitempty"`
+	GoogleClientSecretMasked    string `json:"google_client_secret_masked,omitempty"`
+	GoogleClientSecretConfigured bool  `json:"google_client_secret_configured"`
 
 	// Clerk SSO
-	ClerkEnabled        bool   `json:"clerk_enabled"`
-	ClerkPublishableKey string `json:"clerk_publishable_key,omitempty"`
-	ClerkSecretKey      string `json:"clerk_secret_key,omitempty"`
+	ClerkEnabled             bool   `json:"clerk_enabled"`
+	ClerkPublishableKey      string `json:"clerk_publishable_key,omitempty"`
+	ClerkSecretKeyMasked     string `json:"clerk_secret_key_masked,omitempty"`
+	ClerkSecretKeyConfigured bool   `json:"clerk_secret_key_configured"`
 
 	// Provider Profile & Omnichannel AI Preferences
 	ProviderType          string `json:"provider_type,omitempty"`
@@ -1159,21 +1194,24 @@ type TenantSettingsResponse struct {
 	AIReceptionistEnabled bool   `json:"ai_receptionist_enabled"`
 	MarketplaceEnabled    bool   `json:"marketplace_enabled"`
 	HandoffKeywords       string `json:"handoff_keywords,omitempty"`
+	WhatsAppConsentMode   string `json:"whatsapp_consent_mode"`
+	ConsentPolicyVersion  string `json:"consent_policy_version"`
 }
 
 type TenantPublicConfigResponse struct {
-	Name                string   `json:"name"`
-	Slug                string   `json:"slug"`
-	BookingEnabled      bool     `json:"booking_enabled"`
-	EmergencyNumber     string   `json:"emergency_number"`
-	PrivacyURL          string   `json:"privacy_url"`
-	LogoURL             string   `json:"logo_url,omitempty"`
-	AllowedEmbedOrigins []string `json:"allowed_embed_origins"`
-	ChatwootEnabled     bool     `json:"chatwoot_enabled"`
-	ChatwootBaseURL     string   `json:"chatwoot_base_url,omitempty"`
-	ChatwootInboxID     int      `json:"chatwoot_inbox_id,omitempty"`
-	ClerkEnabled        bool     `json:"clerk_enabled"`
-	ClerkPublishableKey string   `json:"clerk_publishable_key,omitempty"`
+	Name                 string   `json:"name"`
+	Slug                 string   `json:"slug"`
+	BookingEnabled       bool     `json:"booking_enabled"`
+	EmergencyNumber      string   `json:"emergency_number"`
+	PrivacyURL           string   `json:"privacy_url"`
+	ConsentPolicyVersion string   `json:"consent_policy_version"`
+	LogoURL              string   `json:"logo_url,omitempty"`
+	AllowedEmbedOrigins  []string `json:"allowed_embed_origins"`
+	ChatwootEnabled      bool     `json:"chatwoot_enabled"`
+	ChatwootBaseURL      string   `json:"chatwoot_base_url,omitempty"`
+	ChatwootInboxID      int      `json:"chatwoot_inbox_id,omitempty"`
+	ClerkEnabled         bool     `json:"clerk_enabled"`
+	ClerkPublishableKey  string   `json:"clerk_publishable_key,omitempty"`
 }
 
 var emergencyNumberRegex = regexp.MustCompile(`^[0-9+ ]{0,20}$`)
@@ -1333,6 +1371,13 @@ func buildTenantSettingsResponse(tenant Tenant) TenantSettingsResponse {
 	if step < 1 {
 		step = 1
 	}
+	now := chatwootNowFunc().UTC()
+	unsigned24h := countTenantUnsignedLast24h(tenant.ID, now)
+	var prevExp *time.Time
+	if tenant.ChatwootWebhookPrevExpiresAt != nil && now.Before(*tenant.ChatwootWebhookPrevExpiresAt) {
+		tCopy := *tenant.ChatwootWebhookPrevExpiresAt
+		prevExp = &tCopy
+	}
 	return TenantSettingsResponse{
 		Name:                tenant.Name,
 		Slug:                tenant.Slug,
@@ -1344,23 +1389,33 @@ func buildTenantSettingsResponse(tenant Tenant) TenantSettingsResponse {
 		OnboardingCompleted: tenant.OnboardingCompleted,
 		OnboardingStep:      step,
 
-		ChatwootEnabled:       tenant.ChatwootEnabled,
-		ChatwootBaseURL:       tenant.ChatwootBaseURL,
-		ChatwootAPIToken:      tenant.ChatwootAPIToken,
-		ChatwootAccountID:     tenant.ChatwootAccountID,
-		ChatwootInboxID:       tenant.ChatwootInboxID,
-		ChatwootWebhookSecret: tenant.ChatwootWebhookSecret,
+		ChatwootEnabled:              tenant.ChatwootEnabled,
+		ChatwootBaseURL:              tenant.ChatwootBaseURL,
+		ChatwootAPITokenConfigured:   strings.TrimSpace(decryptSecretOrPlaintext(tenant.ChatwootAPIToken)) != "",
+		ChatwootAPITokenMasked:       maskSecretLast4(tenant.ChatwootAPIToken),
+		ChatwootAccountID:            tenant.ChatwootAccountID,
+		ChatwootInboxID:              tenant.ChatwootInboxID,
+		ChatwootWebhookConfigured:    strings.TrimSpace(decryptSecretOrPlaintext(tenant.ChatwootWebhookSecret)) != "",
+		ChatwootWebhookSecretMasked:  maskSecretLast4(tenant.ChatwootWebhookSecret),
+		ChatwootWebhookTokenMasked:   maskSecretLast4(tenant.ChatwootWebhookToken),
+		ChatwootWebhookPrevExpiresAt: prevExp,
+		ChatwootWebhookEnforcement:   resolveChatwootEnforcementMode(tenant),
+		ChatwootWebhookNotSecured:    isTenantChatwootWebhookNotSecured(tenant, unsigned24h),
+		ChatwootUnsignedLast24h:      unsigned24h,
+		ChatwootLastUnsignedAt:       tenant.ChatwootLastUnsignedAt,
 
-		GoogleCalendarEnabled: tenant.GoogleCalendarEnabled,
-		GoogleCalendarID:      tenant.GoogleCalendarID,
-		GoogleConnectedEmail:  tenant.GoogleConnectedEmail,
-		GoogleCalendarToken:   tenant.GoogleCalendarToken,
-		GoogleClientID:        tenant.GoogleClientID,
-		GoogleClientSecret:    tenant.GoogleClientSecret,
+		GoogleCalendarEnabled:        tenant.GoogleCalendarEnabled,
+		GoogleCalendarID:             tenant.GoogleCalendarID,
+		GoogleConnectedEmail:         tenant.GoogleConnectedEmail,
+		GoogleCalendarTokenMasked:    maskSecretLast4(tenant.GoogleCalendarToken),
+		GoogleClientID:               tenant.GoogleClientID,
+		GoogleClientSecretMasked:     maskSecretLast4(tenant.GoogleClientSecret),
+		GoogleClientSecretConfigured: strings.TrimSpace(decryptSecretOrPlaintext(tenant.GoogleClientSecret)) != "",
 
-		ClerkEnabled:        tenant.ClerkEnabled,
-		ClerkPublishableKey: tenant.ClerkPublishableKey,
-		ClerkSecretKey:      tenant.ClerkSecretKey,
+		ClerkEnabled:             tenant.ClerkEnabled,
+		ClerkPublishableKey:      tenant.ClerkPublishableKey,
+		ClerkSecretKeyMasked:     maskSecretLast4(tenant.ClerkSecretKey),
+		ClerkSecretKeyConfigured: strings.TrimSpace(decryptSecretOrPlaintext(tenant.ClerkSecretKey)) != "",
 
 		ProviderType:          tenant.ProviderType,
 		Description:           tenant.Description,
@@ -1375,6 +1430,8 @@ func buildTenantSettingsResponse(tenant Tenant) TenantSettingsResponse {
 		AIReceptionistEnabled: tenant.AIReceptionistEnabled,
 		MarketplaceEnabled:    tenant.MarketplaceEnabled,
 		HandoffKeywords:       tenant.HandoffKeywords,
+		WhatsAppConsentMode:   resolveTenantWhatsAppConsentMode(tenant),
+		ConsentPolicyVersion:  resolveTenantConsentPolicyVersion(tenant),
 	}
 }
 
@@ -1491,7 +1548,14 @@ func updateTenantSettingsHandler(c *fiber.Ctx) error {
 		tenant.ChatwootBaseURL = strings.TrimSpace(*req.ChatwootBaseURL)
 	}
 	if req.ChatwootAPIToken != nil {
-		tenant.ChatwootAPIToken = strings.TrimSpace(*req.ChatwootAPIToken)
+		trimmedTok := strings.TrimSpace(*req.ChatwootAPIToken)
+		if trimmedTok != "" && !strings.HasPrefix(trimmedTok, "••••") {
+			enc, encErr := encryptSecretStrict(trimmedTok)
+			if encErr != nil {
+				return sendError(c, fiber.StatusInternalServerError, ErrCodeServerError, "failed to encrypt integration credential")
+			}
+			tenant.ChatwootAPIToken = enc
+		}
 	}
 	if req.ChatwootAccountID != nil {
 		tenant.ChatwootAccountID = *req.ChatwootAccountID
@@ -1499,8 +1563,19 @@ func updateTenantSettingsHandler(c *fiber.Ctx) error {
 	if req.ChatwootInboxID != nil {
 		tenant.ChatwootInboxID = *req.ChatwootInboxID
 	}
-	if req.ChatwootWebhookSecret != nil {
-		tenant.ChatwootWebhookSecret = strings.TrimSpace(*req.ChatwootWebhookSecret)
+
+	var revealedSec, revealedTok string
+	whatsappSetupRequested := tenant.ChatwootEnabled ||
+		strings.TrimSpace(tenant.ChatwootAPIToken) != "" ||
+		tenant.ChatwootAccountID > 0 ||
+		tenant.ChatwootInboxID > 0
+	if whatsappSetupRequested && (strings.TrimSpace(tenant.ChatwootWebhookSecret) == "" || strings.TrimSpace(tenant.ChatwootWebhookToken) == "") {
+		sec, tok, _, sErr := ensureTenantChatwootSecrets(&tenant, false)
+		if sErr != nil {
+			return sendError(c, fiber.StatusInternalServerError, ErrCodeServerError, "failed to generate webhook secret")
+		}
+		revealedSec = sec
+		revealedTok = tok
 	}
 
 	// Google Calendar settings
@@ -1511,13 +1586,27 @@ func updateTenantSettingsHandler(c *fiber.Ctx) error {
 		tenant.GoogleCalendarID = strings.TrimSpace(*req.GoogleCalendarID)
 	}
 	if req.GoogleCalendarToken != nil {
-		tenant.GoogleCalendarToken = strings.TrimSpace(*req.GoogleCalendarToken)
+		trimmedTok := strings.TrimSpace(*req.GoogleCalendarToken)
+		if trimmedTok != "" && !strings.HasPrefix(trimmedTok, "••••") {
+			enc, encErr := encryptSecretStrict(trimmedTok)
+			if encErr != nil {
+				return sendError(c, fiber.StatusInternalServerError, ErrCodeServerError, "failed to encrypt integration credential")
+			}
+			tenant.GoogleCalendarToken = enc
+		}
 	}
 	if req.GoogleClientID != nil {
 		tenant.GoogleClientID = strings.TrimSpace(*req.GoogleClientID)
 	}
 	if req.GoogleClientSecret != nil {
-		tenant.GoogleClientSecret = strings.TrimSpace(*req.GoogleClientSecret)
+		trimmedSec := strings.TrimSpace(*req.GoogleClientSecret)
+		if trimmedSec != "" && !strings.HasPrefix(trimmedSec, "••••") {
+			enc, encErr := encryptSecretStrict(trimmedSec)
+			if encErr != nil {
+				return sendError(c, fiber.StatusInternalServerError, ErrCodeServerError, "failed to encrypt integration credential")
+			}
+			tenant.GoogleClientSecret = enc
+		}
 	}
 
 	// Clerk SSO settings
@@ -1528,7 +1617,14 @@ func updateTenantSettingsHandler(c *fiber.Ctx) error {
 		tenant.ClerkPublishableKey = strings.TrimSpace(*req.ClerkPublishableKey)
 	}
 	if req.ClerkSecretKey != nil {
-		tenant.ClerkSecretKey = strings.TrimSpace(*req.ClerkSecretKey)
+		trimmedKey := strings.TrimSpace(*req.ClerkSecretKey)
+		if trimmedKey != "" && !strings.HasPrefix(trimmedKey, "••••") {
+			enc, encErr := encryptSecretStrict(trimmedKey)
+			if encErr != nil {
+				return sendError(c, fiber.StatusInternalServerError, ErrCodeServerError, "failed to encrypt integration credential")
+			}
+			tenant.ClerkSecretKey = enc
+		}
 	}
 
 	// Provider Profile & Omnichannel AI settings
@@ -1575,6 +1671,20 @@ func updateTenantSettingsHandler(c *fiber.Ctx) error {
 	if req.HandoffKeywords != nil {
 		tenant.HandoffKeywords = strings.TrimSpace(*req.HandoffKeywords)
 	}
+	if req.WhatsAppConsentMode != nil {
+		mode := strings.ToLower(strings.TrimSpace(*req.WhatsAppConsentMode))
+		if mode != "" && mode != "notice" && mode != "explicit" {
+			return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "whatsapp_consent_mode must be 'notice' or 'explicit'")
+		}
+		if mode != "" {
+			tenant.WhatsAppConsentMode = mode
+		}
+	}
+	if req.ConsentPolicyVersion != nil {
+		if pv := strings.TrimSpace(*req.ConsentPolicyVersion); pv != "" {
+			tenant.ConsentPolicyVersion = pv
+		}
+	}
 
 	if err := db.Save(&tenant).Error; err != nil {
 		return sendError(c, fiber.StatusInternalServerError, ErrCodeServerError, "failed to update settings")
@@ -1584,7 +1694,35 @@ func updateTenantSettingsHandler(c *fiber.Ctx) error {
 	role, _ := c.Locals("role").(string)
 	recordAuditLog(userID, role, tenant.ID, "update", "settings", tenant.ID, c.IP())
 
-	return c.JSON(buildTenantSettingsResponse(tenant))
+	resp := buildTenantSettingsResponse(tenant)
+	resp.RevealedChatwootWebhookSecret = revealedSec
+	resp.RevealedChatwootWebhookToken = revealedTok
+	return c.JSON(resp)
+}
+
+func regenerateChatwootWebhookSecretHandler(c *fiber.Ctx) error {
+	tenantSlug := c.Params("tenant")
+	var tenant Tenant
+	if err := db.Where("slug = ?", tenantSlug).First(&tenant).Error; err != nil {
+		return sendError(c, fiber.StatusNotFound, ErrCodeNotFound, "tenant not found")
+	}
+
+	sec, tok, _, err := ensureTenantChatwootSecrets(&tenant, true)
+	if err != nil {
+		return sendError(c, fiber.StatusInternalServerError, ErrCodeServerError, "failed to rotate webhook secret")
+	}
+	if err := db.Save(&tenant).Error; err != nil {
+		return sendError(c, fiber.StatusInternalServerError, ErrCodeServerError, "failed to save rotated webhook secret")
+	}
+
+	userID, _ := c.Locals("user_id").(uint)
+	role, _ := c.Locals("role").(string)
+	recordAuditLog(userID, role, tenant.ID, "rotate_webhook_secret", "chatwoot_webhook", tenant.ID, c.IP())
+
+	resp := buildTenantSettingsResponse(tenant)
+	resp.RevealedChatwootWebhookSecret = sec
+	resp.RevealedChatwootWebhookToken = tok
+	return c.JSON(resp)
 }
 
 // Branch management handlers for multi-location providers
@@ -1710,12 +1848,13 @@ func getTenantPublicConfigHandler(c *fiber.Ctx) error {
 	}
 
 	return c.JSON(TenantPublicConfigResponse{
-		Name:                tenant.Name,
-		Slug:                tenant.Slug,
-		BookingEnabled:      bookingEnabled,
-		EmergencyNumber:     emergNum,
-		PrivacyURL:          tenant.PrivacyURL,
-		LogoURL:             tenant.LogoURL,
+		Name:                 tenant.Name,
+		Slug:                 tenant.Slug,
+		BookingEnabled:       bookingEnabled,
+		EmergencyNumber:      emergNum,
+		PrivacyURL:           tenant.PrivacyURL,
+		ConsentPolicyVersion: resolveTenantConsentPolicyVersion(tenant),
+		LogoURL:              tenant.LogoURL,
 		AllowedEmbedOrigins: tenant.GetAllowedEmbedOrigins(),
 		ChatwootEnabled:     tenant.ChatwootEnabled,
 		ChatwootBaseURL:     tenant.ChatwootBaseURL,
@@ -1741,13 +1880,13 @@ func buildOnboardingStatusPayload(tenant Tenant) fiber.Map {
 	whatsappReady := tenant.ChatwootEnabled && strings.TrimSpace(tenant.ChatwootAPIToken) != "" && tenant.ChatwootInboxID > 0
 
 	now := time.Now().UTC()
-	sub, _ := EnsureTenantSubscriptionTx(db, tenant.ID)
+	lotRem, _, _, sub, _ := ComputeTenantBalanceTx(db, tenant.ID, now)
+	trialEnded := isFreeTrialExpired(sub, lotRem, now)
 	trialDaysRemaining := 0
-	if sub.TrialEndsAt != nil && sub.TrialEndsAt.After(now) {
+	if !trialEnded && sub.TrialEndsAt != nil && sub.TrialEndsAt.After(now) {
 		trialDaysRemaining = int(sub.TrialEndsAt.Sub(now).Hours()/24) + 1
 	}
-	subReady := sub.Status == SubStatusActive ||
-		(sub.Status == SubStatusTrialing && (sub.TrialEndsAt == nil || !now.After(*sub.TrialEndsAt)))
+	subReady := sub.Status == SubStatusActive || (sub.Status == SubStatusTrialing && !trialEnded)
 
 	step := tenant.OnboardingStep
 	if step < 1 {

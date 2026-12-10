@@ -6,6 +6,7 @@ import AdminDashboard from '../components/AdminDashboard'
 import AppointmentTable from '../components/AppointmentTable'
 import Calendar from '../components/Calendar'
 import TeamManagement from '../components/TeamManagement'
+import PatientProfile360 from '../components/patients/PatientProfile360'
 import api from '../lib/api'
 
 vi.mock('next/navigation', () => ({
@@ -383,5 +384,117 @@ describe('Permission Matrix and View Guards', () => {
         })
       )
     })
+  })
+
+  it('hides clinical sidebar tabs without clinical permissions and renders one-time migration notice for tenant_admin', async () => {
+    // 1. Staff with appointments.view ONLY does not see Patient Flow, Patients, or Visits & Medical Records
+    api.get.mockImplementation((url) => {
+      if (url.includes('/me')) {
+        return Promise.resolve({
+          data: {
+            id: 5,
+            role: 'staff',
+            permissions: ['appointments.view', 'doctors.view'],
+          },
+        })
+      }
+      if (url.includes('/appointments')) {
+        return Promise.resolve({ data: sampleAppointments })
+      }
+      return Promise.resolve({ data: [] })
+    })
+
+    const { unmount } = render(
+      <PermissionProvider tenant="default">
+        <AdminDashboard tenant="default" />
+      </PermissionProvider>
+    )
+
+    await screen.findByText('Jane Doe')
+    expect(screen.queryByTestId('sidebar-flow')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('sidebar-patients')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('sidebar-records')).not.toBeInTheDocument()
+    unmount()
+
+    // 2. Tenant admin sees clinical migration notice banner and can dismiss it
+    api.post.mockResolvedValueOnce({ data: { dismissed: true } })
+    api.get.mockImplementation((url) => {
+      if (url.includes('/me')) {
+        return Promise.resolve({
+          data: {
+            id: 10,
+            role: 'tenant_admin',
+            permissions: [],
+            clinical_migration_lost_users: [
+              { id: 21, email: 'frontdesk@clinic.test', full_name: 'Front Desk' },
+            ],
+            clinical_migration_dismissed: false,
+          },
+        })
+      }
+      if (url.includes('/appointments')) {
+        return Promise.resolve({ data: sampleAppointments })
+      }
+      return Promise.resolve({ data: [] })
+    })
+
+    render(
+      <PermissionProvider tenant="default">
+        <AdminDashboard tenant="default" />
+      </PermissionProvider>
+    )
+
+    const notice = await screen.findByTestId('clinical-access-migration-notice')
+    expect(notice).toHaveTextContent('frontdesk@clinic.test')
+    fireEvent.click(screen.getByRole('button', { name: /Dismiss Notice/i }))
+    await waitFor(() => {
+      expect(api.post).toHaveBeenCalledWith('/t/default/admin/notices/clinical-access/dismiss', {})
+    })
+  })
+
+  it('shows Clinical permission group and clinician preset in TeamManagement', async () => {
+    api.get.mockImplementation((url) => {
+      if (url.includes('/admin/users')) {
+        return Promise.resolve({
+          data: [
+            {
+              id: 31,
+              email: 'nurse@clinic.test',
+              role: 'staff',
+              status: 'active',
+              permissions: ['patients.view'],
+            },
+          ],
+        })
+      }
+      return Promise.resolve({ data: [] })
+    })
+
+    render(<TeamManagement tenant="default" />)
+    await screen.findByText('nurse@clinic.test')
+
+    fireEvent.click(screen.getByRole('button', { name: /Edit Permissions/i }))
+    expect(await screen.findByTestId('permission-group-clinical')).toHaveTextContent('Clinical')
+    expect(screen.getByTestId('permission-group-clinical')).toHaveTextContent('prescriptions.write')
+    expect(screen.getByRole('option', { name: /^Clinician \(/i })).toBeInTheDocument()
+  })
+
+  it('hides clinical sub-tabs in PatientProfile360 without records.view permission', () => {
+    render(
+      <PatientProfile360
+        tenant="default"
+        patient={{ id: 1, name: 'Amara Okafor', phone: '+254712000111' }}
+        canManagePatient={true}
+        canViewClinicalRecords={false}
+        canWriteClinicalRecords={false}
+        canWritePrescriptions={false}
+      />
+    )
+    expect(screen.getByText('Personal Information')).toBeInTheDocument()
+    expect(screen.getByText('Appointment History')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Medical History/i })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Allergies/i })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Prescriptions/i })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Visits & Clinical Notes/i })).not.toBeInTheDocument()
   })
 })

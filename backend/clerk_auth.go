@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/rsa"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -16,9 +17,37 @@ import (
 	"time"
 
 	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v2/middleware/limiter"
 	"github.com/golang-jwt/jwt/v5"
 	"gorm.io/gorm"
 )
+
+var (
+	errClerkPlatformAdminRejected  = errors.New("clerk sign-in is disabled for platform administrator accounts")
+	errClerkUnverifiedEmail        = errors.New("primary email address in Clerk is not verified")
+	errClerkLinkVerificationFailed = errors.New("account link verification failed: valid password or invite token is required")
+)
+
+type ClerkLinkOptions struct {
+	RequireLinkConfirmation bool
+	ConfirmLink             bool
+	LinkPassword            string
+	InviteToken             string
+	ClientIP                string
+}
+
+func newClerkSyncRateLimiter() fiber.Handler {
+	return limiter.New(limiter.Config{
+		Max:        10,
+		Expiration: 1 * time.Minute,
+		KeyGenerator: func(c *fiber.Ctx) string {
+			return c.IP()
+		},
+		LimitReached: func(c *fiber.Ctx) error {
+			return fiber.NewError(fiber.StatusTooManyRequests, "Too many requests. Please wait a minute.")
+		},
+	})
+}
 
 type ClerkJWKS struct {
 	Keys []ClerkJSONWebKey `json:"keys"`
@@ -88,45 +117,99 @@ func createUniqueTenantSlug(baseName string) string {
 	}
 }
 
+func resolveClerkFrontendAPI(tenant Tenant) string {
+	frontendAPI := strings.Trim(strings.TrimSpace(os.Getenv("CLERK_FRONTEND_API")), "\"'")
+	if frontendAPI == "" {
+		pubKeyToUse := tenant.ClerkPublishableKey
+		if pubKeyToUse == "" {
+			pubKeyToUse = os.Getenv("CLERK_PUBLISHABLE_KEY")
+		}
+		if pubKeyToUse == "" {
+			pubKeyToUse = os.Getenv("NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY")
+		}
+		if pubKeyToUse != "" {
+			parts := strings.Split(pubKeyToUse, "_")
+			if len(parts) >= 3 {
+				decoded, err := base64.RawURLEncoding.DecodeString(parts[2])
+				if err != nil {
+					decoded, _ = base64.RawStdEncoding.DecodeString(parts[2])
+				}
+				if len(decoded) > 0 {
+					frontendAPI = strings.TrimSuffix(string(decoded), "$")
+				}
+			}
+		}
+	}
+	if frontendAPI != "" && !strings.HasPrefix(frontendAPI, "http") {
+		frontendAPI = "https://" + frontendAPI
+	}
+	return strings.TrimRight(frontendAPI, "/")
+}
+
+func resolveExpectedClerkIssuer(tenant Tenant) string {
+	if envIss := strings.TrimRight(strings.Trim(strings.TrimSpace(os.Getenv("CLERK_ISSUER")), "\"'"), "/"); envIss != "" {
+		return envIss
+	}
+	return resolveClerkFrontendAPI(tenant)
+}
+
+func resolveAllowedClerkOrigins() []string {
+	var origins []string
+	rawClerkAllowed := os.Getenv("CLERK_ALLOWED_ORIGINS")
+	if strings.TrimSpace(rawClerkAllowed) != "" {
+		for _, item := range strings.Split(rawClerkAllowed, ",") {
+			if trimmed := strings.TrimRight(strings.TrimSpace(item), "/"); trimmed != "" {
+				origins = append(origins, trimmed)
+			}
+		}
+		return origins
+	}
+	for _, envName := range []string{"CORS_ALLOWED_ORIGINS", "FRONTEND_URL", "ALLOWED_ORIGINS"} {
+		for _, item := range strings.Split(os.Getenv(envName), ",") {
+			if trimmed := strings.TrimRight(strings.TrimSpace(item), "/"); trimmed != "" {
+				origins = append(origins, trimmed)
+			}
+		}
+	}
+	if len(origins) == 0 && !strings.EqualFold(getEnv("APP_ENV", "development"), "production") {
+		origins = append(origins, "http://localhost:3000", "http://127.0.0.1:3000")
+	}
+	return origins
+}
+
+func isAllowedClerkAZP(azp string) bool {
+	trimmed := strings.TrimRight(strings.TrimSpace(azp), "/")
+	if trimmed == "" {
+		return false
+	}
+	allowed := resolveAllowedClerkOrigins()
+	if strings.TrimSpace(os.Getenv("CLERK_ALLOWED_ORIGINS")) != "" {
+		for _, candidate := range allowed {
+			if strings.EqualFold(trimmed, candidate) {
+				return true
+			}
+		}
+		return false
+	}
+	return isAllowedCORSOrigin(trimmed, allowed)
+}
+
 // fetchClerkJWKS retrieves and caches RSA public keys from Clerk's JWKS endpoint
 func fetchClerkPublicKey(kid string, tenant Tenant) (*rsa.PublicKey, error) {
 	// Determine Clerk JWKS URL
 	jwksURL := os.Getenv("CLERK_JWKS_URL")
 	if jwksURL == "" {
-		frontendAPI := os.Getenv("CLERK_FRONTEND_API")
-		if frontendAPI == "" {
-			pubKeyToUse := tenant.ClerkPublishableKey
-			if pubKeyToUse == "" {
-				pubKeyToUse = os.Getenv("CLERK_PUBLISHABLE_KEY")
-			}
-			if pubKeyToUse == "" {
-				pubKeyToUse = os.Getenv("NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY")
-			}
-			if pubKeyToUse != "" {
-				parts := strings.Split(pubKeyToUse, "_")
-				if len(parts) >= 3 {
-					decoded, err := base64.RawURLEncoding.DecodeString(parts[2])
-					if err != nil {
-						decoded, _ = base64.RawStdEncoding.DecodeString(parts[2])
-					}
-					if len(decoded) > 0 {
-						frontendAPI = strings.TrimSuffix(string(decoded), "$")
-					}
-				}
-			}
-		}
-		if frontendAPI != "" {
-			if !strings.HasPrefix(frontendAPI, "http") {
-				frontendAPI = "https://" + frontendAPI
-			}
-			jwksURL = fmt.Sprintf("%s/.well-known/jwks.json", strings.TrimRight(frontendAPI, "/"))
+		if frontendAPI := resolveClerkFrontendAPI(tenant); frontendAPI != "" {
+			jwksURL = fmt.Sprintf("%s/.well-known/jwks.json", frontendAPI)
 		}
 	}
 
+	backendJWKSURL := fmt.Sprintf("%s/v1/jwks", strings.TrimRight(clerkAPIBaseURL, "/"))
+	explicitJWKSURL := strings.TrimSpace(os.Getenv("CLERK_JWKS_URL"))
 	if jwksURL == "" {
 		secretKey := resolveClerkSecretKey(tenant)
 		if secretKey != "" {
-			jwksURL = "https://api.clerk.com/v1/jwks"
+			jwksURL = backendJWKSURL
 		}
 	}
 
@@ -172,16 +255,16 @@ func fetchClerkPublicKey(kid string, tenant Tenant) (*rsa.PublicKey, error) {
 
 	secretKey := resolveClerkSecretKey(tenant)
 	var bearerForPrimary string
-	if strings.HasPrefix(jwksURL, "https://api.clerk.com/") {
+	if jwksURL == backendJWKSURL || strings.HasPrefix(jwksURL, "https://api.clerk.com/") {
 		bearerForPrimary = secretKey
 	}
 
 	jwks, err := fetchFromURL(jwksURL, bearerForPrimary)
-	if err != nil && jwksURL != "https://api.clerk.com/v1/jwks" && secretKey != "" {
+	if err != nil && explicitJWKSURL == "" && jwksURL != backendJWKSURL && secretKey != "" {
 		// Fallback to Clerk Backend API JWKS when frontend domain is unreachable or unverified
-		if fallbackJWKS, fbErr := fetchFromURL("https://api.clerk.com/v1/jwks", secretKey); fbErr == nil {
+		if fallbackJWKS, fbErr := fetchFromURL(backendJWKSURL, secretKey); fbErr == nil {
 			jwks = fallbackJWKS
-			jwksURL = "https://api.clerk.com/v1/jwks"
+			jwksURL = backendJWKSURL
 			cacheKey = fmt.Sprintf("%s:%s", jwksURL, kid)
 			err = nil
 		}
@@ -211,7 +294,7 @@ func fetchClerkPublicKey(kid string, tenant Tenant) (*rsa.PublicKey, error) {
 var clerkAPIBaseURL = "https://api.clerk.com"
 
 func resolveClerkSecretKey(tenant Tenant) string {
-	if val := strings.Trim(strings.TrimSpace(tenant.ClerkSecretKey), "\"'"); val != "" {
+	if val := strings.Trim(strings.TrimSpace(decryptSecretOrPlaintext(tenant.ClerkSecretKey)), "\"'"); val != "" {
 		return val
 	}
 	return strings.Trim(strings.TrimSpace(os.Getenv("CLERK_SECRET_KEY")), "\"'")
@@ -249,6 +332,9 @@ func fetchClerkUserProfile(clerkUserID string, secretKey string) (string, string
 		EmailAddresses        []struct {
 			ID           string `json:"id"`
 			EmailAddress string `json:"email_address"`
+			Verification *struct {
+				Status string `json:"status"`
+			} `json:"verification"`
 		} `json:"email_addresses"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&userPayload); err != nil {
@@ -256,14 +342,18 @@ func fetchClerkUserProfile(clerkUserID string, secretKey string) (string, string
 	}
 
 	var email string
+	var verified bool
 	for _, ea := range userPayload.EmailAddresses {
 		if ea.ID != "" && ea.ID == userPayload.PrimaryEmailAddressID {
 			email = ea.EmailAddress
+			if ea.Verification != nil && strings.EqualFold(strings.TrimSpace(ea.Verification.Status), "verified") {
+				verified = true
+			}
 			break
 		}
 	}
-	if email == "" && len(userPayload.EmailAddresses) > 0 {
-		email = userPayload.EmailAddresses[0].EmailAddress
+	if email == "" || !verified {
+		return "", "", errClerkUnverifiedEmail
 	}
 
 	fullName := strings.TrimSpace(userPayload.FirstName + " " + userPayload.LastName)
@@ -272,11 +362,18 @@ func fetchClerkUserProfile(clerkUserID string, secretKey string) (string, string
 
 // validateClerkToken verifies an incoming Clerk session JWT and bridges to Booka User
 func validateClerkToken(tokStr string, tenantSlug string, companyName string) (*User, bool, error) {
-	u, isNew, _, err := validateClerkTokenWithOptions(tokStr, tenantSlug, companyName, false, true)
+	u, isNew, _, err := validateClerkTokenStrict(tokStr, tenantSlug, companyName, ClerkLinkOptions{})
 	return u, isNew, err
 }
 
 func validateClerkTokenWithOptions(tokStr string, tenantSlug string, companyName string, requireLinkConfirm bool, confirmLink bool) (*User, bool, bool, error) {
+	return validateClerkTokenStrict(tokStr, tenantSlug, companyName, ClerkLinkOptions{
+		RequireLinkConfirmation: requireLinkConfirm,
+		ConfirmLink:             confirmLink,
+	})
+}
+
+func validateClerkTokenStrict(tokStr string, tenantSlug string, companyName string, opts ClerkLinkOptions) (*User, bool, bool, error) {
 	// Fast parse unverified to inspect header kid
 	token, _, err := new(jwt.Parser).ParseUnverified(tokStr, jwt.MapClaims{})
 	if err != nil {
@@ -290,17 +387,16 @@ func validateClerkTokenWithOptions(tokStr string, tenantSlug string, companyName
 		_ = db.Where("slug = ?", tenantSlug).First(&targetTenant).Error
 	}
 
-	// Verify using Clerk RSA public key
+	// Verify using Clerk RSA public key with exp/nbf 30s leeway and fail-closed JWKS fetch
 	validatedTok, err := jwt.Parse(tokStr, func(t *jwt.Token) (interface{}, error) {
 		if _, ok := t.Method.(*jwt.SigningMethodRSA); !ok {
 			return nil, fmt.Errorf("unexpected signing method for Clerk token: %v", t.Header["alg"])
 		}
-		// If PEM public key is configured directly in env
 		if pemKey := os.Getenv("CLERK_PEM_PUBLIC_KEY"); pemKey != "" {
 			return jwt.ParseRSAPublicKeyFromPEM([]byte(pemKey))
 		}
 		return fetchClerkPublicKey(kid, targetTenant)
-	})
+	}, jwt.WithLeeway(30*time.Second), jwt.WithExpirationRequired())
 
 	if err != nil || !validatedTok.Valid {
 		return nil, false, false, fmt.Errorf("clerk token verification failed: %w", err)
@@ -309,6 +405,27 @@ func validateClerkTokenWithOptions(tokStr string, tenantSlug string, companyName
 	claims, ok := validatedTok.Claims.(jwt.MapClaims)
 	if !ok {
 		return nil, false, false, errors.New("invalid clerk claims")
+	}
+
+	isProduction := strings.EqualFold(getEnv("APP_ENV", "development"), "production")
+	expectedIssuer := resolveExpectedClerkIssuer(targetTenant)
+	tokenIssuer, _ := claims["iss"].(string)
+	tokenIssuer = strings.TrimRight(strings.TrimSpace(tokenIssuer), "/")
+	if isProduction && expectedIssuer == "" {
+		return nil, false, false, errors.New("clerk issuer not configured in production")
+	}
+	if expectedIssuer != "" && tokenIssuer != expectedIssuer {
+		return nil, false, false, fmt.Errorf("invalid clerk token issuer")
+	}
+
+	azp, _ := claims["azp"].(string)
+	azp = strings.TrimSpace(azp)
+	if azp != "" {
+		if !isAllowedClerkAZP(azp) {
+			return nil, false, false, fmt.Errorf("unauthorized clerk azp origin")
+		}
+	} else if isProduction || strings.TrimSpace(os.Getenv("CLERK_ALLOWED_ORIGINS")) != "" {
+		return nil, false, false, fmt.Errorf("missing azp claim in clerk token")
 	}
 
 	sub, _ := claims["sub"].(string)
@@ -340,33 +457,92 @@ func validateClerkTokenWithOptions(tokStr string, tenantSlug string, companyName
 		fullName = strings.TrimSpace(fName + " " + lName)
 	}
 
-	// Default Clerk session JWTs only carry sub; fetch email & name from Clerk Backend API when omitted
-	if email == "" || fullName == "" {
-		if secretKey := resolveClerkSecretKey(targetTenant); secretKey != "" {
-			if apiEmail, apiName, profErr := fetchClerkUserProfile(sub, secretKey); profErr == nil {
-				if email == "" {
-					email = apiEmail
-				}
-				if fullName == "" {
-					fullName = apiName
-				}
-			} else {
-				log.Printf("[CLERK SSO] Failed to fetch Clerk user profile for '%s': %v", sub, profErr)
+	// Verify primary email status via Clerk Backend API whenever a secret key is configured
+	if secretKey := resolveClerkSecretKey(targetTenant); secretKey != "" {
+		apiEmail, apiName, profErr := fetchClerkUserProfile(sub, secretKey)
+		if profErr != nil {
+			if errors.Is(profErr, errClerkUnverifiedEmail) {
+				return nil, false, false, errClerkUnverifiedEmail
 			}
+			return nil, false, false, fmt.Errorf("clerk user verification failed: %w", profErr)
+		}
+		email = apiEmail
+		if fullName == "" {
+			fullName = apiName
+		}
+	} else if ev, exists := claims["email_verified"]; exists {
+		if verifiedBool, ok := ev.(bool); ok && !verifiedBool {
+			return nil, false, false, errClerkUnverifiedEmail
 		}
 	}
 
+	if isProduction && resolveClerkSecretKey(targetTenant) == "" {
+		return nil, false, false, errClerkUnverifiedEmail
+	}
+
+	rejectPlatformAdmin := func(pa *User) (*User, bool, bool, error) {
+		var uid uint
+		if pa != nil {
+			uid = pa.ID
+		}
+		recordAuditLog(uid, RolePlatformAdmin, 0, "clerk_login_rejected_platform_admin", "user", uid, opts.ClientIP)
+		return nil, false, false, errClerkPlatformAdminRejected
+	}
+
 	linkMatchedUser := func(matched *User) (*User, bool, bool, error) {
+		if matched.Role == RolePlatformAdmin {
+			return rejectPlatformAdmin(matched)
+		}
 		if matched.Status == "disabled" {
 			return matched, false, false, nil
 		}
-		if matched.ClerkUserID != sub && requireLinkConfirm && !confirmLink {
+		if matched.ClerkUserID == sub {
+			return matched, false, false, nil
+		}
+		if matched.ClerkUserID != "" && matched.ClerkUserID != sub {
+			return nil, false, false, errClerkLinkVerificationFailed
+		}
+
+		// Never auto-link by email alone: require either valid admin invite token or existing password confirmation
+		verifiedByInvite := false
+		if strings.TrimSpace(opts.InviteToken) != "" {
+			if matched.InviteTokenHash == "" || matched.InviteTokenExpiresAt == nil || !time.Now().Before(*matched.InviteTokenExpiresAt) {
+				return nil, false, false, errClerkLinkVerificationFailed
+			}
+			presentedHash := hashInviteToken(opts.InviteToken)
+			if len(presentedHash) != len(matched.InviteTokenHash) ||
+				subtle.ConstantTimeCompare([]byte(presentedHash), []byte(matched.InviteTokenHash)) != 1 {
+				return nil, false, false, errClerkLinkVerificationFailed
+			}
+			verifiedByInvite = true
+		}
+
+		verifiedByPassword := false
+		if !verifiedByInvite && opts.LinkPassword != "" {
+			if matched.Password == "" || !checkPasswordHash(opts.LinkPassword, matched.Password) {
+				return nil, false, false, errClerkLinkVerificationFailed
+			}
+			verifiedByPassword = true
+		}
+
+		if !verifiedByInvite && !verifiedByPassword {
 			return matched, false, true, nil
 		}
-		if matched.ClerkUserID != sub {
-			matched.ClerkUserID = sub
-			db.Model(matched).Update("clerk_user_id", sub)
+
+		nextTokenVersion := matched.TokenVersion + 1
+		if err := db.Model(matched).Updates(map[string]any{
+			"clerk_user_id":           sub,
+			"token_version":           nextTokenVersion,
+			"invite_token_hash":       "",
+			"invite_token_expires_at": nil,
+		}).Error; err != nil {
+			return nil, false, false, fmt.Errorf("failed to link clerk account: %w", err)
 		}
+		matched.ClerkUserID = sub
+		matched.TokenVersion = nextTokenVersion
+		matched.InviteTokenHash = ""
+		matched.InviteTokenExpiresAt = nil
+		recordAuditLog(matched.ID, matched.Role, matched.TenantID, "link_clerk", "user", matched.ID, opts.ClientIP)
 		return matched, false, false, nil
 	}
 
@@ -376,12 +552,19 @@ func validateClerkTokenWithOptions(tokStr string, tenantSlug string, companyName
 	if targetTenant.ID > 0 {
 		// Scoped explicitly to this clinic practice (e.g. logging into /t/:tenant/login)
 		if err := db.Where("clerk_user_id = ? AND tenant_id = ?", sub, targetTenant.ID).First(&user).Error; err == nil {
+			if user.Role == RolePlatformAdmin {
+				return rejectPlatformAdmin(&user)
+			}
 			return &user, false, false, nil
 		}
 		if email != "" {
 			cleanEmail := strings.ToLower(strings.TrimSpace(email))
 			if err := db.Where("LOWER(TRIM(email)) = ? AND tenant_id = ?", cleanEmail, targetTenant.ID).First(&user).Error; err == nil {
 				return linkMatchedUser(&user)
+			}
+			var pa User
+			if err := db.Where("LOWER(TRIM(email)) = ? AND role = ?", cleanEmail, RolePlatformAdmin).First(&pa).Error; err == nil {
+				return rejectPlatformAdmin(&pa)
 			}
 
 			// Auto-provision user under target tenant as staff with default viewer permissions
@@ -392,9 +575,9 @@ func validateClerkTokenWithOptions(tokStr string, tenantSlug string, companyName
 				CalendarScope:      "all",
 				CanSyncOwnCalendar: true,
 				Role:               RoleStaff,
-				Status:       "active",
-				TokenVersion: 1,
-				ClerkUserID:  sub,
+				Status:             "active",
+				TokenVersion:       1,
+				ClerkUserID:        sub,
 			}
 			cErr := db.Transaction(func(tx *gorm.DB) error {
 				if err := tx.Create(&newUser).Error; err != nil {
@@ -418,11 +601,18 @@ func validateClerkTokenWithOptions(tokStr string, tenantSlug string, companyName
 		if targetTenant.ID > 0 {
 			cleanEmail := strings.ToLower(strings.TrimSpace(email))
 			if err := db.Where("clerk_user_id = ? AND tenant_id = ?", sub, targetTenant.ID).First(&user).Error; err == nil {
+				if user.Role == RolePlatformAdmin {
+					return rejectPlatformAdmin(&user)
+				}
 				return &user, false, false, nil
 			}
 			if cleanEmail != "" {
 				if err := db.Where("LOWER(TRIM(email)) = ? AND tenant_id = ?", cleanEmail, targetTenant.ID).First(&user).Error; err == nil {
 					return linkMatchedUser(&user)
+				}
+				var pa User
+				if err := db.Where("LOWER(TRIM(email)) = ? AND role = ?", cleanEmail, RolePlatformAdmin).First(&pa).Error; err == nil {
+					return rejectPlatformAdmin(&pa)
 				}
 				newUser := User{
 					TenantID:           targetTenant.ID,
@@ -431,9 +621,9 @@ func validateClerkTokenWithOptions(tokStr string, tenantSlug string, companyName
 					CalendarScope:      "all",
 					CanSyncOwnCalendar: true,
 					Role:               RoleStaff,
-					Status:       "active",
-					TokenVersion: 1,
-					ClerkUserID:  sub,
+					Status:             "active",
+					TokenVersion:       1,
+					ClerkUserID:        sub,
 				}
 				cErr := db.Transaction(func(tx *gorm.DB) error {
 					if err := tx.Create(&newUser).Error; err != nil {
@@ -448,13 +638,20 @@ func validateClerkTokenWithOptions(tokStr string, tenantSlug string, companyName
 		} else {
 			// 1. Match existing user by clerk_user_id across tenants
 			if err := db.Where("clerk_user_id = ?", sub).Order("CASE WHEN status = 'active' THEN 0 ELSE 1 END, id ASC").First(&user).Error; err == nil {
+				if user.Role == RolePlatformAdmin {
+					return rejectPlatformAdmin(&user)
+				}
 				return &user, false, false, nil
 			}
 			// 2. Match existing user by normalized email across tenants (case-insensitive)
 			cleanEmail := strings.ToLower(strings.TrimSpace(email))
 			if cleanEmail != "" {
+				var pa User
+				if err := db.Where("LOWER(TRIM(email)) = ? AND role = ?", cleanEmail, RolePlatformAdmin).First(&pa).Error; err == nil {
+					return rejectPlatformAdmin(&pa)
+				}
 				if err := db.Where("LOWER(TRIM(email)) = ?", cleanEmail).
-					Order("CASE WHEN status = 'active' THEN 0 ELSE 1 END, CASE WHEN role = 'tenant_admin' THEN 0 WHEN role = 'platform_admin' THEN 1 ELSE 2 END, id ASC").
+					Order("CASE WHEN status = 'active' THEN 0 ELSE 1 END, CASE WHEN role = 'tenant_admin' THEN 0 ELSE 1 END, id ASC").
 					First(&user).Error; err == nil {
 					return linkMatchedUser(&user)
 				}
@@ -533,6 +730,8 @@ func clerkSyncHandler(c *fiber.Ctx) error {
 		CompanyName             string `json:"company_name"`
 		RequireLinkConfirmation bool   `json:"require_link_confirmation"`
 		ConfirmLink             bool   `json:"confirm_link"`
+		LinkPassword            string `json:"link_password"`
+		InviteToken             string `json:"invite_token"`
 	}
 	if err := c.BodyParser(&req); err != nil || strings.TrimSpace(req.Token) == "" {
 		// check Authorization header if token not in body
@@ -546,15 +745,34 @@ func clerkSyncHandler(c *fiber.Ctx) error {
 		return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "missing clerk session token")
 	}
 
-	user, isNew, linkRequired, err := validateClerkTokenWithOptions(
+	user, isNew, linkRequired, err := validateClerkTokenStrict(
 		req.Token,
 		tenantSlug,
 		req.CompanyName,
-		req.RequireLinkConfirmation,
-		req.ConfirmLink,
+		ClerkLinkOptions{
+			RequireLinkConfirmation: req.RequireLinkConfirmation,
+			ConfirmLink:             req.ConfirmLink,
+			LinkPassword:            req.LinkPassword,
+			InviteToken:             req.InviteToken,
+			ClientIP:                c.IP(),
+		},
 	)
 	if err != nil {
+		if errors.Is(err, errClerkPlatformAdminRejected) {
+			return sendError(c, fiber.StatusForbidden, ErrCodePermissionDenied, err.Error())
+		}
+		if errors.Is(err, errClerkUnverifiedEmail) {
+			return sendError(c, fiber.StatusForbidden, ErrCodePermissionDenied, err.Error())
+		}
+		if errors.Is(err, errClerkLinkVerificationFailed) {
+			return sendError(c, fiber.StatusUnauthorized, ErrCodeValidationError, err.Error())
+		}
 		return sendError(c, fiber.StatusUnauthorized, ErrCodeTokenExpired, fmt.Sprintf("clerk token verification failed: %v", err))
+	}
+
+	if user.Role == RolePlatformAdmin {
+		recordAuditLog(user.ID, RolePlatformAdmin, 0, "clerk_login_rejected_platform_admin", "user", user.ID, c.IP())
+		return sendError(c, fiber.StatusForbidden, ErrCodePermissionDenied, errClerkPlatformAdminRejected.Error())
 	}
 
 	if user.Status == "disabled" {
@@ -568,35 +786,27 @@ func clerkSyncHandler(c *fiber.Ctx) error {
 
 	if linkRequired {
 		return c.JSON(fiber.Map{
-			"link_required": true,
-			"provider":      "google",
-			"email":         user.Email,
+			"link_required":     true,
+			"requires_password": true,
+			"invite_allowed":    user.InviteTokenHash != "",
+			"provider":          "google",
+			"email":             user.Email,
 			"tenant": fiber.Map{
 				"id":   tenant.ID,
 				"slug": tenant.Slug,
 				"name": tenant.Name,
 			},
-			"message": "An account already exists with this email address. Do you want to link your Google account with Booka?",
+			"message": "An account already exists with this email address. Enter your Booka password or use your clinic invite token to link your Google account.",
 		})
 	}
 
-	// Generate appropriate Booka native JWT token
-	var bookaToken string
-	if user.Role == RolePlatformAdmin {
-		bookaToken, err = createPlatformAdminToken(user.ID, user.Email)
-	} else {
-		bookaToken, err = createTenantJWTToken(user.ID, user.Email, user.TenantID, user.Role, user.TokenVersion)
-	}
+	// Generate tenant JWT token (platform_admin is always rejected above)
+	bookaToken, err := createTenantJWTToken(user.ID, user.Email, user.TenantID, user.Role, user.TokenVersion)
 	if err != nil {
 		return sendError(c, fiber.StatusInternalServerError, ErrCodeServerError, "failed to issue session token")
 	}
 
-	var perms []string
-	if user.Role == RolePlatformAdmin {
-		perms = []string{}
-	} else {
-		perms = resolveEffectivePermissions(*user)
-	}
+	perms := resolveEffectivePermissions(*user)
 
 	return c.JSON(fiber.Map{
 		"token":          bookaToken,

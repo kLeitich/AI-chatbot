@@ -6,6 +6,8 @@ import (
 	"crypto/rsa"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -112,8 +114,8 @@ func TestFetchClerkUserProfile(t *testing.T) {
 			"last_name": "Wanjiku",
 			"primary_email_address_id": "idn_2",
 			"email_addresses": [
-				{"id": "idn_1", "email_address": "old@example.com"},
-				{"id": "idn_2", "email_address": "jane.wanjiku@gmail.com"}
+				{"id": "idn_1", "email_address": "old@example.com", "verification": {"status": "verified"}},
+				{"id": "idn_2", "email_address": "jane.wanjiku@gmail.com", "verification": {"status": "verified"}}
 			]
 		}`))
 	}))
@@ -132,6 +134,30 @@ func TestFetchClerkUserProfile(t *testing.T) {
 	}
 	if fullName != "Jane Wanjiku" {
 		t.Errorf("Expected full name 'Jane Wanjiku', got '%s'", fullName)
+	}
+}
+
+func TestFetchClerkUserProfileRejectsUnverifiedPrimaryEmail(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"first_name": "Jane",
+			"last_name": "Wanjiku",
+			"primary_email_address_id": "idn_2",
+			"email_addresses": [
+				{"id": "idn_2", "email_address": "jane.wanjiku@gmail.com", "verification": {"status": "unverified"}}
+			]
+		}`))
+	}))
+	defer srv.Close()
+
+	prevBase := clerkAPIBaseURL
+	clerkAPIBaseURL = srv.URL
+	defer func() { clerkAPIBaseURL = prevBase }()
+
+	_, _, err := fetchClerkUserProfile("user_unverified", "sk_test_secret123")
+	if !errors.Is(err, errClerkUnverifiedEmail) {
+		t.Fatalf("Expected errClerkUnverifiedEmail, got %v", err)
 	}
 }
 
@@ -163,12 +189,19 @@ func TestSignupAndClerkAutoProvisionPermissions(t *testing.T) {
 	defer jwksSrv.Close()
 
 	prevJWKS := os.Getenv("CLERK_JWKS_URL")
+	prevIssuer := os.Getenv("CLERK_ISSUER")
 	_ = os.Setenv("CLERK_JWKS_URL", jwksSrv.URL)
+	_ = os.Setenv("CLERK_ISSUER", "https://clerk.booka.test")
 	defer func() {
 		if prevJWKS == "" {
 			_ = os.Unsetenv("CLERK_JWKS_URL")
 		} else {
 			_ = os.Setenv("CLERK_JWKS_URL", prevJWKS)
+		}
+		if prevIssuer == "" {
+			_ = os.Unsetenv("CLERK_ISSUER")
+		} else {
+			_ = os.Setenv("CLERK_ISSUER", prevIssuer)
 		}
 	}()
 
@@ -177,6 +210,9 @@ func TestSignupAndClerkAutoProvisionPermissions(t *testing.T) {
 			"sub":   sub,
 			"email": email,
 			"name":  name,
+			"iss":   "https://clerk.booka.test",
+			"azp":   "http://localhost:3000",
+			"nbf":   time.Now().Add(-5 * time.Second).Unix(),
 			"exp":   time.Now().Add(time.Hour).Unix(),
 		})
 		tok.Header["kid"] = "test-kid-perm"
@@ -295,7 +331,7 @@ func TestSignupAndClerkAutoProvisionPermissions(t *testing.T) {
 			staffSyncData.User.Permissions)
 	}
 
-	// 4. Existing registered email (case-insensitive) signing in with Google links Clerk ID without creating duplicate tenant
+	// 4. Existing registered email (case-insensitive) signing in with Google MUST NOT auto-link without password or invite token
 	existingBody := []byte(`{"company_name":"Mombasa Dental","admin_email":"MixedCase.Owner@MombasaDental.test","admin_password":"SecurePassword123!"}`)
 	existingRegReq := httptest.NewRequest("POST", "/auth/register", bytes.NewReader(existingBody))
 	existingRegReq.Header.Set("Content-Type", "application/json")
@@ -315,12 +351,41 @@ func TestSignupAndClerkAutoProvisionPermissions(t *testing.T) {
 	existingSyncReq.Header.Set("Content-Type", "application/json")
 	existingSyncResp, err := app.Test(existingSyncReq, 10000)
 	if err != nil || existingSyncResp.StatusCode != http.StatusOK {
-		t.Fatalf("Expected 200 when signing in with already-registered email via Google, got status=%d err=%v", existingSyncResp.StatusCode, err)
+		t.Fatalf("Expected 200 link_required response when email matches password account, got status=%d err=%v", existingSyncResp.StatusCode, err)
+	}
+	var unlinkedResp struct {
+		LinkRequired     bool   `json:"link_required"`
+		RequiresPassword bool   `json:"requires_password"`
+		Token            string `json:"token"`
+	}
+	_ = json.NewDecoder(existingSyncResp.Body).Decode(&unlinkedResp)
+	if !unlinkedResp.LinkRequired || !unlinkedResp.RequiresPassword || unlinkedResp.Token != "" {
+		t.Fatalf("Expected link_required without session token for email-only Clerk sync, got %+v", unlinkedResp)
+	}
+
+	var mombasaUserBefore User
+	db.Where("LOWER(email) = ?", "mixedcase.owner@mombasadental.test").First(&mombasaUserBefore)
+	if mombasaUserBefore.ClerkUserID != "" {
+		t.Fatalf("Expected clerk_user_id to stay unlinked without password/invite confirmation, got %q", mombasaUserBefore.ClerkUserID)
+	}
+
+	// Confirming with the existing password links the Clerk identity, bumps token_version, and records audit log
+	existingLinkBody, _ := json.Marshal(map[string]any{
+		"token":         existingGoogleJWT,
+		"confirm_link":  true,
+		"link_password": "SecurePassword123!",
+	})
+	existingLinkReq := httptest.NewRequest("POST", "/auth/clerk/sync", bytes.NewReader(existingLinkBody))
+	existingLinkReq.Header.Set("Content-Type", "application/json")
+	existingLinkResp, err := app.Test(existingLinkReq, 10000)
+	if err != nil || existingLinkResp.StatusCode != http.StatusOK {
+		t.Fatalf("Expected 200 after password confirmation link, got status=%d err=%v", existingLinkResp.StatusCode, err)
 	}
 
 	var existingSyncData struct {
 		IsNewAccount bool `json:"is_new_account"`
 		User         struct {
+			ID          uint     `json:"id"`
 			Role        string   `json:"role"`
 			ClerkUserID string   `json:"clerk_user_id"`
 			Permissions []string `json:"permissions"`
@@ -329,7 +394,7 @@ func TestSignupAndClerkAutoProvisionPermissions(t *testing.T) {
 			Slug string `json:"slug"`
 		} `json:"tenant"`
 	}
-	_ = json.NewDecoder(existingSyncResp.Body).Decode(&existingSyncData)
+	_ = json.NewDecoder(existingLinkResp.Body).Decode(&existingSyncData)
 	if existingSyncData.IsNewAccount {
 		t.Fatalf("Expected is_new_account=false for already-registered email")
 	}
@@ -341,6 +406,16 @@ func TestSignupAndClerkAutoProvisionPermissions(t *testing.T) {
 		t.Fatalf("Expected existing tenant_admin to keep all %d permissions, got role=%s perms=%v",
 			len(AllPermissions), existingSyncData.User.Role, existingSyncData.User.Permissions)
 	}
+	var mombasaUserAfter User
+	db.First(&mombasaUserAfter, existingSyncData.User.ID)
+	if mombasaUserAfter.TokenVersion != mombasaUserBefore.TokenVersion+1 {
+		t.Fatalf("Expected token_version bumped on Clerk link (before=%d after=%d)", mombasaUserBefore.TokenVersion, mombasaUserAfter.TokenVersion)
+	}
+	var linkAuditCount int64
+	db.Model(&AuditLog{}).Where("action = ? AND actor_user_id = ?", "link_clerk", mombasaUserAfter.ID).Count(&linkAuditCount)
+	if linkAuditCount == 0 {
+		t.Fatalf("Expected link_clerk audit log entry for user %d", mombasaUserAfter.ID)
+	}
 
 	var tenantCountAfter int64
 	db.Model(&Tenant{}).Count(&tenantCountAfter)
@@ -348,7 +423,7 @@ func TestSignupAndClerkAutoProvisionPermissions(t *testing.T) {
 		t.Fatalf("Expected no duplicate tenant created for already-registered email (before=%d after=%d)", tenantCountBefore, tenantCountAfter)
 	}
 
-	// 5. Explicit account link confirmation flow (Zoho-style prompt before linking Google to password-registered account)
+	// 5. Account link flow rejects empty/wrong password even with confirm_link=true, and succeeds only with valid password
 	nakuruBody := []byte(`{"company_name":"Nakuru Care","admin_email":"nakuru@clinic.test","admin_password":"NakuruPassword123!"}`)
 	nakuruRegReq := httptest.NewRequest("POST", "/auth/register", bytes.NewReader(nakuruBody))
 	nakuruRegReq.Header.Set("Content-Type", "application/json")
@@ -357,45 +432,54 @@ func TestSignupAndClerkAutoProvisionPermissions(t *testing.T) {
 	}
 
 	nakuruJWT := signClerkJWT("user_clerk_nakuru_1", "nakuru@clinic.test", "Dr. Nakuru")
-	promptSyncBody, _ := json.Marshal(map[string]interface{}{
-		"token":                     nakuruJWT,
-		"require_link_confirmation": true,
+	confirmNoPwdBody, _ := json.Marshal(map[string]interface{}{
+		"token":        nakuruJWT,
+		"confirm_link": true,
 	})
-	promptReq := httptest.NewRequest("POST", "/auth/clerk/sync", bytes.NewReader(promptSyncBody))
-	promptReq.Header.Set("Content-Type", "application/json")
-	promptResp, err := app.Test(promptReq, 10000)
-	if err != nil || promptResp.StatusCode != http.StatusOK {
-		t.Fatalf("Expected 200 link_required response, got status=%d err=%v", promptResp.StatusCode, err)
+	confirmNoPwdReq := httptest.NewRequest("POST", "/auth/clerk/sync", bytes.NewReader(confirmNoPwdBody))
+	confirmNoPwdReq.Header.Set("Content-Type", "application/json")
+	confirmNoPwdResp, err := app.Test(confirmNoPwdReq, 10000)
+	if err != nil || confirmNoPwdResp.StatusCode != http.StatusOK {
+		t.Fatalf("Expected 200 link_required when confirm_link lacks password/invite, got status=%d err=%v", confirmNoPwdResp.StatusCode, err)
 	}
 	var linkResp struct {
 		LinkRequired bool   `json:"link_required"`
 		Token        string `json:"token"`
-		Email        string `json:"email"`
-		Tenant       struct {
-			Name string `json:"name"`
-			Slug string `json:"slug"`
-		} `json:"tenant"`
 	}
-	_ = json.NewDecoder(promptResp.Body).Decode(&linkResp)
-	if !linkResp.LinkRequired || linkResp.Token != "" || linkResp.Email != "nakuru@clinic.test" || linkResp.Tenant.Slug != "nakuru-care" {
-		t.Fatalf("Unexpected link_required payload: %+v", linkResp)
+	_ = json.NewDecoder(confirmNoPwdResp.Body).Decode(&linkResp)
+	if !linkResp.LinkRequired || linkResp.Token != "" {
+		t.Fatalf("Expected link_required without token when password/invite missing, got %+v", linkResp)
+	}
+
+	// Wrong password must fail with 401
+	wrongPwdBody, _ := json.Marshal(map[string]interface{}{
+		"token":         nakuruJWT,
+		"confirm_link":  true,
+		"link_password": "WrongPassword123!",
+	})
+	wrongPwdReq := httptest.NewRequest("POST", "/auth/clerk/sync", bytes.NewReader(wrongPwdBody))
+	wrongPwdReq.Header.Set("Content-Type", "application/json")
+	wrongPwdResp, _ := app.Test(wrongPwdReq, 10000)
+	if wrongPwdResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("Expected 401 for wrong link password, got %d", wrongPwdResp.StatusCode)
 	}
 
 	var preLinkUser User
 	db.Where("LOWER(email) = ?", "nakuru@clinic.test").First(&preLinkUser)
 	if preLinkUser.ClerkUserID != "" {
-		t.Fatalf("Expected clerk_user_id to stay empty until user confirms link, got %q", preLinkUser.ClerkUserID)
+		t.Fatalf("Expected clerk_user_id to stay empty after wrong password, got %q", preLinkUser.ClerkUserID)
 	}
 
 	confirmSyncBody, _ := json.Marshal(map[string]interface{}{
-		"token":        nakuruJWT,
-		"confirm_link": true,
+		"token":         nakuruJWT,
+		"confirm_link":  true,
+		"link_password": "NakuruPassword123!",
 	})
 	confirmReq := httptest.NewRequest("POST", "/auth/clerk/sync", bytes.NewReader(confirmSyncBody))
 	confirmReq.Header.Set("Content-Type", "application/json")
 	confirmResp, err := app.Test(confirmReq, 10000)
 	if err != nil || confirmResp.StatusCode != http.StatusOK {
-		t.Fatalf("Expected 200 on confirm_link, got status=%d err=%v", confirmResp.StatusCode, err)
+		t.Fatalf("Expected 200 on password-confirmed link, got status=%d err=%v", confirmResp.StatusCode, err)
 	}
 	var confirmed struct {
 		Token string `json:"token"`
@@ -405,7 +489,270 @@ func TestSignupAndClerkAutoProvisionPermissions(t *testing.T) {
 	}
 	_ = json.NewDecoder(confirmResp.Body).Decode(&confirmed)
 	if confirmed.Token == "" || confirmed.User.ClerkUserID != "user_clerk_nakuru_1" {
-		t.Fatalf("Expected Booka JWT and linked clerk_user_id after confirm_link, got %+v", confirmed)
+		t.Fatalf("Expected Booka JWT and linked clerk_user_id after confirmed link, got %+v", confirmed)
+	}
+}
+
+func TestClerkSecurityHardening(t *testing.T) {
+	setupTestDB(t)
+	_ = os.Setenv("JWT_SECRET", "test-jwt-secret-key-at-least-32-chars!!")
+	defer os.Unsetenv("JWT_SECRET")
+
+	privKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("Failed to generate RSA key: %v", err)
+	}
+	nEnc := base64.RawURLEncoding.EncodeToString(privKey.N.Bytes())
+	eEnc := base64.RawURLEncoding.EncodeToString(big.NewInt(int64(privKey.E)).Bytes())
+
+	jwksShouldFail := false
+	jwksSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if jwksShouldFail {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(ClerkJWKS{
+			Keys: []ClerkJSONWebKey{{Kty: "RSA", Use: "sig", Kid: "hardening-kid", N: nEnc, E: eEnc}},
+		})
+	}))
+	defer jwksSrv.Close()
+
+	emailVerifiedStatus := "verified"
+	clerkAPISrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.URL.Path, "/v1/users/") {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		sub := strings.TrimPrefix(r.URL.Path, "/v1/users/")
+		email := "verified@hardeningclinic.test"
+		if sub == "user_unverified_sub" {
+			email = "unverified@hardeningclinic.test"
+		} else if sub == "user_pa_sub" {
+			email = "boss@platform.internal"
+		} else if sub == "user_invite_sub" {
+			email = "invited.doc@hardeningclinic.test"
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{
+			"first_name": "Test",
+			"last_name": "User",
+			"primary_email_address_id": "idn_p",
+			"email_addresses": [
+				{"id": "idn_p", "email_address": %q, "verification": {"status": %q}}
+			]
+		}`, email, emailVerifiedStatus)
+	}))
+	defer clerkAPISrv.Close()
+
+	prevBase := clerkAPIBaseURL
+	clerkAPIBaseURL = clerkAPISrv.URL
+	defer func() { clerkAPIBaseURL = prevBase }()
+
+	t.Setenv("CLERK_JWKS_URL", jwksSrv.URL)
+	t.Setenv("CLERK_ISSUER", "https://clerk.hardening.test")
+	t.Setenv("CLERK_ALLOWED_ORIGINS", "https://app.booka.co.ke,http://localhost:3000")
+	t.Setenv("CLERK_SECRET_KEY", "sk_test_mock_secret")
+
+	clearJWKSCache := func() {
+		clerkJWKSCacheMu.Lock()
+		clerkJWKSCache = map[string]*rsa.PublicKey{}
+		clerkJWKSCacheExp = time.Time{}
+		clerkJWKSCacheMu.Unlock()
+	}
+	clearJWKSCache()
+
+	signClaims := func(claims jwt.MapClaims) string {
+		tok := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
+		tok.Header["kid"] = "hardening-kid"
+		s, err := tok.SignedString(privKey)
+		if err != nil {
+			t.Fatalf("failed signing jwt: %v", err)
+		}
+		return s
+	}
+
+	app := fiber.New()
+	limiter := newClerkSyncRateLimiter()
+	app.Post("/auth/clerk/sync", limiter, clerkSyncHandler)
+	app.Post("/t/:tenant/auth/clerk/sync", limiter, clerkSyncHandler)
+
+	var clinic Tenant
+	db.Where("slug = ?", "default").First(&clinic)
+	if clinic.ID == 0 {
+		clinic = Tenant{Name: "Hardening Clinic", Slug: "default", BookingLinkEnabled: true, AllowedEmbedOrigins: "[]"}
+		db.Create(&clinic)
+	}
+	paPass, _ := hashPassword("PlatformAdminPass123!")
+	pa := User{Email: "boss@platform.internal", Password: paPass, Role: RolePlatformAdmin, Status: "active", TokenVersion: 1}
+	db.Create(&pa)
+
+	clinicAdmin := User{Email: "clinicadmin@hardening.test", Role: RoleTenantAdmin, TenantID: clinic.ID, Status: "active", TokenVersion: 1}
+	db.Create(&clinicAdmin)
+	adminTok, _ := createTenantJWTToken(clinicAdmin.ID, clinicAdmin.Email, clinic.ID, RoleTenantAdmin, clinicAdmin.TokenVersion)
+	app.Post("/t/:tenant/admin/users", jwtMiddleware, tenantUserMiddleware, tenantAdminMiddleware, createTenantUserHandler)
+
+	syncPost := func(path string, body map[string]any) *http.Response {
+		b, _ := json.Marshal(body)
+		req := httptest.NewRequest("POST", path, bytes.NewReader(b))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := app.Test(req, 10000)
+		if err != nil {
+			t.Fatalf("request failed: %v", err)
+		}
+		return resp
+	}
+
+	// 1. Platform admin rejected with 403 + audit log
+	paTok := signClaims(jwt.MapClaims{
+		"sub": "user_pa_sub",
+		"iss": "https://clerk.hardening.test",
+		"azp": "http://localhost:3000",
+		"exp": time.Now().Add(time.Hour).Unix(),
+	})
+	respPA := syncPost("/auth/clerk/sync", map[string]any{"token": paTok})
+	if respPA.StatusCode != http.StatusForbidden {
+		t.Fatalf("Expected 403 rejecting platform_admin Clerk login, got %d", respPA.StatusCode)
+	}
+	var paAudits int64
+	db.Model(&AuditLog{}).Where("action = ?", "clerk_login_rejected_platform_admin").Count(&paAudits)
+	if paAudits == 0 {
+		t.Fatalf("Expected audit entry for rejected platform_admin Clerk login")
+	}
+
+	// 2. Unverified primary email in Clerk API rejected with 403
+	emailVerifiedStatus = "unverified"
+	unverifiedTok := signClaims(jwt.MapClaims{
+		"sub": "user_unverified_sub",
+		"iss": "https://clerk.hardening.test",
+		"azp": "http://localhost:3000",
+		"exp": time.Now().Add(time.Hour).Unix(),
+	})
+	respUnv := syncPost("/t/default/auth/clerk/sync", map[string]any{"token": unverifiedTok})
+	if respUnv.StatusCode != http.StatusForbidden {
+		t.Fatalf("Expected 403 rejecting unverified primary email, got %d", respUnv.StatusCode)
+	}
+	emailVerifiedStatus = "verified"
+
+	// 3. Wrong issuer rejected with 401
+	wrongIssTok := signClaims(jwt.MapClaims{
+		"sub": "user_verified_sub",
+		"iss": "https://evil-clerk.example.com",
+		"azp": "http://localhost:3000",
+		"exp": time.Now().Add(time.Hour).Unix(),
+	})
+	if got := syncPost("/t/default/auth/clerk/sync", map[string]any{"token": wrongIssTok}).StatusCode; got != http.StatusUnauthorized {
+		t.Fatalf("Expected 401 for wrong issuer, got %d", got)
+	}
+
+	// 4. Unauthorized azp rejected with 401
+	badAZPTok := signClaims(jwt.MapClaims{
+		"sub": "user_verified_sub",
+		"iss": "https://clerk.hardening.test",
+		"azp": "https://evil.attacker.com",
+		"exp": time.Now().Add(time.Hour).Unix(),
+	})
+	if got := syncPost("/t/default/auth/clerk/sync", map[string]any{"token": badAZPTok}).StatusCode; got != http.StatusUnauthorized {
+		t.Fatalf("Expected 401 for unauthorized azp, got %d", got)
+	}
+
+	// 5. Expired beyond 30s leeway rejected (401); within 30s leeway allowed (200)
+	expiredTok := signClaims(jwt.MapClaims{
+		"sub": "user_verified_sub",
+		"iss": "https://clerk.hardening.test",
+		"azp": "http://localhost:3000",
+		"exp": time.Now().Add(-45 * time.Second).Unix(),
+	})
+	if got := syncPost("/t/default/auth/clerk/sync", map[string]any{"token": expiredTok}).StatusCode; got != http.StatusUnauthorized {
+		t.Fatalf("Expected 401 for expired token beyond 30s leeway, got %d", got)
+	}
+
+	futureNBFTok := signClaims(jwt.MapClaims{
+		"sub": "user_verified_sub",
+		"iss": "https://clerk.hardening.test",
+		"azp": "http://localhost:3000",
+		"nbf": time.Now().Add(45 * time.Second).Unix(),
+		"exp": time.Now().Add(time.Hour).Unix(),
+	})
+	if got := syncPost("/t/default/auth/clerk/sync", map[string]any{"token": futureNBFTok}).StatusCode; got != http.StatusUnauthorized {
+		t.Fatalf("Expected 401 for nbf beyond 30s leeway, got %d", got)
+	}
+
+	leewayOKTok := signClaims(jwt.MapClaims{
+		"sub": "user_verified_sub",
+		"iss": "https://clerk.hardening.test",
+		"azp": "https://app.booka.co.ke",
+		"nbf": time.Now().Add(15 * time.Second).Unix(),
+		"exp": time.Now().Add(-15 * time.Second).Unix(),
+	})
+	if got := syncPost("/t/default/auth/clerk/sync", map[string]any{"token": leewayOKTok}).StatusCode; got != http.StatusOK {
+		t.Fatalf("Expected 200 within 30s exp/nbf leeway, got %d", got)
+	}
+
+	// 6. Fail closed if JWKS cannot be fetched (cache empty)
+	clearJWKSCache()
+	jwksShouldFail = true
+	failJWKSResp := syncPost("/t/default/auth/clerk/sync", map[string]any{"token": signClaims(jwt.MapClaims{
+		"sub": "user_verified_sub",
+		"iss": "https://clerk.hardening.test",
+		"azp": "http://localhost:3000",
+		"exp": time.Now().Add(time.Hour).Unix(),
+	})})
+	if failJWKSResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("Expected 401 fail-closed when JWKS unreachable, got %d", failJWKSResp.StatusCode)
+	}
+	jwksShouldFail = false
+
+	// 7. Tenant-admin invite token links staff user cleanly, bumps token_version, clears token & writes audit log
+	invPayload, _ := json.Marshal(map[string]any{
+		"email":  "invited.doc@hardeningclinic.test",
+		"preset": "clinician",
+	})
+	invReq := httptest.NewRequest("POST", "/t/default/admin/users", bytes.NewReader(invPayload))
+	invReq.Header.Set("Content-Type", "application/json")
+	invReq.Header.Set("Authorization", "Bearer "+adminTok)
+	invResp, _ := app.Test(invReq, 10000)
+	if invResp.StatusCode != http.StatusCreated {
+		t.Fatalf("Expected 201 creating invited user, got %d", invResp.StatusCode)
+	}
+	var invCreated struct {
+		ID          uint   `json:"id"`
+		InviteToken string `json:"invite_token"`
+	}
+	_ = json.NewDecoder(invResp.Body).Decode(&invCreated)
+	if invCreated.InviteToken == "" {
+		t.Fatalf("Expected invite_token returned on staff creation")
+	}
+
+	inviteTok := signClaims(jwt.MapClaims{
+		"sub": "user_invite_sub",
+		"iss": "https://clerk.hardening.test",
+		"azp": "http://localhost:3000",
+		"exp": time.Now().Add(time.Hour).Unix(),
+	})
+	respInvLink := syncPost("/t/default/auth/clerk/sync", map[string]any{
+		"token":        inviteTok,
+		"invite_token": invCreated.InviteToken,
+	})
+	if respInvLink.StatusCode != http.StatusOK {
+		t.Fatalf("Expected 200 linking via invite_token, got %d", respInvLink.StatusCode)
+	}
+	var linkedStaff User
+	db.First(&linkedStaff, invCreated.ID)
+	if linkedStaff.ClerkUserID != "user_invite_sub" || linkedStaff.TokenVersion != 2 || linkedStaff.InviteTokenHash != "" {
+		t.Fatalf("Expected ClerkUserID set, TokenVersion=2, InviteTokenHash cleared; got %+v", linkedStaff)
+	}
+
+	// 8. Rate-limiting returns 429 after 10 requests on /auth/clerk/sync
+	got429 := false
+	for i := 0; i < 15; i++ {
+		if syncPost("/auth/clerk/sync", map[string]any{"token": "bad.tok.val"}).StatusCode == http.StatusTooManyRequests {
+			got429 = true
+			break
+		}
+	}
+	if !got429 {
+		t.Fatalf("Expected /auth/clerk/sync rate limiter to trigger 429 Too Many Requests")
 	}
 }
 

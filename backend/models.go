@@ -18,12 +18,19 @@ type Tenant struct {
 	PrivacyURL          string    `gorm:"size:300" json:"privacy_url,omitempty"`
 
 	// Chatwoot & WhatsApp Integration
-	ChatwootEnabled       bool   `gorm:"default:false" json:"chatwoot_enabled"`
-	ChatwootBaseURL       string `gorm:"size:255" json:"chatwoot_base_url,omitempty"`
-	ChatwootAPIToken      string `gorm:"size:255" json:"chatwoot_api_token,omitempty"`
-	ChatwootAccountID     int    `json:"chatwoot_account_id,omitempty"`
-	ChatwootInboxID       int    `json:"chatwoot_inbox_id,omitempty"`
-	ChatwootWebhookSecret string `gorm:"size:255" json:"chatwoot_webhook_secret,omitempty"`
+	ChatwootEnabled                bool       `gorm:"default:false" json:"chatwoot_enabled"`
+	ChatwootBaseURL                string     `gorm:"size:255" json:"chatwoot_base_url,omitempty"`
+	ChatwootAPIToken               string     `gorm:"type:text" json:"-"`
+	ChatwootAccountID              int        `json:"chatwoot_account_id,omitempty"`
+	ChatwootInboxID                int        `json:"chatwoot_inbox_id,omitempty"`
+	ChatwootWebhookSecret          string     `gorm:"type:text" json:"-"`
+	ChatwootWebhookPrevSecret      string     `gorm:"type:text" json:"-"`
+	ChatwootWebhookToken           string     `gorm:"type:text" json:"-"`
+	ChatwootWebhookPrevToken       string     `gorm:"type:text" json:"-"`
+	ChatwootWebhookPrevExpiresAt   *time.Time `json:"chatwoot_webhook_prev_expires_at,omitempty"`
+	ChatwootWebhookEnforcementMode string     `gorm:"size:20" json:"chatwoot_webhook_enforcement_mode,omitempty"`
+	ChatwootLastUnsignedAt         *time.Time `json:"chatwoot_last_unsigned_at,omitempty"`
+	ChatwootUnsignedCount          int64      `gorm:"default:0" json:"chatwoot_unsigned_count"`
 
 	// Provider Metadata & Omnichannel Configuration
 	ProviderType          string `gorm:"size:100;default:'clinic'" json:"provider_type"` // "hospital", "clinic", "medical_center", "specialist_practice"
@@ -44,18 +51,24 @@ type Tenant struct {
 	GoogleCalendarEnabled bool   `gorm:"default:false" json:"google_calendar_enabled"`
 	GoogleCalendarID      string `gorm:"size:255" json:"google_calendar_id,omitempty"`
 	GoogleConnectedEmail  string `gorm:"size:255" json:"google_connected_email,omitempty"`
-	GoogleCalendarToken   string `gorm:"type:text" json:"google_calendar_token,omitempty"`
+	GoogleCalendarToken   string `gorm:"type:text" json:"-"`
 	GoogleClientID        string `gorm:"size:255" json:"google_client_id,omitempty"`
-	GoogleClientSecret    string `gorm:"size:255" json:"google_client_secret,omitempty"`
+	GoogleClientSecret    string `gorm:"type:text" json:"-"`
 
 	// Clerk SSO Integration
 	ClerkEnabled        bool   `gorm:"default:false" json:"clerk_enabled"`
 	ClerkPublishableKey string `gorm:"size:255" json:"clerk_publishable_key,omitempty"`
-	ClerkSecretKey      string `gorm:"size:255" json:"clerk_secret_key,omitempty"`
+	ClerkSecretKey      string `gorm:"type:text" json:"-"`
 
-	// Clinic Onboarding
-	OnboardingCompleted bool `gorm:"default:false" json:"onboarding_completed"`
-	OnboardingStep      int  `gorm:"default:1" json:"onboarding_step"`
+	// Consent & privacy defaults
+	WhatsAppConsentMode  string `gorm:"size:20;default:'notice'" json:"whatsapp_consent_mode,omitempty"`
+	ConsentPolicyVersion string `gorm:"size:40;default:'2026-12'" json:"consent_policy_version,omitempty"`
+
+	// Clinic Onboarding & Clinical Migration Notice
+	OnboardingCompleted        bool   `gorm:"default:false" json:"onboarding_completed"`
+	OnboardingStep             int    `gorm:"default:1" json:"onboarding_step"`
+	ClinicalMigrationNotice    string `gorm:"type:text" json:"-"`
+	ClinicalMigrationDismissed bool   `gorm:"default:false" json:"-"`
 
 	CreatedAt           time.Time `json:"created_at"`
 	UpdatedAt           time.Time `json:"updated_at"`
@@ -94,15 +107,17 @@ type User struct {
 	GoogleCalendarToken     string    `gorm:"type:text" json:"-"`
 	CalendarScope           string    `gorm:"size:32;default:'all'" json:"calendar_scope"` // "all" or "own"
 	CanSyncOwnCalendar      bool      `gorm:"default:true" json:"can_sync_own_calendar"`
-	Password                string    `json:"-"`
-	Role                    string    `gorm:"size:100;default:staff" json:"role"`
-	Status                  string    `gorm:"size:50;default:active" json:"status"` // "active", "disabled"
-	MustChangePassword      bool      `gorm:"default:false" json:"must_change_password"`
-	TokenVersion            int       `gorm:"default:1" json:"token_version"`
-	TenantID                uint      `gorm:"index" json:"tenant_id"`
-	ClerkUserID             string    `gorm:"index;size:255" json:"clerk_user_id,omitempty"`
-	CreatedAt               time.Time `json:"created_at"`
-	UpdatedAt               time.Time `json:"updated_at"`
+	Password             string     `json:"-"`
+	Role                 string     `gorm:"size:100;default:staff" json:"role"`
+	Status               string     `gorm:"size:50;default:active" json:"status"` // "active", "disabled"
+	MustChangePassword   bool       `gorm:"default:false" json:"must_change_password"`
+	TokenVersion         int        `gorm:"default:1" json:"token_version"`
+	TenantID             uint       `gorm:"index" json:"tenant_id"`
+	ClerkUserID          string     `gorm:"index;size:255" json:"clerk_user_id,omitempty"`
+	InviteTokenHash      string     `gorm:"size:128;index" json:"-"`
+	InviteTokenExpiresAt *time.Time `json:"-"`
+	CreatedAt            time.Time  `json:"created_at"`
+	UpdatedAt            time.Time  `json:"updated_at"`
 }
 
 const (
@@ -134,6 +149,7 @@ type Appointment struct {
 	DoctorGoogleEventID    string    `gorm:"size:255" json:"doctor_google_event_id,omitempty"`
 	ChatwootConversationID *int      `json:"chatwoot_conversation_id,omitempty"`
 	ChatwootMessageID      *int      `json:"chatwoot_message_id,omitempty"`
+	ConsentRecordID        *uint     `gorm:"index" json:"consent_record_id,omitempty"`
 	Reminder24hSent        bool      `gorm:"column:reminder_24h_sent;default:false" json:"reminder_24h_sent"`
 	Reminder3hSent         bool      `gorm:"column:reminder_3h_sent;default:false" json:"reminder_3h_sent"`
 	StaffBooking           bool      `gorm:"-" json:"-"`
@@ -243,6 +259,8 @@ type ChatSession struct {
 	LastAIMessage          string    `gorm:"type:text" json:"last_ai_message,omitempty"`
 	LastProcessedMessageID int       `json:"last_processed_message_id,omitempty"`
 	UnreadCount            int       `gorm:"default:0" json:"unread_count"`
+	ConsentRecordID        *uint     `gorm:"index" json:"consent_record_id,omitempty"`
+	ConsentState           string    `gorm:"size:24;default:''" json:"consent_state,omitempty"`
 	UpdatedAt              time.Time `json:"updated_at"`
 	CreatedAt              time.Time `json:"created_at"`
 }
@@ -295,9 +313,11 @@ type ChatContext struct {
 }
 
 type ChatRequest struct {
-	Message   string       `json:"message"`
-	SessionID string       `json:"session_id"`
-	Context   *ChatContext `json:"context,omitempty"`
+	Message         string       `json:"message"`
+	SessionID       string       `json:"session_id"`
+	Context         *ChatContext `json:"context,omitempty"`
+	ConsentAccepted bool         `json:"consent_accepted,omitempty"`
+	PolicyVersion   string       `json:"policy_version,omitempty"`
 }
 
 type ChatResponse struct {
@@ -310,6 +330,19 @@ type ChatResponse struct {
 	EmergencyNumber   string       `json:"emergency_number,omitempty"`
 }
 
+// ConsentRecord stores minimal pseudonymous patient consent metadata for web and WhatsApp channels.
+type ConsentRecord struct {
+	ID            uint      `gorm:"primaryKey" json:"id"`
+	TenantID      uint      `gorm:"index;not null" json:"tenant_id"`
+	SubjectHash   string    `gorm:"size:64;index;not null" json:"subject_hash"`
+	Channel       string    `gorm:"size:20;index;not null" json:"channel"` // "web" | "whatsapp"
+	ConsentMode   string    `gorm:"size:20;default:'explicit'" json:"consent_mode"`
+	PolicyVersion string    `gorm:"size:40;not null" json:"policy_version"`
+	AcceptedAt    time.Time `gorm:"not null" json:"accepted_at"`
+	IPHash        string    `gorm:"size:64" json:"ip_hash,omitempty"`
+	CreatedAt     time.Time `json:"created_at"`
+}
+
 // In-memory conversation state per session
 // This is non-persistent and intended for short-lived conversational context.
 // For production, consider Redis or a DB table to persist context across replicas.
@@ -319,6 +352,7 @@ type ConversationState struct {
 	Draft                 Appointment
 	AwaitingConfirmation  bool
 	Expecting             string // "name" | "doctor" | "date" | "time" | "reason" | ""
+	ConsentRecordID       *uint
 	UpdatedAt             time.Time
 }
 
@@ -444,4 +478,18 @@ type PatientFlowEvent struct {
 	MovedBy   string    `gorm:"size:255" json:"moved_by,omitempty"`
 	Note      string    `gorm:"size:500" json:"note,omitempty"`
 	MovedAt   time.Time `gorm:"not null" json:"moved_at"`
+}
+
+// ChatwootUnsignedWebhookEvent records timestamps of unsigned Chatwoot webhook deliveries in log rollout mode.
+type ChatwootUnsignedWebhookEvent struct {
+	ID         uint      `gorm:"primaryKey" json:"id"`
+	TenantID   uint      `gorm:"index;not null" json:"tenant_id"`
+	ReceivedAt time.Time `gorm:"index;not null" json:"received_at"`
+}
+
+// AppMetadata stores lightweight deployment-wide metadata (e.g. rollout defaults).
+type AppMetadata struct {
+	Key       string    `gorm:"primaryKey;size:100" json:"key"`
+	Value     string    `gorm:"size:255;not null" json:"value"`
+	UpdatedAt time.Time `json:"updated_at"`
 }

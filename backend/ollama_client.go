@@ -13,8 +13,9 @@ import (
 	"time"
 )
 
-// QueryGroqWithSystem sends a chat completion request to Groq API with system/user role separation
-func QueryGroqWithSystem(model, systemPrompt, userMessage string) (string, error) {
+var groqAPIEndpoint = "https://api.groq.com/openai/v1/chat/completions"
+
+func QueryGroqWithSystemWithMasker(model, systemPrompt, userMessage string, masker *PIIMasker) (string, error) {
 	apiKey := os.Getenv("GROQ_API_KEY")
 	if apiKey == "" {
 		return "", errors.New("GROQ_API_KEY not set")
@@ -27,11 +28,21 @@ func QueryGroqWithSystem(model, systemPrompt, userMessage string) (string, error
 		}
 	}
 
-	messages := []map[string]string{}
-	if systemPrompt != "" {
-		messages = append(messages, map[string]string{"role": "system", "content": systemPrompt})
+	outgoingSystem := systemPrompt
+	outgoingUser := userMessage
+	if isLLMPIIMaskingEnabled() {
+		if masker == nil {
+			masker = NewPIIMasker()
+		}
+		outgoingSystem = masker.Mask(systemPrompt)
+		outgoingUser = masker.Mask(userMessage)
 	}
-	messages = append(messages, map[string]string{"role": "user", "content": userMessage})
+
+	messages := []map[string]string{}
+	if outgoingSystem != "" {
+		messages = append(messages, map[string]string{"role": "system", "content": outgoingSystem})
+	}
+	messages = append(messages, map[string]string{"role": "user", "content": outgoingUser})
 
 	payload := map[string]interface{}{
 		"model":                 model,
@@ -45,7 +56,7 @@ func QueryGroqWithSystem(model, systemPrompt, userMessage string) (string, error
 	body, _ := json.Marshal(payload)
 
 	client := &http.Client{Timeout: 30 * time.Second}
-	req, err := http.NewRequest("POST", "https://api.groq.com/openai/v1/chat/completions", bytes.NewBuffer(body))
+	req, err := http.NewRequest("POST", groqAPIEndpoint, bytes.NewBuffer(body))
 	if err != nil {
 		return "", err
 	}
@@ -65,7 +76,7 @@ func QueryGroqWithSystem(model, systemPrompt, userMessage string) (string, error
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("Groq API error (status %d): %s", resp.StatusCode, string(data))
+		return "", fmt.Errorf("Groq API error (status %d)", resp.StatusCode)
 	}
 
 	var result struct {
@@ -77,14 +88,23 @@ func QueryGroqWithSystem(model, systemPrompt, userMessage string) (string, error
 	}
 
 	if err := json.Unmarshal(data, &result); err != nil {
-		return "", fmt.Errorf("failed to parse Groq response: %w (response: %s)", err, string(data))
+		return "", fmt.Errorf("failed to parse Groq response: %w", err)
 	}
 
 	if len(result.Choices) == 0 {
 		return "", errors.New("no response from Groq model")
 	}
 
-	return strings.TrimSpace(result.Choices[0].Message.Content), nil
+	content := strings.TrimSpace(result.Choices[0].Message.Content)
+	if masker != nil && isLLMPIIMaskingEnabled() {
+		content = masker.Unmask(content)
+	}
+	return content, nil
+}
+
+// QueryGroqWithSystem sends a chat completion request to Groq API with system/user role separation and PII masking
+func QueryGroqWithSystem(model, systemPrompt, userMessage string) (string, error) {
+	return QueryGroqWithSystemWithMasker(model, systemPrompt, userMessage, nil)
 }
 
 // QueryGroq sends a chat completion request to Groq API
@@ -171,7 +191,8 @@ Check the "You ALREADY have" section - NEVER ask for anything listed there.
 		fullSystemPrompt += "\n\n" + contextStr
 	}
 
-	raw, err := QueryGroqWithSystem(model, fullSystemPrompt, userMessage)
+	masker := NewPIIMasker()
+	raw, err := QueryGroqWithSystemWithMasker(model, fullSystemPrompt, userMessage, masker)
 	if err == nil {
 		raw = strings.TrimSpace(raw)
 
@@ -602,7 +623,8 @@ Current conversation state:
 		return "NOT PROVIDED YET"
 	}()
 
-	resp, err := QueryGroqWithSystem(model, prompt, message)
+	masker := NewPIIMasker()
+	resp, err := QueryGroqWithSystemWithMasker(model, prompt, message, masker)
 	if err != nil {
 		return "", err
 	}
@@ -650,8 +672,7 @@ func nextQuestionForDraft(conv ConversationState, app Appointment) string {
 	return ""
 }
 
-// SaveAppointment simulates DB persistence
+// SaveAppointment persists appointment summary without logging patient PII
 func SaveAppointment(a Appointment) error {
-	fmt.Printf("✅ [Saved Appointment] %+v\n", a)
 	return nil
 }

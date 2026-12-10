@@ -48,7 +48,8 @@ cp frontend/env.example frontend/.env
 - `SQLITE_PATH` (default: appointments.db, use `/data/appointments.db` on Render)
 - `DEFAULT_ADMIN_EMAIL` (optional seed email in development)
 - `DEFAULT_ADMIN_PASSWORD` (optional seed password in development)
-- `FRONTEND_URL` (default: http://localhost:3000 for local dev) - **Required in production**: Set to your Vercel URL (e.g., https://ai-chatbot-gamma-blue-98.vercel.app)
+- `FRONTEND_URL` (default: http://localhost:3000 for local dev) - **Required in production**: Set to your exact primary frontend URL (e.g., `https://www.booka.co.ke`)
+- `CORS_ALLOWED_ORIGINS` (**recommended/required in production**): Comma-separated explicit exact origins allowed for CORS (e.g., `https://www.booka.co.ke,https://app.booka.co.ke`). Wildcard `*.booka.co.ke` subdomains are permitted only when `*.booka.co.ke` is explicitly listed; prefix/suffix wildcards and wildcard `*.vercel.app` origins are not allowed in production.
 
 **Frontend (.env)** (Next.js): 
 - `NEXT_PUBLIC_API_URL` (default: http://localhost:8080 for local dev) - **Required in production**: Set to your Render backend URL (e.g., https://ai-chatbot-1vkx.onrender.com)
@@ -132,6 +133,25 @@ Add an accessible floating chat widget button to your site by including `embed.j
 > Before embedding the booking page or floating widget on your website, a clinic administrator must add your website domain (e.g., `https://myclinic.com` or `https://*.myclinic.com`) to the **Allowed Embed Domains** list in the Admin Dashboard (**Clinic Setup** / **Share & Embed**).
 > If no domains are configured, iframe embedding is blocked (`frame-ancestors 'none'`) by default, while your direct booking link (`/book/<clinic-slug>`) continues to function normally.
 
+## Chatwoot Webhook Hardening & Switch-Over Plan
+
+Incoming Chatwoot WhatsApp webhooks verify authenticity using Chatwoot's HMAC-SHA256 headers:
+- `X-Chatwoot-Signature`: `sha256=<hex_hmac_sha256>`
+- `X-Chatwoot-Timestamp`: Unix timestamp in seconds (validated within +/- 5 minutes to prevent replay attacks)
+- Signed payload: `{timestamp}.{raw_body}`
+
+For older self-hosted Chatwoot versions that cannot sign webhooks, each clinic is also provisioned an unguessable per-tenant path token endpoint (`/t/<clinic-slug>/webhooks/chatwoot/<token>`). Query parameter authentication (`?secret=`) is disabled.
+
+### Safe Rollout (`CHATWOOT_WEBHOOK_ENFORCEMENT=log|enforce`)
+- **Existing deployments** default to `log` (unsigned requests are accepted, logged by `tenant_id`, counted, and flagged as **"WhatsApp webhook not secured"** to clinic admins and in the Platform Dashboard).
+- **New clinics and fresh deployments** default to `enforce` (unsigned or invalid requests receive `401` with a generic error response and a rate-limited audit entry).
+- **Rotating secrets** via **Integrations -> Regenerate Secret** keeps the previous secret and fallback path token valid for **24 hours** to support zero-downtime rotation.
+
+### Production Switch-Over Plan
+1. **Deploy in `log` mode**: Keep or set `CHATWOOT_WEBHOOK_ENFORCEMENT=log` on existing deployments and monitor the Platform Dashboard **WhatsApp Webhook Security** table (last-24h unsigned counts and `Last unsigned at`).
+2. **Distribute secrets to clinics**: Ask each clinic admin to open **WhatsApp & Integrations**, copy the auto-generated Webhook Security Secret into Chatwoot's webhook configuration (or copy the fallback tokenized URL if their Chatwoot instance cannot sign requests).
+3. **Switch to `enforce`**: Once the Platform Dashboard unsigned-webhooks table remains empty for **48 hours**, set `CHATWOOT_WEBHOOK_ENFORCEMENT=enforce` in production environment variables.
+
 
 ## Docker Deployment
 ```bash
@@ -154,7 +174,8 @@ Access:
    - `PORT=8080` (Render will override this automatically)
    - `TRUST_PROXY=true` (Required on Render so Fiber reads client IPs from X-Forwarded-For for accurate rate limiting)
    - `GROQ_API_KEY` - Your Groq API key
-   - `FRONTEND_URL` - Your Vercel frontend URL (e.g., `https://ai-chatbot-gamma-blue-98.vercel.app`)
+   - `FRONTEND_URL` - Your exact primary frontend URL (e.g., `https://www.booka.co.ke`)
+   - `CORS_ALLOWED_ORIGINS` - Comma-separated exact origins allowed by CORS (e.g., `https://www.booka.co.ke,https://app.booka.co.ke`; include `*.booka.co.ke` only if explicitly needed; no wildcard `*.vercel.app` origins in production)
    - `JWT_SECRET` - A strong, random secret of at least 32 characters (the server exits fatally if empty or weak)
    - `SQLITE_PATH` - Path to database file (e.g. `/data/appointments.db` on persistent disk)
    - `DEFAULT_PLATFORM_ADMIN_EMAIL` & `DEFAULT_PLATFORM_ADMIN_PASSWORD` - (Optional) Initial platform admin credentials
@@ -173,7 +194,7 @@ Access:
    - `NEXT_PUBLIC_API_URL` - Your Render backend URL (e.g., `https://ai-chatbot-1vkx.onrender.com`)
 3. Vercel will automatically detect Next.js and build/deploy
 
-**Important**: Make sure the `FRONTEND_URL` in your backend matches your Vercel URL exactly, otherwise you'll get CORS errors.
+**Important**: Make sure `CORS_ALLOWED_ORIGINS` (or `FRONTEND_URL`) in your backend matches your deployed frontend origin(s) exactly, otherwise you'll get CORS errors.
 
 ## Initial Setup & Credentials
 
@@ -266,6 +287,13 @@ You can configure the model via `GROQ_MODEL` environment variable. Some options:
 - `llama-3.3-70b-versatile` (default, recommended)
 - `llama-3.1-8b-instant` (faster, smaller)
 - `mixtral-8x7b-32768` (alternative)
+
+## LLM Privacy, PII Minimisation & Governance
+
+- **`LLM_PII_MASKING=true`** is enabled by default and strictly required in production (`APP_ENV=production`). Every Groq request across both the public web chatbot and the WhatsApp/Chatwoot AI receptionist masks phone numbers (`+254...`, `254...`, `07xx...`, `01xx...`), email addresses, and national-ID-like numbers into session-scoped placeholders (`[PHONE_1]`, `[EMAIL_1]`, `[NATIONAL_ID_1]`) in memory, and unmasks responses server-side.
+- **Tool Output Sanitization**: LLM tool outputs (including `get_patient_appointments`) strip phone numbers, email addresses, and internal patient IDs before returning results to the model.
+- **Documented Residual Risk**: Patient names (e.g. `Grace Wanjiku`) are **not** masked so the scheduling assistant can extract `patient_name` slots reliably. Prompts and LLM responses are never written to application logs.
+- **Groq Account Requirements**: Production deployments handling healthcare scheduling data **must** configure Groq with **Zero Data Retention (ZDR)** enabled and execute a **Data Processing Agreement (DPA)** with Groq.
 
 ## References
 - [Groq API Docs](https://console.groq.com/docs)

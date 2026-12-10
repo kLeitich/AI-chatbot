@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"log"
+	"net/url"
 	"os"
 	"os/signal"
 	"strings"
@@ -43,64 +44,154 @@ func loadEnvFile() {
 	}
 }
 
-// isAllowedCORSOrigin checks whether an incoming request Origin is permitted to access the API.
+func normalizeExactCORSOrigin(raw string) string {
+	clean := strings.ToLower(strings.TrimRight(strings.TrimSpace(raw), "/"))
+	if clean == "" || strings.Contains(clean, "*") {
+		return ""
+	}
+	u, err := url.Parse(clean)
+	if err != nil || u.Scheme == "" || u.Host == "" || u.User != nil || u.Opaque != "" || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+		return ""
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return ""
+	}
+	return u.Scheme + "://" + strings.ToLower(u.Host)
+}
+
+func isListedBookaWildcard(entry string) bool {
+	clean := strings.ToLower(strings.TrimRight(strings.TrimSpace(entry), "/"))
+	return clean == "*.booka.co.ke" || clean == "https://*.booka.co.ke"
+}
+
+func matchesBookaSubdomainOrigin(normalizedOrigin string) bool {
+	if !strings.HasPrefix(normalizedOrigin, "https://") {
+		return false
+	}
+	u, err := url.Parse(normalizedOrigin)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	if strings.ToLower(u.Host) != host {
+		return false
+	}
+	if !strings.HasSuffix(host, ".booka.co.ke") {
+		return false
+	}
+	sub := strings.TrimSuffix(host, ".booka.co.ke")
+	if sub == "" || strings.HasPrefix(sub, ".") || strings.HasSuffix(sub, ".") || strings.Contains(sub, "..") {
+		return false
+	}
+	for i := 0; i < len(sub); i++ {
+		c := sub[i]
+		isValid := (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '.'
+		if !isValid {
+			return false
+		}
+	}
+	return true
+}
+
+func appendUniqueCORSOrigin(dst []string, seen map[string]struct{}, candidate string) []string {
+	if candidate == "" {
+		return dst
+	}
+	if _, ok := seen[candidate]; ok {
+		return dst
+	}
+	seen[candidate] = struct{}{}
+	return append(dst, candidate)
+}
+
+// resolveConfiguredCORSOrigins parses CORS_ALLOWED_ORIGINS as an explicit allowlist of exact origins
+// (allowing *.booka.co.ke only when explicitly listed, and never allowing wildcard Vercel origins).
+func resolveConfiguredCORSOrigins(appEnv string) []string {
+	var origins []string
+	seen := make(map[string]struct{})
+
+	rawCORS := strings.TrimSpace(os.Getenv("CORS_ALLOWED_ORIGINS"))
+	if rawCORS != "" {
+		for _, item := range strings.Split(rawCORS, ",") {
+			trimmed := strings.TrimSpace(item)
+			if trimmed == "" {
+				continue
+			}
+			if isListedBookaWildcard(trimmed) {
+				origins = appendUniqueCORSOrigin(origins, seen, "*.booka.co.ke")
+				continue
+			}
+			if exact := normalizeExactCORSOrigin(trimmed); exact != "" {
+				origins = appendUniqueCORSOrigin(origins, seen, exact)
+			}
+		}
+		return origins
+	}
+
+	// Fallback when CORS_ALLOWED_ORIGINS is unset: exact FRONTEND_URL / legacy ALLOWED_ORIGINS (no wildcards),
+	// plus localhost defaults in development only.
+	for _, envName := range []string{"FRONTEND_URL", "ALLOWED_ORIGINS"} {
+		for _, item := range strings.Split(os.Getenv(envName), ",") {
+			if exact := normalizeExactCORSOrigin(item); exact != "" {
+				origins = appendUniqueCORSOrigin(origins, seen, exact)
+			}
+		}
+	}
+	if strings.EqualFold(strings.TrimSpace(appEnv), "development") {
+		origins = appendUniqueCORSOrigin(origins, seen, "http://localhost:3000")
+		origins = appendUniqueCORSOrigin(origins, seen, "http://127.0.0.1:3000")
+	}
+	return origins
+}
+
+// isAllowedCORSOrigin checks whether an incoming request Origin matches the explicit CORS allowlist.
 func isAllowedCORSOrigin(origin string, configuredOrigins []string) bool {
-	origin = strings.ToLower(strings.TrimSpace(origin))
-	if origin == "" {
+	norm := normalizeExactCORSOrigin(origin)
+	if norm == "" {
 		return false
 	}
 
-	// 1. Check configured origins from FRONTEND_URL and ALLOWED_ORIGINS
 	for _, allowed := range configuredOrigins {
-		clean := strings.ToLower(strings.TrimSpace(allowed))
-		if clean == "" {
+		if isListedBookaWildcard(allowed) {
+			if matchesBookaSubdomainOrigin(norm) {
+				return true
+			}
 			continue
 		}
-		if origin == clean {
+		if exact := normalizeExactCORSOrigin(allowed); exact != "" && norm == exact {
 			return true
 		}
-		if strings.HasPrefix(clean, "*.") && strings.HasSuffix(origin, clean[1:]) {
-			return true
-		}
-	}
-
-	// 2. Localhost development origins
-	if strings.HasPrefix(origin, "http://localhost:") || origin == "http://localhost" ||
-		strings.HasPrefix(origin, "http://127.0.0.1:") || origin == "http://127.0.0.1" {
-		return true
-	}
-
-	// 3. Official domain and subdomains
-	if origin == "https://www.booka.co.ke" || origin == "https://booka.co.ke" ||
-		strings.HasSuffix(origin, ".booka.co.ke") {
-		return true
-	}
-
-	// 4. Official Booka project Vercel deployments (restrict to booka/ai-chatbot prefixes to block arbitrary *.vercel.app attacker tenants)
-	if strings.HasPrefix(origin, "https://") && strings.HasSuffix(origin, ".vercel.app") {
-		subdomain := strings.TrimPrefix(origin, "https://")
-		subdomain = strings.TrimSuffix(subdomain, ".vercel.app")
-		if strings.HasPrefix(subdomain, "ai-chatbot") || strings.HasPrefix(subdomain, "booka") {
-			return true
-		}
-	}
-
-	// 5. Official Booka Render web service self-origin
-	if origin == "https://ai-chatbot-1vkx.onrender.com" {
-		return true
 	}
 
 	return false
 }
 
+func newCORSMiddleware(configuredOrigins []string) fiber.Handler {
+	return cors.New(cors.Config{
+		AllowOriginsFunc: func(origin string) bool {
+			return isAllowedCORSOrigin(origin, configuredOrigins)
+		},
+		AllowHeaders:     "Origin, Content-Type, Accept, Authorization, X-Requested-With",
+		AllowMethods:     "GET,POST,PUT,PATCH,DELETE,OPTIONS,HEAD",
+		AllowCredentials: true,
+	})
+}
+
 func main() {
 	loadEnvFile()
 
-	// CLI subcommand for creating platform admins securely
+	// CLI subcommands
 	if len(os.Args) > 1 && os.Args[1] == "create-platform-admin" {
 		dbPath := getEnv("SQLITE_PATH", "appointments.db")
 		_ = initDatabase(dbPath, "cli")
 		runCreatePlatformAdminCLI(os.Args[2:])
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "rotate-secrets" {
+		dbPath := getEnv("SQLITE_PATH", "appointments.db")
+		rawAppEnv := getEnv("APP_ENV", "production")
+		_ = initDatabase(dbPath, rawAppEnv)
+		runRotateSecretsCLI()
 		return
 	}
 
@@ -118,6 +209,9 @@ func main() {
 	port := getEnv("PORT", "8080")
 	dbPath := getEnv("SQLITE_PATH", "appointments.db")
 	defaultTenantID := initDatabase(dbPath, appEnv)
+	if err := validateSecretsStartup(appEnv); err != nil {
+		log.Fatalf("[FATAL CONFIG] %v", err)
+	}
 
 	if strings.EqualFold(appEnv, "development") {
 		// Seed default tenant admin only in development
@@ -206,27 +300,24 @@ func main() {
 		},
 	})
 
-	// CORS Configuration: support comma-separated origins, localhost, *.booka.co.ke, and *.vercel.app
-	rawFrontendURL := getEnv("FRONTEND_URL", "http://localhost:3000")
-	rawAllowedOrigins := getEnv("ALLOWED_ORIGINS", "")
-	var configuredOrigins []string
-	for _, item := range strings.Split(rawFrontendURL+","+rawAllowedOrigins, ",") {
-		trimmed := strings.TrimSpace(item)
-		if trimmed != "" {
-			configuredOrigins = append(configuredOrigins, trimmed)
-		}
-	}
-
-	log.Printf("[config] Configured frontend origins: %v (also allowing localhost, *.booka.co.ke, *.vercel.app)", configuredOrigins)
-
-	app.Use(cors.New(cors.Config{
-		AllowOriginsFunc: func(origin string) bool {
-			return isAllowedCORSOrigin(origin, configuredOrigins)
+	chatwootWebhookLimiter := limiter.New(limiter.Config{
+		Max:        120,
+		Expiration: 1 * time.Minute,
+		KeyGenerator: func(c *fiber.Ctx) string {
+			return c.IP()
 		},
-		AllowHeaders:     "Origin, Content-Type, Accept, Authorization, X-Requested-With",
-		AllowMethods:     "GET,POST,PUT,PATCH,DELETE,OPTIONS,HEAD",
-		AllowCredentials: true,
-	}))
+		LimitReached: func(c *fiber.Ctx) error {
+			return fiber.NewError(fiber.StatusTooManyRequests, "Too many webhook requests.")
+		},
+	})
+
+	clerkSyncLimiter := newClerkSyncRateLimiter()
+
+	// CORS Configuration: explicit allowlist from CORS_ALLOWED_ORIGINS (*.booka.co.ke only if listed; no wildcard Vercel origins)
+	configuredOrigins := resolveConfiguredCORSOrigins(appEnv)
+	log.Printf("[config] CORS allowed origins (%s): %v", appEnv, configuredOrigins)
+
+	app.Use(newCORSMiddleware(configuredOrigins))
 
 	// Health check
 	app.Get("/health", func(c *fiber.Ctx) error {
@@ -242,11 +333,11 @@ func main() {
 	app.Post("/auth/change-password", jwtMiddleware, changePasswordHandler)
 	app.Post("/auth/forgot-password", passwordResetLimiter, forgotPasswordHandler)
 	app.Post("/auth/reset-password", passwordResetLimiter, resetPasswordHandler)
-	app.Post("/auth/clerk/sync", authLimiter, clerkSyncHandler)
+	app.Post("/auth/clerk/sync", clerkSyncLimiter, clerkSyncHandler)
 	app.Get("/auth/google-calendar/callback", googleCalendarOAuthCallbackHandler)
 
 	// Webhooks
-	app.Post("/webhooks/chatwoot", chatwootWebhookHandler)
+	app.Post("/webhooks/chatwoot", chatwootWebhookLimiter, chatwootWebhookHandler)
 	app.Post("/webhooks/payments/express/:token", darajaWebhookLimiter, darajaSTKCallbackHandler)
 	app.Post("/webhooks/payments/c2b/validation/:token", darajaWebhookLimiter, darajaC2BValidationHandler)
 	app.Post("/webhooks/payments/c2b/confirmation/:token", darajaWebhookLimiter, darajaC2BConfirmationHandler)
@@ -274,8 +365,9 @@ func main() {
 	tenant.Get("/branches", listBranchesHandler)
 	tenant.Get("/reasons", listReasons)
 	tenant.Get("/availability", getAvailability)
-	tenant.Post("/webhooks/chatwoot", chatwootWebhookHandler)
-	tenant.Post("/auth/clerk/sync", authLimiter, clerkSyncHandler)
+	tenant.Post("/webhooks/chatwoot", chatwootWebhookLimiter, chatwootWebhookHandler)
+	tenant.Post("/webhooks/chatwoot/:token", chatwootWebhookLimiter, chatwootWebhookHandler)
+	tenant.Post("/auth/clerk/sync", clerkSyncLimiter, clerkSyncHandler)
 
 	// Admin and staff endpoints with granular permissions
 	admin := tenant.Group("/admin", jwtMiddleware, tenantUserMiddleware, requireBillingActiveWrite)
@@ -284,24 +376,25 @@ func main() {
 	admin.Post("/appointments", requirePermission(PermAppointmentsCreate), createAppointment)
 	admin.Put("/appointments/:id", updateAppointment)
 	admin.Delete("/appointments/:id", requirePermission(PermAppointmentsDelete), deleteAppointment)
-	admin.Get("/patients", requirePermission(PermAppointmentsView), listPatientsHandler)
-	admin.Post("/patients", requirePermission(PermAppointmentsCreate), createPatientHandler)
-	admin.Patch("/patients/:id", requirePermission(PermAppointmentsEdit), patchPatientHandler)
-	admin.Get("/patients/:id/records", requirePermission(PermAppointmentsView), listPatientRecordsHandler)
-	admin.Get("/patients/:id/allergies", requirePermission(PermAppointmentsView), listPatientAllergiesHandler)
-	admin.Post("/patients/:id/allergies", requirePermission(PermAppointmentsEdit), createPatientAllergyHandler)
-	admin.Patch("/patients/:id/allergies/:allergyId", requirePermission(PermAppointmentsEdit), patchPatientAllergyHandler)
-	admin.Delete("/patients/:id/allergies/:allergyId", requirePermission(PermAppointmentsEdit), deletePatientAllergyHandler)
-	admin.Get("/patients/:id/prescriptions", requirePermission(PermAppointmentsView), listPatientPrescriptionsHandler)
-	admin.Post("/patients/:id/prescriptions", requirePermission(PermAppointmentsEdit), createPatientPrescriptionHandler)
-	admin.Patch("/patients/:id/prescriptions/:rxId", requirePermission(PermAppointmentsEdit), patchPatientPrescriptionHandler)
-	admin.Get("/visits", requirePermission(PermAppointmentsView), listVisitsHandler)
-	admin.Post("/visits", requirePermission(PermAppointmentsCreate), createVisitHandler)
-	admin.Patch("/visits/:id", requirePermission(PermAppointmentsEdit), patchVisitHandler)
-	admin.Get("/patient-flow", requirePermission(PermAppointmentsView), listPatientFlowHandler)
-	admin.Post("/patient-flow", requirePermission(PermAppointmentsCreate), createPatientFlowHandler)
-	admin.Patch("/patient-flow/:id/move", requirePermission(PermAppointmentsEdit), movePatientFlowHandler)
-	admin.Get("/patient-flow/:id/events", requirePermission(PermAppointmentsView), listPatientFlowEventsHandler)
+	admin.Get("/patients", requirePermission(PermPatientsView), listPatientsHandler)
+	admin.Get("/patients/:id", requirePermission(PermPatientsView), getPatientHandler)
+	admin.Post("/patients", requirePermission(PermPatientsManage), createPatientHandler)
+	admin.Patch("/patients/:id", requirePermission(PermPatientsManage), patchPatientHandler)
+	admin.Get("/patients/:id/records", requirePermission(PermRecordsView), listPatientRecordsHandler)
+	admin.Get("/patients/:id/allergies", requirePermission(PermRecordsView), listPatientAllergiesHandler)
+	admin.Post("/patients/:id/allergies", requirePermission(PermRecordsWrite), createPatientAllergyHandler)
+	admin.Patch("/patients/:id/allergies/:allergyId", requirePermission(PermRecordsWrite), patchPatientAllergyHandler)
+	admin.Delete("/patients/:id/allergies/:allergyId", requirePermission(PermRecordsWrite), deletePatientAllergyHandler)
+	admin.Get("/patients/:id/prescriptions", requirePermission(PermRecordsView), listPatientPrescriptionsHandler)
+	admin.Post("/patients/:id/prescriptions", requirePermission(PermPrescriptionsWrite), createPatientPrescriptionHandler)
+	admin.Patch("/patients/:id/prescriptions/:rxId", requirePermission(PermPrescriptionsWrite), patchPatientPrescriptionHandler)
+	admin.Get("/visits", requirePermission(PermRecordsView), listVisitsHandler)
+	admin.Post("/visits", requirePermission(PermRecordsWrite), createVisitHandler)
+	admin.Patch("/visits/:id", requirePermission(PermRecordsWrite), patchVisitHandler)
+	admin.Get("/patient-flow", requirePermission(PermFlowView), listPatientFlowHandler)
+	admin.Post("/patient-flow", requirePermission(PermFlowManage), createPatientFlowHandler)
+	admin.Patch("/patient-flow/:id/move", requirePermission(PermFlowManage), movePatientFlowHandler)
+	admin.Get("/patient-flow/:id/events", requirePermission(PermFlowView), listPatientFlowEventsHandler)
 	admin.Get("/doctors", requirePermission(PermDoctorsView), listDoctors)
 	admin.Post("/doctors", requirePermission(PermDoctorsManage), createDoctor)
 	admin.Patch("/doctors/:id", requirePermission(PermDoctorsManage), patchDoctor)
@@ -321,6 +414,7 @@ func main() {
 	admin.Get("/onboarding", getClinicOnboardingHandler)
 	admin.Patch("/onboarding", requirePermission(PermSettingsManage), updateClinicOnboardingHandler)
 	admin.Post("/integrations/chatwoot/test", requirePermission(PermSettingsManage), testChatwootConnectionHandler)
+	admin.Post("/integrations/chatwoot/webhook-secret/regenerate", requirePermission(PermSettingsManage), regenerateChatwootWebhookSecretHandler)
 	admin.Get("/integrations/chatwoot/sessions", requirePermission(PermSettingsManage), listChatwootSessionsHandler)
 	admin.Get("/integrations/chatwoot/sessions/:sessionID/messages", requirePermission(PermSettingsManage), listChatwootSessionMessagesHandler)
 	admin.Post("/integrations/chatwoot/sessions/:sessionID/reply", requirePermission(PermSettingsManage), replyChatwootSessionHandler)
@@ -360,6 +454,7 @@ func main() {
 	admin.Patch("/users/:id/visibility", tenantAdminMiddleware, updateUserVisibilityHandler)
 	admin.Patch("/users/:id/status", tenantAdminMiddleware, updateUserStatusHandler)
 	admin.Post("/users/:id/reset-password", tenantAdminMiddleware, resetUserPasswordHandler)
+	admin.Post("/notices/clinical-access/dismiss", tenantAdminMiddleware, dismissClinicalAccessNoticeHandler)
 	admin.Get("/audit", tenantAdminMiddleware, listTenantAuditLogs)
 
 	// Graceful shutdown handling
@@ -398,6 +493,7 @@ func registerPlatformRoutes(app *fiber.App) {
 	platform.Get("/billing/payments", listPlatformBillingPaymentsHandler)
 	platform.Get("/billing/unallocated", listPlatformUnallocatedPaymentsHandler)
 	platform.Post("/billing/tenants/:id/adjust", platformBillingAdjustHandler)
+	platform.Get("/security/chatwoot-unsigned", listPlatformChatwootUnsignedHandler)
 }
 
 // getEnv returns env variable or fallback

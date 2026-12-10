@@ -3,22 +3,69 @@ import { useEffect, useState, useCallback } from 'react'
 import api from '../lib/api'
 import { clinicApi } from '../services/clinicApi'
 
-const AVAILABLE_PERMISSIONS = [
-  'appointments.view',
-  'appointments.create',
-  'appointments.edit',
-  'appointments.cancel',
-  'appointments.delete',
-  'doctors.view',
-  'doctors.manage',
-  'reasons.manage',
-  'settings.manage',
+const PERMISSION_GROUPS = [
+  {
+    key: 'scheduling',
+    label: 'Scheduling & Operations',
+    permissions: [
+      'appointments.view',
+      'appointments.create',
+      'appointments.edit',
+      'appointments.cancel',
+      'appointments.delete',
+      'doctors.view',
+      'doctors.manage',
+      'reasons.manage',
+      'settings.manage',
+      'billing.view',
+    ],
+  },
+  {
+    key: 'clinical',
+    label: 'Clinical',
+    permissions: [
+      'patients.view',
+      'patients.manage',
+      'records.view',
+      'records.write',
+      'prescriptions.write',
+      'flow.view',
+      'flow.manage',
+    ],
+  },
 ]
 
 const PRESET_MAP = {
   viewer: ['appointments.view', 'doctors.view'],
-  doctor: ['appointments.view', 'appointments.create', 'appointments.edit', 'doctors.view'],
-  receptionist: ['appointments.view', 'appointments.create', 'appointments.edit', 'appointments.cancel', 'doctors.view'],
+  doctor: [
+    'appointments.view',
+    'appointments.create',
+    'appointments.edit',
+    'doctors.view',
+    'patients.view',
+    'records.view',
+    'records.write',
+    'prescriptions.write',
+    'flow.view',
+  ],
+  clinician: [
+    'patients.view',
+    'records.view',
+    'records.write',
+    'prescriptions.write',
+    'flow.view',
+  ],
+  receptionist: [
+    'appointments.view',
+    'appointments.create',
+    'appointments.edit',
+    'appointments.cancel',
+    'doctors.view',
+    'patients.view',
+    'patients.manage',
+    'flow.view',
+    'flow.manage',
+  ],
   manager: [
     'appointments.view',
     'appointments.create',
@@ -29,6 +76,11 @@ const PRESET_MAP = {
     'doctors.manage',
     'reasons.manage',
     'settings.manage',
+    'patients.view',
+    'patients.manage',
+    'records.view',
+    'flow.view',
+    'flow.manage',
   ],
 }
 
@@ -154,6 +206,7 @@ export default function TeamManagement({ tenant }) {
       setTempPasswordNotice({
         email: res.data?.email || addEmail,
         password: res.data?.temporary_password,
+        inviteToken: res.data?.invite_token || '',
         action: 'create',
       })
       setShowAddModal(false)
@@ -283,6 +336,14 @@ export default function TeamManagement({ tenant }) {
             <p className="text-sm mt-1">
               Temporary Password: <strong className="bg-white px-2 py-0.5 border border-amber-200 rounded font-mono text-base">{tempPasswordNotice.password}</strong>
             </p>
+            {tempPasswordNotice.inviteToken && (
+              <p className="text-xs mt-1.5">
+                Google SSO Invite Token (7d):{' '}
+                <strong className="bg-white px-2 py-0.5 border border-amber-200 rounded font-mono select-all">
+                  {tempPasswordNotice.inviteToken}
+                </strong>
+              </p>
+            )}
             <p className="text-xs text-amber-700 mt-2">
               Please copy this password and securely share it with the team member. They will be required to change it on their next login.
             </p>
@@ -462,27 +523,34 @@ export default function TeamManagement({ tenant }) {
                   className="w-full border rounded-lg p-2 text-sm bg-white"
                 >
                   <option value="custom">Custom Selection</option>
-                  <option value="doctor">Doctor (Appointments, patient flow &amp; schedules)</option>
-                  <option value="viewer">Viewer (View appointments & doctors)</option>
-                  <option value="receptionist">Receptionist (Book, edit, cancel appointments)</option>
-                  <option value="manager">Manager (All appointment & doctor management)</option>
+                  <option value="clinician">Clinician (Patients, clinical notes, allergies &amp; prescriptions)</option>
+                  <option value="doctor">Doctor (Appointments + Clinician chart access)</option>
+                  <option value="viewer">Viewer (View appointments & doctors only)</option>
+                  <option value="receptionist">Receptionist (Appointments, demographics &amp; patient flow)</option>
+                  <option value="manager">Manager (Operations + read-only clinical records)</option>
                 </select>
               </div>
 
-              <div className="border rounded-lg p-3 bg-slate-50 space-y-2">
-                <span className="text-xs font-semibold text-slate-700 block">Permissions:</span>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  {AVAILABLE_PERMISSIONS.map((perm) => (
-                    <label key={perm} className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={editPerms.includes(perm)}
-                        onChange={() => toggleEditPerm(perm)}
-                      />
-                      <span>{perm}</span>
-                    </label>
-                  ))}
-                </div>
+              <div className="border rounded-lg p-3 bg-slate-50 space-y-3 max-h-72 overflow-y-auto">
+                {PERMISSION_GROUPS.map((group) => (
+                  <div key={group.key} className="space-y-1.5" data-testid={`permission-group-${group.key}`}>
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600 block">
+                      {group.label}
+                    </span>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {group.permissions.map((perm) => (
+                        <label key={perm} className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={editPerms.includes(perm)}
+                            onChange={() => toggleEditPerm(perm)}
+                          />
+                          <span>{perm}</span>
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                ))}
               </div>
 
               <div className="flex justify-end gap-2 pt-2 border-t">
@@ -542,16 +610,18 @@ export default function TeamManagement({ tenant }) {
                   onChange={(e) => {
                     const nextPreset = e.target.value
                     setAddPreset(nextPreset)
-                    if (nextPreset === 'doctor') setAddJobTitle('Doctor')
+                    if (nextPreset === 'clinician') setAddJobTitle('Clinician')
+                    else if (nextPreset === 'doctor') setAddJobTitle('Doctor')
                     else if (nextPreset === 'receptionist') setAddJobTitle('Receptionist')
                     else if (nextPreset === 'manager') setAddJobTitle('Clinic Manager')
                   }}
                   className="w-full border rounded-lg p-2.5 text-sm bg-white"
                 >
-                  <option value="doctor">Doctor (Clinical scheduling &amp; patient flow)</option>
-                  <option value="receptionist">Receptionist (Book, edit, cancel appointments)</option>
-                  <option value="viewer">Viewer (View appointments & doctors)</option>
-                  <option value="manager">Manager (All appointment & doctor management)</option>
+                  <option value="clinician">Clinician (Patients, clinical notes, allergies &amp; prescriptions)</option>
+                  <option value="doctor">Doctor (Appointments + Clinician chart access)</option>
+                  <option value="receptionist">Receptionist (Appointments, demographics &amp; patient flow)</option>
+                  <option value="viewer">Viewer (View appointments & doctors only)</option>
+                  <option value="manager">Manager (Operations + read-only clinical records)</option>
                   <option value="custom">Custom Permissions</option>
                 </select>
               </div>
@@ -589,20 +659,26 @@ export default function TeamManagement({ tenant }) {
               </div>
 
               {addPreset === 'custom' && (
-                <div className="border rounded-lg p-3 bg-slate-50 space-y-2">
-                  <span className="text-xs font-semibold text-slate-600 block">Select Permissions:</span>
-                  <div className="grid grid-cols-2 gap-2">
-                    {AVAILABLE_PERMISSIONS.map((perm) => (
-                      <label key={perm} className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={customPerms.includes(perm)}
-                          onChange={() => toggleCustomPerm(perm)}
-                        />
-                        <span>{perm}</span>
-                      </label>
-                    ))}
-                  </div>
+                <div className="border rounded-lg p-3 bg-slate-50 space-y-3 max-h-64 overflow-y-auto">
+                  {PERMISSION_GROUPS.map((group) => (
+                    <div key={group.key} className="space-y-1.5">
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600 block">
+                        {group.label}
+                      </span>
+                      <div className="grid grid-cols-2 gap-2">
+                        {group.permissions.map((perm) => (
+                          <label key={perm} className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={customPerms.includes(perm)}
+                              onChange={() => toggleCustomPerm(perm)}
+                            />
+                            <span>{perm}</span>
+                          </label>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
                 </div>
               )}
 

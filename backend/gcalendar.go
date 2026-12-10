@@ -98,7 +98,7 @@ func resolveGoogleOAuthAppCreds(tenant Tenant) (string, string) {
 	if cid == "" {
 		cid = strings.TrimSpace(os.Getenv("GOOGLE_CLIENT_ID"))
 	}
-	csec := strings.TrimSpace(tenant.GoogleClientSecret)
+	csec := strings.TrimSpace(decryptSecretOrPlaintext(tenant.GoogleClientSecret))
 	if csec == "" {
 		csec = strings.TrimSpace(os.Getenv("GOOGLE_CLIENT_SECRET"))
 	}
@@ -229,14 +229,14 @@ func findDoctorCalendarCredentials(tenant Tenant, app *Appointment, doctorName s
 	}
 
 	calID = strings.TrimSpace(doc.GoogleCalendarID)
-	refreshToken = strings.TrimSpace(doc.GoogleCalendarToken)
+	refreshToken = strings.TrimSpace(decryptSecretOrPlaintext(doc.GoogleCalendarToken))
 
 	// Also check if a user linked to this doctor holds an individual Google Calendar SSO token
 	if refreshToken == "" {
 		var linkedUser User
 		if err := db.Where("tenant_id = ? AND doctor_id = ? AND can_sync_own_calendar = ? AND google_calendar_token <> ''",
 			tenant.ID, doc.ID, true).First(&linkedUser).Error; err == nil {
-			refreshToken = strings.TrimSpace(linkedUser.GoogleCalendarToken)
+			refreshToken = strings.TrimSpace(decryptSecretOrPlaintext(linkedUser.GoogleCalendarToken))
 			if calID == "" {
 				calID = strings.TrimSpace(linkedUser.GoogleCalendarID)
 			}
@@ -252,7 +252,7 @@ func findDoctorCalendarCredentials(tenant Tenant, app *Appointment, doctorName s
 
 	// Legacy shared Google Workspace flow: doctor has explicit Calendar ID using clinic OAuth token
 	if calID != "" && tenant.GoogleCalendarEnabled {
-		clinicTok := strings.TrimSpace(tenant.GoogleCalendarToken)
+		clinicTok := strings.TrimSpace(decryptSecretOrPlaintext(tenant.GoogleCalendarToken))
 		if clinicTok == "" {
 			clinicTok = strings.TrimSpace(os.Getenv("GOOGLE_CALENDAR_REFRESH_TOKEN"))
 		}
@@ -290,7 +290,7 @@ func resolveCalendarSyncTargets(tenant Tenant, app *Appointment) []calendarSyncT
 		if clinicCalID == "" {
 			clinicCalID = getEnv("GOOGLE_CALENDAR_ID", "primary")
 		}
-		clinicTok := strings.TrimSpace(tenant.GoogleCalendarToken)
+		clinicTok := strings.TrimSpace(decryptSecretOrPlaintext(tenant.GoogleCalendarToken))
 		if clinicTok == "" {
 			clinicTok = strings.TrimSpace(os.Getenv("GOOGLE_CALENDAR_REFRESH_TOKEN"))
 		}
@@ -472,7 +472,7 @@ func deleteGoogleCalendarEvent(tenant Tenant, googleEventID string, calID string
 	}
 
 	cid, csec := resolveGoogleOAuthAppCreds(tenant)
-	return deleteGoogleCalendarEventWithToken(cid, csec, tenant.GoogleCalendarToken, googleEventID, calID)
+	return deleteGoogleCalendarEventWithToken(cid, csec, decryptSecretOrPlaintext(tenant.GoogleCalendarToken), googleEventID, calID)
 }
 
 func deleteGoogleCalendarEventWithToken(clientID, clientSecret, refreshToken, googleEventID, calID string) error {
@@ -518,12 +518,12 @@ func deleteAppointmentGoogleCalendarEvents(tenant Tenant, app *Appointment) erro
 	if clinicEv == "" && app.DoctorGoogleEventID == "" {
 		clinicEv = strings.TrimSpace(app.GoogleEventID)
 	}
-	if clinicEv != "" && (tenant.GoogleCalendarToken != "" || os.Getenv("GOOGLE_CALENDAR_REFRESH_TOKEN") != "") {
+	if clinicEv != "" && (decryptSecretOrPlaintext(tenant.GoogleCalendarToken) != "" || os.Getenv("GOOGLE_CALENDAR_REFRESH_TOKEN") != "") {
 		clinicCal := strings.TrimSpace(tenant.GoogleCalendarID)
 		if clinicCal == "" {
 			clinicCal = "primary"
 		}
-		_ = deleteGoogleCalendarEventWithToken(cid, csec, tenant.GoogleCalendarToken, clinicEv, clinicCal)
+		_ = deleteGoogleCalendarEventWithToken(cid, csec, decryptSecretOrPlaintext(tenant.GoogleCalendarToken), clinicEv, clinicCal)
 	}
 
 	docEv := strings.TrimSpace(app.DoctorGoogleEventID)
@@ -670,8 +670,11 @@ func sanitizeCalendarReturnURL(raw, tenantSlug string) string {
 	if err != nil || parsed.Host == "" {
 		return fallback
 	}
-	allowedOrigins := strings.Split(getEnv("CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000"), ",")
 	origin := strings.ToLower(parsed.Scheme + "://" + parsed.Host)
+	if isAllowedCORSOrigin(origin, resolveConfiguredCORSOrigins(os.Getenv("APP_ENV"))) {
+		return clean
+	}
+	allowedOrigins := strings.Split(getEnv("CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000"), ",")
 	for _, ao := range allowedOrigins {
 		if strings.ToLower(strings.TrimSpace(ao)) == origin {
 			return clean
@@ -847,13 +850,21 @@ func googleCalendarOAuthCallbackHandler(c *fiber.Ctx) error {
 	}
 
 	refreshToSave := strings.TrimSpace(tok.RefreshToken)
+	encryptedRefresh := ""
+	if refreshToSave != "" {
+		enc, encErr := encryptSecretStrict(refreshToSave)
+		if encErr != nil {
+			return sendError(c, fiber.StatusInternalServerError, ErrCodeServerError, "failed to encrypt calendar credential")
+		}
+		encryptedRefresh = enc
+	}
 	switch st.Mode {
 	case "clinic":
 		updates := map[string]interface{}{
 			"google_calendar_enabled": true,
 		}
-		if refreshToSave != "" {
-			updates["google_calendar_token"] = refreshToSave
+		if encryptedRefresh != "" {
+			updates["google_calendar_token"] = encryptedRefresh
 		}
 		if connectedEmail != "" {
 			updates["google_connected_email"] = connectedEmail
@@ -866,8 +877,8 @@ func googleCalendarOAuthCallbackHandler(c *fiber.Ctx) error {
 	case "doctor":
 		if st.DoctorID > 0 {
 			updates := map[string]interface{}{}
-			if refreshToSave != "" {
-				updates["google_calendar_token"] = refreshToSave
+			if encryptedRefresh != "" {
+				updates["google_calendar_token"] = encryptedRefresh
 			}
 			if connectedEmail != "" {
 				updates["google_connected_email"] = connectedEmail
@@ -884,8 +895,8 @@ func googleCalendarOAuthCallbackHandler(c *fiber.Ctx) error {
 		var user User
 		if err := db.Where("id = ? AND tenant_id = ?", st.UserID, tenant.ID).First(&user).Error; err == nil {
 			uUpdates := map[string]interface{}{}
-			if refreshToSave != "" {
-				uUpdates["google_calendar_token"] = refreshToSave
+			if encryptedRefresh != "" {
+				uUpdates["google_calendar_token"] = encryptedRefresh
 			}
 			if connectedEmail != "" {
 				uUpdates["google_connected_email"] = connectedEmail
@@ -903,8 +914,8 @@ func googleCalendarOAuthCallbackHandler(c *fiber.Ctx) error {
 			}
 			if targetDocID > 0 {
 				dUpdates := map[string]interface{}{}
-				if refreshToSave != "" {
-					dUpdates["google_calendar_token"] = refreshToSave
+				if encryptedRefresh != "" {
+					dUpdates["google_calendar_token"] = encryptedRefresh
 				}
 				if connectedEmail != "" {
 					dUpdates["google_connected_email"] = connectedEmail

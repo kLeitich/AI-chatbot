@@ -173,6 +173,18 @@ func movePatientFlowHandler(c *fiber.Ctx) error {
 	if err := db.Where("id = ? AND tenant_id = ?", flowID, tenantID).First(&flow).Error; err != nil {
 		return sendError(c, fiber.StatusNotFound, ErrCodeNotFound, "patient flow card not found")
 	}
+	if restricted, _, matchNames := resolveUserAppointmentScope(c, tenantID); restricted {
+		allowed := false
+		for _, nm := range matchNames {
+			if strings.EqualFold(strings.TrimSpace(flow.Doctor), nm) {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			return sendError(c, fiber.StatusForbidden, ErrCodePermissionDenied, "access denied: patient flow item is not assigned to your linked doctor")
+		}
+	}
 
 	var req struct {
 		ToStage       string  `json:"to_stage"`
@@ -266,6 +278,18 @@ func listPatientFlowEventsHandler(c *fiber.Ctx) error {
 	var flow PatientFlow
 	if err := db.Where("id = ? AND tenant_id = ?", flowID, tenantID).First(&flow).Error; err != nil {
 		return sendError(c, fiber.StatusNotFound, ErrCodeNotFound, "patient flow card not found")
+	}
+	if restricted, _, matchNames := resolveUserAppointmentScope(c, tenantID); restricted {
+		allowed := false
+		for _, nm := range matchNames {
+			if strings.EqualFold(strings.TrimSpace(flow.Doctor), nm) {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			return sendError(c, fiber.StatusForbidden, ErrCodePermissionDenied, "access denied: patient flow item is not assigned to your linked doctor")
+		}
 	}
 	var events []PatientFlowEvent
 	if err := db.Where("flow_id = ? AND tenant_id = ?", flowID, tenantID).Order("moved_at ASC, id ASC").Find(&events).Error; err != nil {

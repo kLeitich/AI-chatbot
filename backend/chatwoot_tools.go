@@ -436,6 +436,7 @@ func ExecuteBookingTool(tenant Tenant, session *ChatSession, toolName string, ra
 			Status:                 StatusConfirmed,
 			Source:                 &sourceWA,
 			ChatwootConversationID: &session.ChatwootConversationID,
+			ConsentRecordID:        session.ConsentRecordID,
 		}
 
 		err := db.Transaction(func(tx *gorm.DB) error {
@@ -491,7 +492,33 @@ func ExecuteBookingTool(tenant Tenant, session *ChatSession, toolName string, ra
 			tenant.ID, session.PatientPhone, todayStr, StatusCancelled).
 			Order("date ASC, time ASC").Find(&appts)
 
-		res.Payload = toJSON(map[string]interface{}{"appointments": appts, "count": len(appts)})
+		// Tool results given to the LLM MUST NEVER include phone numbers, emails, or patient IDs.
+		type safeLLMAppt struct {
+			ID          uint   `json:"id"`
+			Reference   string `json:"reference"`
+			Doctor      string `json:"doctor"`
+			BranchName  string `json:"branch_name,omitempty"`
+			Date        string `json:"date"`
+			Time        string `json:"time"`
+			Reason      string `json:"reason"`
+			Status      string `json:"status"`
+			PatientName string `json:"patient_name"`
+		}
+		sanitized := make([]safeLLMAppt, 0, len(appts))
+		for _, ap := range appts {
+			sanitized = append(sanitized, safeLLMAppt{
+				ID:          ap.ID,
+				Reference:   fmt.Sprintf("BK-%d-%d", tenant.ID, ap.ID),
+				Doctor:      ap.Doctor,
+				BranchName:  ap.BranchName,
+				Date:        ap.Date,
+				Time:        ap.Time,
+				Reason:      ap.Reason,
+				Status:      ap.Status,
+				PatientName: ap.PatientName,
+			})
+		}
+		res.Payload = toJSON(map[string]interface{}{"appointments": sanitized, "count": len(sanitized)})
 
 	case "cancel_appointment":
 		apptID := getUint("appointment_id")

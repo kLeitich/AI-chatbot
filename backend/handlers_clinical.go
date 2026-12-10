@@ -7,6 +7,64 @@ import (
 	"github.com/gofiber/fiber/v2"
 )
 
+type doctorScopeFilter struct {
+	doctorID   uint
+	matchNames []string
+}
+
+func appointmentMatchesDoctorScope(ap Appointment, doctorID uint, nameSet map[string]bool) bool {
+	if doctorID > 0 && ap.DoctorID != nil && *ap.DoctorID == doctorID {
+		return true
+	}
+	return len(nameSet) > 0 && nameSet[strings.ToLower(strings.TrimSpace(ap.Doctor))]
+}
+
+func isPatientVisibleToDoctorScope(tenantID uint, scope doctorScopeFilter, p Patient) bool {
+	if db == nil {
+		return false
+	}
+	if scope.doctorID == 0 && len(scope.matchNames) == 0 {
+		return false
+	}
+
+	var appts []Appointment
+	q := db.Where("tenant_id = ?", tenantID)
+	switch {
+	case scope.doctorID > 0 && len(scope.matchNames) > 0:
+		q = q.Where("doctor_id = ? OR LOWER(TRIM(doctor)) IN ?", scope.doctorID, scope.matchNames)
+	case scope.doctorID > 0:
+		q = q.Where("doctor_id = ?", scope.doctorID)
+	default:
+		q = q.Where("LOWER(TRIM(doctor)) IN ?", scope.matchNames)
+	}
+	if err := q.Find(&appts).Error; err != nil {
+		return false
+	}
+
+	pPhone := strings.TrimSpace(p.Phone)
+	pName := strings.ToLower(strings.TrimSpace(p.Name))
+	for _, ap := range appts {
+		if ap.PatientID != nil && *ap.PatientID == p.ID {
+			return true
+		}
+		if pPhone != "" && strings.TrimSpace(ap.PatientPhone) == pPhone {
+			return true
+		}
+		if pName != "" && strings.ToLower(strings.TrimSpace(ap.PatientName)) == pName {
+			return true
+		}
+	}
+	return false
+}
+
+func canAccessPatientForUserScope(c *fiber.Ctx, tenantID uint, p Patient) bool {
+	restricted, docID, matchNames := resolveUserAppointmentScope(c, tenantID)
+	if !restricted {
+		return true
+	}
+	return isPatientVisibleToDoctorScope(tenantID, doctorScopeFilter{doctorID: docID, matchNames: matchNames}, p)
+}
+
 func loadTenantPatient(c *fiber.Ctx, tenantID uint) (Patient, bool, error) {
 	patientID, err := c.ParamsInt("id")
 	if err != nil || patientID <= 0 {
@@ -15,6 +73,9 @@ func loadTenantPatient(c *fiber.Ctx, tenantID uint) (Patient, bool, error) {
 	var p Patient
 	if err := db.Where("id = ? AND tenant_id = ?", patientID, tenantID).First(&p).Error; err != nil {
 		return Patient{}, false, sendError(c, fiber.StatusNotFound, ErrCodeNotFound, "patient not found")
+	}
+	if !canAccessPatientForUserScope(c, tenantID, p) {
+		return Patient{}, false, sendError(c, fiber.StatusForbidden, ErrCodePermissionDenied, "access denied: patient is not assigned to your linked doctor schedule")
 	}
 	return p, true, nil
 }
@@ -34,6 +95,8 @@ func listPatientAllergiesHandler(c *fiber.Ctx) error {
 	if err := db.Where("tenant_id = ? AND patient_id = ?", tenantID, p.ID).Order("created_at DESC").Find(&rows).Error; err != nil {
 		return sendError(c, fiber.StatusInternalServerError, ErrCodeServerError, "failed to list allergies")
 	}
+	actorID, actorRole := getActorInfo(c)
+	recordAuditLog(actorID, actorRole, tenantID, "read", "patient_allergies", p.ID, c.IP())
 	return c.JSON(rows)
 }
 
@@ -156,6 +219,8 @@ func listPatientPrescriptionsHandler(c *fiber.Ctx) error {
 	if err := db.Where("tenant_id = ? AND patient_id = ?", tenantID, p.ID).Order("created_at DESC").Find(&rows).Error; err != nil {
 		return sendError(c, fiber.StatusInternalServerError, ErrCodeServerError, "failed to list prescriptions")
 	}
+	actorID, actorRole := getActorInfo(c)
+	recordAuditLog(actorID, actorRole, tenantID, "read", "patient_prescriptions", p.ID, c.IP())
 	return c.JSON(rows)
 }
 
@@ -256,6 +321,9 @@ func listPatientRecordsHandler(c *fiber.Ctx) error {
 	_ = db.Where("tenant_id = ? AND (patient_id = ? OR LOWER(patient_name) = ?)", tenantID, p.ID, strings.ToLower(p.Name)).
 		Order("date DESC, time DESC, created_at DESC").Find(&visits).Error
 
+	actorID, actorRole := getActorInfo(c)
+	recordAuditLog(actorID, actorRole, tenantID, "read", "patient_records", p.ID, c.IP())
+
 	return c.JSON(fiber.Map{
 		"patient":       p,
 		"allergies":     allergies,
@@ -271,8 +339,24 @@ func listVisitsHandler(c *fiber.Ctx) error {
 	if !ok || tenantID == 0 {
 		return sendError(c, fiber.StatusUnauthorized, ErrCodeTokenExpired, "tenant not found in token")
 	}
+	restricted, _, matchNames := resolveUserAppointmentScope(c, tenantID)
+	nameSet := make(map[string]bool, len(matchNames))
+	for _, nm := range matchNames {
+		nameSet[strings.ToLower(strings.TrimSpace(nm))] = true
+	}
+
 	query := db.Where("tenant_id = ?", tenantID)
+	var auditPatientID uint
 	if pid := strings.TrimSpace(c.Query("patient_id")); pid != "" {
+		var p Patient
+		if err := db.Where("id = ? AND tenant_id = ?", pid, tenantID).First(&p).Error; err == nil {
+			if !canAccessPatientForUserScope(c, tenantID, p) {
+				return sendError(c, fiber.StatusForbidden, ErrCodePermissionDenied, "access denied: patient is not assigned to your linked doctor schedule")
+			}
+			auditPatientID = p.ID
+		} else if restricted {
+			return sendError(c, fiber.StatusForbidden, ErrCodePermissionDenied, "access denied: patient not accessible in own calendar scope")
+		}
 		query = query.Where("patient_id = ?", pid)
 	}
 	if aid := strings.TrimSpace(c.Query("appointment_id")); aid != "" {
@@ -282,6 +366,24 @@ func listVisitsHandler(c *fiber.Ctx) error {
 	if err := query.Order("date DESC, time DESC, created_at DESC").Limit(100).Find(&visits).Error; err != nil {
 		return sendError(c, fiber.StatusInternalServerError, ErrCodeServerError, "failed to load visit records")
 	}
+	if restricted {
+		filtered := make([]VisitRecord, 0, len(visits))
+		for _, v := range visits {
+			if v.PatientID != nil && *v.PatientID > 0 {
+				var pt Patient
+				if err := db.Where("id = ? AND tenant_id = ?", *v.PatientID, tenantID).First(&pt).Error; err == nil && canAccessPatientForUserScope(c, tenantID, pt) {
+					filtered = append(filtered, v)
+					continue
+				}
+			}
+			if len(nameSet) > 0 && nameSet[strings.ToLower(strings.TrimSpace(v.Doctor))] {
+				filtered = append(filtered, v)
+			}
+		}
+		visits = filtered
+	}
+	actorID, actorRole := getActorInfo(c)
+	recordAuditLog(actorID, actorRole, tenantID, "read", "visit_records", auditPatientID, c.IP())
 	return c.JSON(visits)
 }
 
@@ -312,6 +414,26 @@ func createVisitHandler(c *fiber.Ctx) error {
 	}
 	if strings.TrimSpace(req.PatientName) == "" && req.PatientID == nil && req.AppointmentID == nil {
 		return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "patient or appointment reference required")
+	}
+	if req.PatientID != nil && *req.PatientID > 0 {
+		var pt Patient
+		if err := db.Where("id = ? AND tenant_id = ?", *req.PatientID, tenantID).First(&pt).Error; err != nil {
+			return sendError(c, fiber.StatusNotFound, ErrCodeNotFound, "patient not found")
+		}
+		if !canAccessPatientForUserScope(c, tenantID, pt) {
+			return sendError(c, fiber.StatusForbidden, ErrCodePermissionDenied, "access denied: patient is not assigned to your linked doctor schedule")
+		}
+	} else if restricted, _, matchNames := resolveUserAppointmentScope(c, tenantID); restricted {
+		allowed := false
+		for _, nm := range matchNames {
+			if strings.EqualFold(strings.TrimSpace(req.Doctor), nm) {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			return sendError(c, fiber.StatusForbidden, ErrCodePermissionDenied, "access denied: visit doctor is outside your own schedule scope")
+		}
 	}
 
 	visit := VisitRecord{
@@ -350,6 +472,26 @@ func patchVisitHandler(c *fiber.Ctx) error {
 	var visit VisitRecord
 	if err := db.Where("id = ? AND tenant_id = ?", visitID, tenantID).First(&visit).Error; err != nil {
 		return sendError(c, fiber.StatusNotFound, ErrCodeNotFound, "visit record not found")
+	}
+	if restricted, _, matchNames := resolveUserAppointmentScope(c, tenantID); restricted {
+		allowed := false
+		if visit.PatientID != nil && *visit.PatientID > 0 {
+			var pt Patient
+			if err := db.Where("id = ? AND tenant_id = ?", *visit.PatientID, tenantID).First(&pt).Error; err == nil {
+				allowed = canAccessPatientForUserScope(c, tenantID, pt)
+			}
+		}
+		if !allowed {
+			for _, nm := range matchNames {
+				if strings.EqualFold(strings.TrimSpace(visit.Doctor), nm) {
+					allowed = true
+					break
+				}
+			}
+		}
+		if !allowed {
+			return sendError(c, fiber.StatusForbidden, ErrCodePermissionDenied, "access denied: visit record is outside your own schedule scope")
+		}
 	}
 
 	var req struct {

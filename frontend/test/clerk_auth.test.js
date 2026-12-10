@@ -383,10 +383,11 @@ describe('clerkAuth bundled Core 3 helper', () => {
       },
     })
 
-    await confirmClerkAccountLink({ onSuccess })
+    await confirmClerkAccountLink({ password: 'ExistingPassword123!', onSuccess })
     expect(api.post).toHaveBeenLastCalledWith('/auth/clerk/sync', {
       token: 'clerk_jwt_link',
       company_name: '',
+      link_password: 'ExistingPassword123!',
       confirm_link: true,
     })
     expect(localStorage.getItem('token')).toBe('booka_jwt_linked')
@@ -394,5 +395,32 @@ describe('clerkAuth bundled Core 3 helper', () => {
 
     await cancelClerkAccountLink()
     expect(mockSignOut).toHaveBeenCalled()
+  })
+
+  it('forwards invite_token query param when syncing invited staff Clerk session', async () => {
+    mockGetToken.mockResolvedValue('clerk_jwt_invited')
+    mockLoad.mockImplementation(async () => {
+      mockClerkInstance.session = { getToken: mockGetToken }
+    })
+    window.history.replaceState({}, '', '/login?invite_token=inv_secret_777')
+    api.post.mockResolvedValueOnce({
+      data: {
+        token: 'booka_jwt_invited',
+        user: { role: 'staff', tenant_id: 9 },
+        tenant: { slug: 'westlands', name: 'Westlands' },
+      },
+    })
+
+    await initiateClerkGoogleAuth({
+      mode: 'signIn',
+      tenant: 'westlands',
+      clerkPublishableKey: 'pk_test_aW52aXRlZA==',
+    })
+
+    expect(api.post).toHaveBeenLastCalledWith('/t/westlands/auth/clerk/sync', {
+      token: 'clerk_jwt_invited',
+      company_name: '',
+      invite_token: 'inv_secret_777',
+    })
   })
 })

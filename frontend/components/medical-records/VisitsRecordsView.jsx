@@ -38,6 +38,8 @@ export default function VisitsRecordsView({
   onSelectAppointment,
   onQuickBookSlot,
   canCreateAppointment = false,
+  canViewRecords = true,
+  canWriteRecords = canCreateAppointment,
 }) {
   const days = useMemo(() => buildUpcomingDays(7), [])
   const [selectedDay, setSelectedDay] = useState(days[0]?.iso || '')
@@ -63,7 +65,7 @@ export default function VisitsRecordsView({
   })
 
   useEffect(() => {
-    if (!tenant) return
+    if (!tenant || !canViewRecords) return
     let cancelled = false
     clinicApi
       .listVisits(tenant)
@@ -74,7 +76,7 @@ export default function VisitsRecordsView({
     return () => {
       cancelled = true
     }
-  }, [tenant])
+  }, [tenant, canViewRecords])
 
   const nextVisit = useMemo(() => {
     const active = appointments.filter((a) => a.status !== 'cancelled' && a.status !== 'completed')
@@ -272,7 +274,7 @@ export default function VisitsRecordsView({
           </div>
           <div className="flex items-center gap-3">
             <span className="text-xs font-medium text-[#707582]">{clinicalVisits.length} encounters</span>
-            {canCreateAppointment && (
+            {canWriteRecords && (
               <button
                 type="button"
                 onClick={() => setShowRecordModal(true)}

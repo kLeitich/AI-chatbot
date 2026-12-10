@@ -409,12 +409,13 @@ func companyRegisterHandler(c *fiber.Ctx) error {
 	}
 
 	tenant := Tenant{
-		Slug:                tenantSlug,
-		Name:                req.CompanyName,
-		BookingLinkEnabled:  true,
-		AllowedEmbedOrigins: "[]",
-		OnboardingCompleted: false,
-		OnboardingStep:      1,
+		Slug:                           tenantSlug,
+		Name:                           req.CompanyName,
+		BookingLinkEnabled:             true,
+		AllowedEmbedOrigins:            "[]",
+		OnboardingCompleted:            false,
+		OnboardingStep:                 1,
+		ChatwootWebhookEnforcementMode: "enforce",
 	}
 	if err := db.Create(&tenant).Error; err != nil {
 		return fiber.NewError(fiber.StatusInternalServerError, "failed to create company")

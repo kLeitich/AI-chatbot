@@ -177,7 +177,10 @@ export default function Chatbot({
   const [loading, setLoading] = useState(false)
   const [toast, setToast] = useState(null)
   const [sessionId, setSessionId] = useState('')
+  const [consentAccepted, setConsentAccepted] = useState(false)
+  const [consentError, setConsentError] = useState('')
   const bottomRef = useRef(null)
+  const hasConsented = consentAccepted || messages.some((m) => m.role === 'user')
 
   useEffect(() => {
     if (!publicConfig?.name) return
@@ -207,18 +210,32 @@ export default function Chatbot({
     setMessages([initialGreeting])
     setInput('')
     setSessionId('')
+    setConsentAccepted(false)
+    setConsentError('')
     safeRemoveStorage('chat_session_id_' + tenant)
   }
 
   const send = async () => {
     const userText = input.trim()
     if (!userText || loading) return
+    if (!hasConsented) {
+      setConsentError('Please agree to the scheduling and privacy notice before sending your first message.')
+      return
+    }
+    setConsentError('')
+    const isFirstUserMessage = messages.filter((m) => m.role === 'user').length === 0
     setMessages((prev) => [...prev, { role: 'user', text: userText }])
     setInput('')
     setLoading(true)
     try {
       const payload = { message: userText }
       if (sessionId) payload.session_id = sessionId
+      if (isFirstUserMessage) {
+        payload.consent_accepted = true
+        if (publicConfig?.consent_policy_version) {
+          payload.policy_version = publicConfig.consent_policy_version
+        }
+      }
 
       // Pass context on the first user message only
       const userMessageCount = messages.filter((m) => m.role === 'user').length
@@ -391,27 +408,67 @@ export default function Chatbot({
           <div ref={bottomRef} />
         </div>
 
-        {/* Disclosure & Composer */}
+        {/* Explicit Consent & Composer */}
         <div className="border-t border-[#E6E7EB] bg-white px-4 sm:px-5 py-3.5 space-y-2.5">
-          <div className="flex items-start gap-2 text-xs text-[#707582] leading-relaxed">
-            <ShieldCheck className="h-3.5 w-3.5 text-[#304BFF] shrink-0 mt-0.5" />
-            <div>
-              This assistant collects your name, preferred time and reason for visit to book an appointment at {clinicName}. Messages are processed by an AI service.
-              {privacyUrl && (
-                <>
-                  {' '}
-                  <a
-                    href={privacyUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="underline text-[#304BFF] hover:text-[#243CE0] font-semibold"
-                  >
-                    Privacy Policy
-                  </a>
-                </>
-              )}
+          {!hasConsented ? (
+            <label
+              data-testid="explicit-consent-box"
+              className="flex items-start gap-2.5 rounded-xl border border-[#BECBFF] bg-[#EEF1FF]/60 p-3 text-xs text-[#171923] leading-relaxed cursor-pointer select-none"
+            >
+              <input
+                type="checkbox"
+                data-testid="consent-checkbox"
+                checked={consentAccepted}
+                onChange={(e) => {
+                  setConsentAccepted(e.target.checked)
+                  if (e.target.checked) setConsentError('')
+                }}
+                className="mt-0.5 h-4 w-4 rounded border-[#304BFF] text-[#304BFF] focus:ring-[#304BFF]"
+              />
+              <span>
+                <strong>I agree</strong> that {clinicName} may process my name, preferred appointment time, and visit reason using an automated scheduling assistant.
+                {privacyUrl && (
+                  <>
+                    {' '}
+                    <a
+                      href={privacyUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="underline text-[#304BFF] hover:text-[#243CE0] font-semibold"
+                    >
+                      Privacy Policy
+                    </a>
+                  </>
+                )}
+              </span>
+            </label>
+          ) : (
+            <div className="flex items-center gap-2 text-[11px] text-[#707582]">
+              <ShieldCheck className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
+              <span>
+                Consent recorded for this session.
+                {privacyUrl && (
+                  <>
+                    {' '}
+                    <a
+                      href={privacyUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="underline text-[#304BFF] hover:text-[#243CE0] font-semibold"
+                    >
+                      Privacy Policy
+                    </a>
+                  </>
+                )}
+              </span>
             </div>
-          </div>
+          )}
+
+          {consentError && (
+            <div className="text-xs font-medium text-rose-700" role="alert">
+              {consentError}
+            </div>
+          )}
 
           <div className="flex items-end gap-2.5">
             <textarea
@@ -427,7 +484,7 @@ export default function Chatbot({
               type="button"
               onClick={send}
               className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#304BFF] hover:bg-[#243CE0] px-5 py-3 text-sm font-semibold text-white shadow-sm disabled:opacity-50 transition shrink-0"
-              disabled={loading}
+              disabled={loading || !hasConsented}
             >
               <Send className="h-4 w-4" />
               <span>Send</span>

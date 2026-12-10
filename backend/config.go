@@ -69,6 +69,12 @@ func validateConfig(rawAppEnv, jwtSecret string) error {
 			jwtSecretKey = []byte(jwtSecret)
 		}
 		jwtSecretMu.Unlock()
+		if err := validateSecretsConfig(appEnv); err != nil {
+			return err
+		}
+		if err := validateLLMPIIConfig(appEnv); err != nil {
+			return err
+		}
 		return validateBillingConfig(appEnv)
 	}
 
@@ -86,6 +92,12 @@ func validateConfig(rawAppEnv, jwtSecret string) error {
 	jwtSecretMu.Lock()
 	jwtSecretKey = []byte(jwtSecret)
 	jwtSecretMu.Unlock()
+	if err := validateSecretsConfig(appEnv); err != nil {
+		return err
+	}
+	if err := validateLLMPIIConfig(appEnv); err != nil {
+		return err
+	}
 	return validateBillingConfig(appEnv)
 }
 
@@ -173,6 +185,12 @@ func validateBillingConfig(appEnv string) error {
 		}
 		if appEnv == "development" && darajaEnv == "production" {
 			return fmt.Errorf("live production Daraja configuration is forbidden when APP_ENV=development")
+		}
+	}
+
+	if rawCWMode := strings.ToLower(strings.TrimSpace(os.Getenv("CHATWOOT_WEBHOOK_ENFORCEMENT"))); rawCWMode != "" {
+		if rawCWMode != "log" && rawCWMode != "enforce" {
+			return fmt.Errorf("CHATWOOT_WEBHOOK_ENFORCEMENT must be 'log' or 'enforce' when set")
 		}
 	}
 

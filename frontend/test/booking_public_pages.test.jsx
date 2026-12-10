@@ -49,8 +49,8 @@ describe('Public Booking Pages (/book/:tenant and /embed/:tenant)', () => {
     expect(headings.length).toBeGreaterThanOrEqual(1)
     expect(screen.getByText(/Book your appointment with our medical team/i)).toBeInTheDocument()
 
-    // AI disclosure should be rendered with privacy link
-    expect(screen.getByText(/This assistant collects your name/i)).toBeInTheDocument()
+    // Explicit consent notice should be rendered with privacy link and I agree checkbox
+    expect(screen.getByText(/I agree/i)).toBeInTheDocument()
     const privacyLink = await screen.findByRole('link', { name: /Privacy Policy/i })
     expect(privacyLink).toHaveAttribute('href', 'https://sunrise.com/privacy')
   })
@@ -112,6 +112,8 @@ describe('Public Booking Pages (/book/:tenant and /embed/:tenant)', () => {
     const input = screen.getByPlaceholderText(/Book me with Dr./i)
     fireEvent.change(input, { target: { value: 'Hi there' } })
     const sendBtn = screen.getByRole('button', { name: /Send/i })
+    expect(sendBtn).toBeDisabled()
+    fireEvent.click(screen.getByTestId('consent-checkbox'))
     fireEvent.click(sendBtn)
 
     await waitFor(() => {
@@ -119,6 +121,7 @@ describe('Public Booking Pages (/book/:tenant and /embed/:tenant)', () => {
         '/t/sunrise-clinic/chat',
         {
           message: 'Hi there',
+          consent_accepted: true,
           context: {
             doctor_id: 4,
             reason_id: 2,
@@ -162,6 +165,8 @@ describe('Public Booking Pages (/book/:tenant and /embed/:tenant)', () => {
 
     const { unmount } = render(<EmbedTenantPage />)
     expect(await screen.findByRole('heading', { name: 'Embed Clinic' })).toBeInTheDocument()
+    expect(screen.getByTestId('consent-checkbox')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Send/i })).toBeDisabled()
     unmount()
 
     // 2. Embed disabled state

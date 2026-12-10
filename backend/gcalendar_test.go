@@ -252,14 +252,14 @@ func TestDualCalendarSyncAndIndividualOAuthSSO(t *testing.T) {
 
 	var refreshedUser User
 	db.First(&refreshedUser, docUser.ID)
-	if refreshedUser.GoogleCalendarToken != "refresh-doc-individual" || refreshedUser.GoogleConnectedEmail != "dr.sarah.personal@gmail.com" {
-		t.Fatalf("expected user OAuth credentials saved, got token=%q email=%q", refreshedUser.GoogleCalendarToken, refreshedUser.GoogleConnectedEmail)
+	if !isEncryptedSecret(refreshedUser.GoogleCalendarToken) || decryptSecretOrPlaintext(refreshedUser.GoogleCalendarToken) != "refresh-doc-individual" || refreshedUser.GoogleConnectedEmail != "dr.sarah.personal@gmail.com" {
+		t.Fatalf("expected encrypted user OAuth credentials saved, got token=%q email=%q", refreshedUser.GoogleCalendarToken, refreshedUser.GoogleConnectedEmail)
 	}
 
 	var refreshedDoc Doctor
 	db.First(&refreshedDoc, doc.ID)
-	if refreshedDoc.GoogleCalendarToken != "refresh-doc-individual" || refreshedDoc.GoogleConnectedEmail != "dr.sarah.personal@gmail.com" {
-		t.Fatalf("expected doctor OAuth credentials saved, got token=%q email=%q", refreshedDoc.GoogleCalendarToken, refreshedDoc.GoogleConnectedEmail)
+	if !isEncryptedSecret(refreshedDoc.GoogleCalendarToken) || decryptSecretOrPlaintext(refreshedDoc.GoogleCalendarToken) != "refresh-doc-individual" || refreshedDoc.GoogleConnectedEmail != "dr.sarah.personal@gmail.com" {
+		t.Fatalf("expected encrypted doctor OAuth credentials saved, got token=%q email=%q", refreshedDoc.GoogleCalendarToken, refreshedDoc.GoogleConnectedEmail)
 	}
 
 	// 3. Sync appointment -> creates event on BOTH individual doctor calendar AND clinic calendar

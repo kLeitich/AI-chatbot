@@ -213,7 +213,7 @@ func GrantCreditsTx(tx *gorm.DB, tenantID uint, source string, qty int, expiresA
 	return lot, nil
 }
 
-// GrantSignupCreditsIfEnabledTx grants 10 free 12-month credits on signup idempotently when BILLING_ENABLED=true.
+// GrantSignupCreditsIfEnabledTx grants 5 free 12-month trial credits on signup idempotently when BILLING_ENABLED=true.
 func GrantSignupCreditsIfEnabledTx(tx *gorm.DB, tenantID uint, actor string) error {
 	if !isBillingEnabled() || tenantID == 0 {
 		return nil
@@ -228,9 +228,41 @@ func GrantSignupCreditsIfEnabledTx(tx *gorm.DB, tenantID uint, actor string) err
 		now.AddDate(0, SignupGrantExpiryMonths, 0),
 		idemKey,
 		actor,
-		"Initial 10 free signup credits",
+		"Initial 5 free signup credits",
 	)
 	return err
+}
+
+func activeLotRemainingTx(tx *gorm.DB, tenantID uint, nowUTC time.Time) (int, error) {
+	var total int64
+	if err := tx.Model(&CreditLot{}).
+		Where("tenant_id = ? AND qty_remaining > 0 AND expires_at > ?", tenantID, nowUTC).
+		Select("COALESCE(SUM(qty_remaining), 0)").
+		Scan(&total).Error; err != nil {
+		return 0, err
+	}
+	return int(total), nil
+}
+
+// isTrialEnded reports whether a trialing subscription has ended via either 7-day expiry
+// or exhausting its free trial credits before 7 days (when billing is enabled).
+func isTrialEnded(sub Subscription, lotRemaining int, nowUTC time.Time) bool {
+	if sub.Status != SubStatusTrialing {
+		return false
+	}
+	if sub.TrialEndsAt != nil && nowUTC.After(*sub.TrialEndsAt) {
+		return true
+	}
+	return isBillingEnabled() && lotRemaining <= 0
+}
+
+// isFreeTrialExpired reports whether a free-plan account has an expired trial
+// (either still trialing with ended trial conditions or already moved to suspended from free trial).
+func isFreeTrialExpired(sub Subscription, lotRemaining int, nowUTC time.Time) bool {
+	if isTrialEnded(sub, lotRemaining, nowUTC) {
+		return true
+	}
+	return sub.Status == SubStatusSuspended && (sub.Plan == "" || sub.Plan == "free") && sub.TrialEndsAt != nil
 }
 
 // ComputeTenantBalanceTx returns active non-expired lot remaining credits, grace_debt, and net balance (can be negative down to -10).
@@ -240,15 +272,11 @@ func ComputeTenantBalanceTx(tx *gorm.DB, tenantID uint, now time.Time) (lotRemai
 		return 0, 0, 0, Subscription{}, err
 	}
 
-	var total int64
-	if err := tx.Model(&CreditLot{}).
-		Where("tenant_id = ? AND qty_remaining > 0 AND expires_at > ?", tenantID, now.UTC()).
-		Select("COALESCE(SUM(qty_remaining), 0)").
-		Scan(&total).Error; err != nil {
+	lotRemaining, err = activeLotRemainingTx(tx, tenantID, now.UTC())
+	if err != nil {
 		return 0, 0, 0, sub, err
 	}
 
-	lotRemaining = int(total)
 	graceDebt = sub.GraceDebt
 	netBalance = lotRemaining - graceDebt
 	return lotRemaining, graceDebt, netBalance, sub, nil
@@ -314,7 +342,20 @@ func SpendCreditForBookingTx(tx *gorm.DB, tenantID uint, app *Appointment, actor
 	}
 
 	if spentLotID == nil {
-		// No lot credits left — check grace allowance (up to BookingGraceLimit bookings below zero)
+		// Free trials end once their credits run out — do not extend grace bookings during trial.
+		if sub.Status == SubStatusTrialing {
+			_ = tx.Model(&Subscription{}).Where("id = ?", sub.ID).Updates(map[string]interface{}{
+				"status":         SubStatusSuspended,
+				"trial_ends_at":  &nowUTC,
+				"period_end":     nowUTC,
+				"past_due_since": &nowUTC,
+			}).Error
+			return &InsufficientCreditsError{
+				Code:    ErrCodeTenantSuspended,
+				Message: "Online booking is unavailable, please call the clinic.",
+			}
+		}
+		// Paid/active clinics: check grace allowance (up to BookingGraceLimit bookings below zero)
 		res := tx.Model(&Subscription{}).
 			Where("id = ? AND grace_debt < ?", sub.ID, BookingGraceLimit).
 			Update("grace_debt", gorm.Expr("grace_debt + 1"))
@@ -343,6 +384,23 @@ func SpendCreditForBookingTx(tx *gorm.DB, tenantID uint, app *Appointment, actor
 	}
 	if err := tx.Create(&entry).Error; err != nil {
 		return err
+	}
+
+	// If a trialing clinic just used its final trial credit before 7 days, end the trial immediately.
+	if sub.Status == SubStatusTrialing {
+		if remAfter, remErr := activeLotRemainingTx(tx, tenantID, nowUTC); remErr == nil && remAfter <= 0 {
+			_ = tx.Model(&Subscription{}).Where("id = ?", sub.ID).Updates(map[string]interface{}{
+				"status":         SubStatusSuspended,
+				"trial_ends_at":  &nowUTC,
+				"period_end":     nowUTC,
+				"past_due_since": &nowUTC,
+			}).Error
+			if billingNotifier != nil {
+				key := fmt.Sprintf("trial_expired_credits:%d:%s", tenantID, nowUTC.Format("2006-01-02"))
+				_ = billingNotifier.Notify(tx, tenantID, "trial_expired", key,
+					"Your 5 free trial credits have been used, so your free trial has ended. Subscribe to a plan or purchase credits to reactivate online booking.")
+			}
+		}
 	}
 
 	// Check threshold alerts (20%, 10%, 0% remaining)
@@ -471,38 +529,31 @@ func CanTenantBookOnline(tenantID uint, now time.Time) (allowed bool, code strin
 	if !isBillingEnabled() || db == nil || tenantID == 0 {
 		return true, "", nil
 	}
-	_, graceDebt, _, sub, err := ComputeTenantBalanceTx(db, tenantID, now.UTC())
+	nowUTC := now.UTC()
+	lotRem, graceDebt, _, sub, err := ComputeTenantBalanceTx(db, tenantID, nowUTC)
 	if err != nil {
 		return false, "", err
 	}
-	if sub.Status == SubStatusSuspended || sub.Status == SubStatusCancelled {
+	if sub.Status == SubStatusSuspended || sub.Status == SubStatusCancelled || isTrialEnded(sub, lotRem, nowUTC) {
 		return false, ErrCodeTenantSuspended, nil
 	}
-	if sub.Status == SubStatusTrialing && sub.TrialEndsAt != nil && now.UTC().After(*sub.TrialEndsAt) {
-		return false, ErrCodeTenantSuspended, nil
-	}
-	lotRem := 0
-	var total int64
-	_ = db.Model(&CreditLot{}).
-		Where("tenant_id = ? AND qty_remaining > 0 AND expires_at > ?", tenantID, now.UTC()).
-		Select("COALESCE(SUM(qty_remaining), 0)").Scan(&total).Error
-	lotRem = int(total)
 	if lotRem == 0 && graceDebt >= BookingGraceLimit {
 		return false, ErrCodeNoCredits, nil
 	}
 	return true, "", nil
 }
 
-// IsTenantDashboardReadOnly returns true when billing is enabled and the tenant is suspended.
+// IsTenantDashboardReadOnly returns true when billing is enabled and the tenant is suspended or trial ended.
 func IsTenantDashboardReadOnly(tenantID uint) bool {
 	if !isBillingEnabled() || db == nil || tenantID == 0 {
 		return false
 	}
-	var sub Subscription
-	if err := db.Where("tenant_id = ?", tenantID).First(&sub).Error; err != nil {
+	nowUTC := time.Now().UTC()
+	lotRem, _, _, sub, err := ComputeTenantBalanceTx(db, tenantID, nowUTC)
+	if err != nil {
 		return false
 	}
-	if sub.Status == SubStatusTrialing && sub.TrialEndsAt != nil && time.Now().UTC().After(*sub.TrialEndsAt) {
+	if isTrialEnded(sub, lotRem, nowUTC) {
 		return true
 	}
 	return sub.Status == SubStatusSuspended || sub.Status == SubStatusCancelled

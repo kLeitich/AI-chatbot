@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"log"
 	"os"
@@ -138,6 +139,11 @@ func migrateUsersToPermissions() {
 
 // initDatabase connects to PostgreSQL (if DATABASE_URL is set) or SQLite (for local dev/tests), runs migrations, and conditionally seeds data
 func initDatabase(dbPath string, appEnv string) uint {
+	if strings.EqualFold(strings.TrimSpace(appEnv), "development") {
+		setSecretsAppEnv("development")
+	} else if strings.EqualFold(strings.TrimSpace(appEnv), "production") || strings.EqualFold(strings.TrimSpace(appEnv), "staging") {
+		setSecretsAppEnv(appEnv)
+	}
 	dbLogger := logger.New(
 		log.New(os.Stdout, "\r\n", log.LstdFlags),
 		logger.Config{
@@ -180,13 +186,21 @@ func initDatabase(dbPath string, appEnv string) uint {
 		}
 	}
 
-	if err := db.AutoMigrate(&Tenant{}, &Branch{}, &Patient{}, &User{}, &Doctor{}, &ReasonOption{}, &Appointment{}, &ChatSession{}, &ChatMessage{}, &ChatwootProcessedMessage{}, &AuditLog{}, &UserPermission{}, &PasswordResetToken{}, &Subscription{}, &CreditLot{}, &CreditLedger{}, &Payment{}, &Invoice{}, &BillingEvent{}, &BillingAlert{}, &JobLock{}, &UnallocatedPayment{}, &ProviderPlan{}, &PatientAllergy{}, &PatientPrescription{}, &VisitRecord{}, &DoctorTimeOff{}, &PatientFlow{}, &PatientFlowEvent{}); err != nil {
+	var preExistingTenantCount int64
+	if db.Migrator().HasTable(&Tenant{}) {
+		_ = db.Table("tenants").Count(&preExistingTenantCount).Error
+	}
+
+	if err := db.AutoMigrate(&Tenant{}, &Branch{}, &Patient{}, &User{}, &Doctor{}, &ReasonOption{}, &Appointment{}, &ChatSession{}, &ChatMessage{}, &ChatwootProcessedMessage{}, &ChatwootUnsignedWebhookEvent{}, &ConsentRecord{}, &AppMetadata{}, &AuditLog{}, &UserPermission{}, &PasswordResetToken{}, &Subscription{}, &CreditLot{}, &CreditLedger{}, &Payment{}, &Invoice{}, &BillingEvent{}, &BillingAlert{}, &JobLock{}, &UnallocatedPayment{}, &ProviderPlan{}, &PatientAllergy{}, &PatientPrescription{}, &VisitRecord{}, &DoctorTimeOff{}, &PatientFlow{}, &PatientFlowEvent{}); err != nil {
 		log.Fatalf("failed to migrate database: %v", err)
 	}
 
 	migrateAppointmentReminderColumns()
 	migrateUsersToPermissions()
 	backfillTenantSettings()
+	migrateChatwootWebhookSecurity(preExistingTenantCount > 0)
+	migrateClinicalPermissions(preExistingTenantCount > 0)
+	_ = migrateEncryptPlaintextSecrets()
 
 	defaultTenantID := ensureDefaultTenant()
 	backfillTenantIDs(defaultTenantID)
@@ -204,10 +218,11 @@ func ensureDefaultTenant() uint {
 	}
 
 	t = Tenant{
-		Slug:                defaultTenantSlug,
-		Name:                "Default Clinic",
-		BookingLinkEnabled:  true,
-		AllowedEmbedOrigins: "[]",
+		Slug:                           defaultTenantSlug,
+		Name:                           "Default Clinic",
+		BookingLinkEnabled:             true,
+		AllowedEmbedOrigins:            "[]",
+		ChatwootWebhookEnforcementMode: "enforce",
 	}
 	if err := db.Create(&t).Error; err != nil {
 		log.Fatalf("failed to create default tenant: %v", err)
@@ -317,4 +332,96 @@ func migrateAppointmentReminderColumns() {
 	}
 	_ = db.Model(&Appointment{}).Where("reminder_24h_sent IS NULL").Update("reminder_24h_sent", false).Error
 	_ = db.Model(&Appointment{}).Where("reminder_3h_sent IS NULL").Update("reminder_3h_sent", false).Error
+}
+
+const appMetaClinicalPermsKey = "migration_clinical_perms_v1"
+
+func migrateClinicalPermissions(hasPreExistingTenants bool) {
+	if db == nil {
+		return
+	}
+	var existing AppMetadata
+	if err := db.Where("key = ?", appMetaClinicalPermsKey).First(&existing).Error; err == nil {
+		return
+	}
+	if !hasPreExistingTenants {
+		_ = db.Create(&AppMetadata{Key: appMetaClinicalPermsKey, Value: "done"}).Error
+		return
+	}
+	runLeastPrivilegeClinicalMigration()
+}
+
+func runLeastPrivilegeClinicalMigration() {
+	if db == nil {
+		return
+	}
+	var tenants []Tenant
+	if err := db.Order("id ASC").Find(&tenants).Error; err != nil {
+		return
+	}
+
+	for _, t := range tenants {
+		var users []User
+		if err := db.Where("tenant_id = ? AND role NOT IN (?, ?)", t.ID, RolePlatformAdmin, RoleTenantAdmin).
+			Order("id ASC").Find(&users).Error; err != nil {
+			continue
+		}
+
+		var patientsViewCnt, flowViewCnt, patientsManageCnt, clinicianCnt int
+		lostUsers := make([]ClinicalAccessLostUser, 0)
+
+		for _, u := range users {
+			perms, _ := getUserPermissions(u.ID)
+			had := make(map[string]bool, len(perms))
+			for _, p := range perms {
+				had[p] = true
+			}
+
+			toGrant := make([]string, 0, 6)
+			if had[PermAppointmentsView] {
+				if !had[PermPatientsView] {
+					patientsViewCnt++
+				}
+				if !had[PermFlowView] {
+					flowViewCnt++
+				}
+				toGrant = append(toGrant, PermPatientsView, PermFlowView)
+			}
+			if had[PermAppointmentsEdit] {
+				if !had[PermPatientsManage] {
+					patientsManageCnt++
+				}
+				toGrant = append(toGrant, PermPatientsManage)
+			}
+
+			isDoctorLinked := u.DoctorID != nil && *u.DoctorID > 0
+			if isDoctorLinked {
+				toGrant = append(toGrant, PermissionPresets["clinician"]...)
+				clinicianCnt++
+			} else if had[PermAppointmentsView] && !had[PermRecordsView] && !had[PermRecordsWrite] && !had[PermPrescriptionsWrite] {
+				lostUsers = append(lostUsers, ClinicalAccessLostUser{
+					ID:       u.ID,
+					Email:    u.Email,
+					FullName: u.FullName,
+				})
+			}
+
+			if len(toGrant) > 0 {
+				_ = assignUserPermissions(db, u.ID, toGrant)
+			}
+		}
+
+		log.Printf("[MIGRATION 4.3] tenant=%d (%s): patients.view=%d flow.view=%d patients.manage=%d clinician_preset=%d lost_clinical_access=%d",
+			t.ID, t.Slug, patientsViewCnt, flowViewCnt, patientsManageCnt, clinicianCnt, len(lostUsers))
+
+		if len(lostUsers) > 0 {
+			rawJSON, _ := json.Marshal(lostUsers)
+			_ = db.Model(&Tenant{}).Where("id = ?", t.ID).Updates(map[string]interface{}{
+				"clinical_migration_notice":    string(rawJSON),
+				"clinical_migration_dismissed": false,
+			}).Error
+		}
+	}
+
+	_ = db.Save(&AppMetadata{Key: appMetaClinicalPermsKey, Value: "done"}).Error
 }

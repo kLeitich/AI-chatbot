@@ -15,7 +15,11 @@ export default function PatientDirectory({
   onPatientUpdated,
   onBookForPatient,
   canCreatePatient = false,
-  canViewClinicalRecords = true,
+  canManagePatient = canCreatePatient,
+  canViewClinicalRecords = false,
+  canWriteClinicalRecords = false,
+  canWritePrescriptions = false,
+  canCreateAppointment = canCreatePatient,
 }) {
   const [search, setSearch] = useState('')
   const [genderFilter, setGenderFilter] = useState('all')
@@ -85,7 +89,11 @@ export default function PatientDirectory({
           onPatientUpdated?.(updated)
         }}
         onBookForPatient={onBookForPatient}
+        canManagePatient={canManagePatient}
+        canCreateAppointment={canCreateAppointment}
         canViewClinicalRecords={canViewClinicalRecords}
+        canWriteClinicalRecords={canWriteClinicalRecords}
+        canWritePrescriptions={canWritePrescriptions}
       />
     )
   }
