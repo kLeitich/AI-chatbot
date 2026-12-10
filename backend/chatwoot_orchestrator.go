@@ -150,7 +150,7 @@ func callGroqWithTools(messages []groqChatMessage, tools []map[string]interface{
 	body, _ := json.Marshal(payload)
 
 	client := &http.Client{Timeout: 30 * time.Second}
-	req, err := http.NewRequest("POST", "https://api.groq.com/openai/v1/chat/completions", bytes.NewBuffer(body))
+	req, err := http.NewRequest("POST", groqAPIEndpoint, bytes.NewBuffer(body))
 	if err != nil {
 		return nil, err
 	}
@@ -168,7 +168,7 @@ func callGroqWithTools(messages []groqChatMessage, tools []map[string]interface{
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("Groq tool API error %d: %s", resp.StatusCode, string(respBytes))
+		return nil, fmt.Errorf("Groq tool API error %d", resp.StatusCode)
 	}
 
 	var result struct {
@@ -199,12 +199,32 @@ func RunChatwootAIAgent(tenant Tenant, session *ChatSession, messageText string)
 		marketplaceNote = "By default search within this clinic/hospital. If the patient explicitly asks for alternative hospitals or cross-provider comparisons, you may use search_providers or search_doctors with cross_provider=true."
 	}
 
+	var masker *PIIMasker
+	if isLLMPIIMaskingEnabled() {
+		masker = getSessionPIIMasker("chatwoot:" + session.SessionID)
+		if strings.TrimSpace(session.PatientPhone) != "" {
+			masker.RegisterKnown("PHONE", session.PatientPhone)
+		}
+	}
+	maskText := func(s string) string {
+		if masker != nil {
+			return masker.Mask(s)
+		}
+		return s
+	}
+	unmaskText := func(s string) string {
+		if masker != nil {
+			return masker.Unmask(s)
+		}
+		return s
+	}
+
+	// Never send patient phone numbers to Groq; retain patient name for natural slot extraction (documented residual risk).
 	systemPrompt := fmt.Sprintf(`You are the friendly, professional AI WhatsApp Receptionist for %s (%s).
 Today's date (%s): %s.
 
 PATIENT PROFILE:
 - Name: %s
-- Phone: %s
 
 PROVIDER DETAILS:
 - Business Hours: %s
@@ -220,29 +240,29 @@ STRICT RULES & SECURITY MANDATE:
 5. Keep WhatsApp responses clear, warm, concise, and easy to read on mobile.
 6. If the patient explicitly requests to speak to a human, receptionist, or agent, immediately call 'transfer_to_human'.`,
 		tenant.Name, tenant.ProviderType, tz, todayStr,
-		session.PatientName, session.PatientPhone,
+		session.PatientName,
 		tenant.BusinessHours, tenant.Address, tenant.CancellationPolicy, tenant.ReschedulingPolicy,
 		marketplaceNote)
 
 	messages := []groqChatMessage{
-		{Role: "system", Content: systemPrompt},
+		{Role: "system", Content: maskText(systemPrompt)},
 	}
 
 	if session.ConversationSummary != "" {
 		messages = append(messages, groqChatMessage{
 			Role:    "system",
-			Content: "Previous conversation summary: " + session.ConversationSummary,
+			Content: "Previous conversation summary: " + maskText(session.ConversationSummary),
 		})
 	}
 	if session.LastUserMessage != "" && session.LastAIMessage != "" {
 		messages = append(messages,
-			groqChatMessage{Role: "user", Content: session.LastUserMessage},
-			groqChatMessage{Role: "assistant", Content: session.LastAIMessage},
+			groqChatMessage{Role: "user", Content: maskText(session.LastUserMessage)},
+			groqChatMessage{Role: "assistant", Content: maskText(session.LastAIMessage)},
 		)
 	}
 	messages = append(messages, groqChatMessage{
 		Role:    "user",
-		Content: messageText,
+		Content: maskText(messageText),
 	})
 
 	tools := GetBookingToolsSchema()
@@ -264,14 +284,14 @@ STRICT RULES & SECURITY MANDATE:
 		if len(assistantMsg.ToolCalls) == 0 {
 			finalReply := ""
 			if contentStr, ok := assistantMsg.Content.(string); ok {
-				finalReply = strings.TrimSpace(contentStr)
+				finalReply = strings.TrimSpace(unmaskText(contentStr))
 			}
 			return finalReply, confirmedApp, handoverTriggered, handoverReason
 		}
 
 		// Execute each tool requested by the AI
 		for _, tc := range assistantMsg.ToolCalls {
-			toolResult := ExecuteBookingTool(tenant, session, tc.Function.Name, tc.Function.Arguments)
+			toolResult := ExecuteBookingTool(tenant, session, tc.Function.Name, unmaskText(tc.Function.Arguments))
 			if toolResult.ConfirmedBooking != nil {
 				confirmedApp = toolResult.ConfirmedBooking
 			}
@@ -284,7 +304,7 @@ STRICT RULES & SECURITY MANDATE:
 				Role:       "tool",
 				ToolCallID: tc.ID,
 				Name:       tc.Function.Name,
-				Content:    toolResult.Payload,
+				Content:    maskText(toolResult.Payload),
 			})
 		}
 	}

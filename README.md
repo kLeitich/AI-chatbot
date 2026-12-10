@@ -286,6 +286,13 @@ You can configure the model via `GROQ_MODEL` environment variable. Some options:
 - `llama-3.1-8b-instant` (faster, smaller)
 - `mixtral-8x7b-32768` (alternative)
 
+## LLM Privacy, PII Minimisation & Governance
+
+- **`LLM_PII_MASKING=true`** is enabled by default and strictly required in production (`APP_ENV=production`). Every Groq request across both the public web chatbot and the WhatsApp/Chatwoot AI receptionist masks phone numbers (`+254...`, `254...`, `07xx...`, `01xx...`), email addresses, and national-ID-like numbers into session-scoped placeholders (`[PHONE_1]`, `[EMAIL_1]`, `[NATIONAL_ID_1]`) in memory, and unmasks responses server-side.
+- **Tool Output Sanitization**: LLM tool outputs (including `get_patient_appointments`) strip phone numbers, email addresses, and internal patient IDs before returning results to the model.
+- **Documented Residual Risk**: Patient names (e.g. `Grace Wanjiku`) are **not** masked so the scheduling assistant can extract `patient_name` slots reliably. Prompts and LLM responses are never written to application logs.
+- **Groq Account Requirements**: Production deployments handling healthcare scheduling data **must** configure Groq with **Zero Data Retention (ZDR)** enabled and execute a **Data Processing Agreement (DPA)** with Groq.
+
 ## References
 - [Groq API Docs](https://console.groq.com/docs)
 - [Fiber Docs](https://docs.gofiber.io/)

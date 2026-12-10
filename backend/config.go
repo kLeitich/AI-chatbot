@@ -72,6 +72,9 @@ func validateConfig(rawAppEnv, jwtSecret string) error {
 		if err := validateSecretsConfig(appEnv); err != nil {
 			return err
 		}
+		if err := validateLLMPIIConfig(appEnv); err != nil {
+			return err
+		}
 		return validateBillingConfig(appEnv)
 	}
 
@@ -90,6 +93,9 @@ func validateConfig(rawAppEnv, jwtSecret string) error {
 	jwtSecretKey = []byte(jwtSecret)
 	jwtSecretMu.Unlock()
 	if err := validateSecretsConfig(appEnv); err != nil {
+		return err
+	}
+	if err := validateLLMPIIConfig(appEnv); err != nil {
 		return err
 	}
 	return validateBillingConfig(appEnv)
