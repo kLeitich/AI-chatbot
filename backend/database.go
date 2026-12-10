@@ -139,6 +139,11 @@ func migrateUsersToPermissions() {
 
 // initDatabase connects to PostgreSQL (if DATABASE_URL is set) or SQLite (for local dev/tests), runs migrations, and conditionally seeds data
 func initDatabase(dbPath string, appEnv string) uint {
+	if strings.EqualFold(strings.TrimSpace(appEnv), "development") {
+		setSecretsAppEnv("development")
+	} else if strings.EqualFold(strings.TrimSpace(appEnv), "production") || strings.EqualFold(strings.TrimSpace(appEnv), "staging") {
+		setSecretsAppEnv(appEnv)
+	}
 	dbLogger := logger.New(
 		log.New(os.Stdout, "\r\n", log.LstdFlags),
 		logger.Config{
@@ -195,6 +200,7 @@ func initDatabase(dbPath string, appEnv string) uint {
 	backfillTenantSettings()
 	migrateChatwootWebhookSecurity(preExistingTenantCount > 0)
 	migrateClinicalPermissions(preExistingTenantCount > 0)
+	_ = migrateEncryptPlaintextSecrets()
 
 	defaultTenantID := ensureDefaultTenant()
 	backfillTenantIDs(defaultTenantID)

@@ -24,6 +24,7 @@ export default function IntegrationsSettings({ tenant = 'default' }) {
   const [revealedWebhook, setRevealedWebhook] = useState({ secret: '', token: '' })
   const [webhookMeta, setWebhookMeta] = useState({
     configured: false,
+    apiTokenMasked: '',
     secretMasked: '',
     tokenMasked: '',
     prevExpiresAt: null,
@@ -86,7 +87,7 @@ export default function IntegrationsSettings({ tenant = 'default' }) {
 
         chatwoot_enabled: Boolean(d.chatwoot_enabled),
         chatwoot_base_url: d.chatwoot_base_url || 'https://app.chatwoot.com',
-        chatwoot_api_token: d.chatwoot_api_token || '',
+        chatwoot_api_token: '',
         chatwoot_account_id: d.chatwoot_account_id ? String(d.chatwoot_account_id) : '',
         chatwoot_inbox_id: d.chatwoot_inbox_id ? String(d.chatwoot_inbox_id) : '',
 
@@ -94,6 +95,7 @@ export default function IntegrationsSettings({ tenant = 'default' }) {
       })
       setWebhookMeta({
         configured: Boolean(d.chatwoot_webhook_configured),
+        apiTokenMasked: d.chatwoot_api_token_masked || '',
         secretMasked: d.chatwoot_webhook_secret_masked || '',
         tokenMasked: d.chatwoot_webhook_token_masked || '',
         prevExpiresAt: d.chatwoot_webhook_prev_expires_at || null,
@@ -130,6 +132,7 @@ export default function IntegrationsSettings({ tenant = 'default' }) {
         if ('chatwoot_webhook_configured' in d || 'chatwoot_webhook_not_secured' in d) {
           setWebhookMeta({
             configured: Boolean(d.chatwoot_webhook_configured),
+            apiTokenMasked: d.chatwoot_api_token_masked || webhookMeta.apiTokenMasked || '',
             secretMasked: d.chatwoot_webhook_secret_masked || '',
             tokenMasked: d.chatwoot_webhook_token_masked || '',
             prevExpiresAt: d.chatwoot_webhook_prev_expires_at || null,
@@ -512,7 +515,11 @@ export default function IntegrationsSettings({ tenant = 'default' }) {
                 </div>
                 <input
                   type={showTokens.chatwoot ? 'text' : 'password'}
-                  placeholder="Paste Chatwoot User / Bot Token"
+                  placeholder={
+                    webhookMeta.apiTokenMasked
+                      ? `Configured (${webhookMeta.apiTokenMasked}) — enter new token to replace`
+                      : 'Paste Chatwoot User / Bot Token'
+                  }
                   className="w-full border rounded-lg p-2.5 text-sm font-mono bg-white"
                   value={form.chatwoot_api_token}
                   onChange={(e) => setForm({ ...form, chatwoot_api_token: e.target.value })}

@@ -291,7 +291,7 @@ func fetchClerkPublicKey(kid string, tenant Tenant) (*rsa.PublicKey, error) {
 var clerkAPIBaseURL = "https://api.clerk.com"
 
 func resolveClerkSecretKey(tenant Tenant) string {
-	if val := strings.Trim(strings.TrimSpace(tenant.ClerkSecretKey), "\"'"); val != "" {
+	if val := strings.Trim(strings.TrimSpace(decryptSecretOrPlaintext(tenant.ClerkSecretKey)), "\"'"); val != "" {
 		return val
 	}
 	return strings.Trim(strings.TrimSpace(os.Getenv("CLERK_SECRET_KEY")), "\"'")

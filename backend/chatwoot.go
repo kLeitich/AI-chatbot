@@ -118,10 +118,10 @@ func ensureTenantChatwootSecrets(tenant *Tenant, rotate bool) (revealedSecret, r
 
 	if rotate || (strings.TrimSpace(tenant.ChatwootWebhookSecret) != "" && needSecret) || (strings.TrimSpace(tenant.ChatwootWebhookToken) != "" && needToken) {
 		if prevSec := strings.TrimSpace(tenant.ChatwootWebhookSecret); prevSec != "" && needSecret {
-			tenant.ChatwootWebhookPrevSecret = prevSec
+			tenant.ChatwootWebhookPrevSecret = mustEncryptSecret(decryptSecretOrPlaintext(prevSec))
 		}
 		if prevTok := strings.TrimSpace(tenant.ChatwootWebhookToken); prevTok != "" && needToken {
-			tenant.ChatwootWebhookPrevToken = prevTok
+			tenant.ChatwootWebhookPrevToken = mustEncryptSecret(decryptSecretOrPlaintext(prevTok))
 		}
 		if tenant.ChatwootWebhookPrevSecret != "" || tenant.ChatwootWebhookPrevToken != "" {
 			exp := now.Add(chatwootRotationOverlap)
@@ -134,7 +134,11 @@ func ensureTenantChatwootSecrets(tenant *Tenant, rotate bool) (revealedSecret, r
 		if err != nil {
 			return "", "", false, err
 		}
-		tenant.ChatwootWebhookSecret = sec
+		encSec, encErr := encryptSecretStrict(sec)
+		if encErr != nil {
+			return "", "", false, encErr
+		}
+		tenant.ChatwootWebhookSecret = encSec
 		revealedSecret = sec
 		changed = true
 	}
@@ -143,7 +147,11 @@ func ensureTenantChatwootSecrets(tenant *Tenant, rotate bool) (revealedSecret, r
 		if err != nil {
 			return "", "", false, err
 		}
-		tenant.ChatwootWebhookToken = tok
+		encTok, encErr := encryptSecretStrict(tok)
+		if encErr != nil {
+			return "", "", false, encErr
+		}
+		tenant.ChatwootWebhookToken = encTok
 		revealedToken = tok
 		changed = true
 	}
@@ -166,7 +174,7 @@ func isTenantChatwootWebhookNotSecured(tenant Tenant, unsignedLast24h int64) boo
 	if !tenant.ChatwootEnabled {
 		return false
 	}
-	if strings.TrimSpace(tenant.ChatwootWebhookSecret) == "" {
+	if strings.TrimSpace(decryptSecretOrPlaintext(tenant.ChatwootWebhookSecret)) == "" {
 		return true
 	}
 	return unsignedLast24h > 0
@@ -365,12 +373,12 @@ func verifyChatwootWebhookSecret(c *fiber.Ctx, tenant Tenant, rawBody []byte) bo
 		if !verifyChatwootTimestamp(tsHeader, now) {
 			return false
 		}
-		curSecret := strings.TrimSpace(tenant.ChatwootWebhookSecret)
+		curSecret := strings.TrimSpace(decryptSecretOrPlaintext(tenant.ChatwootWebhookSecret))
 		if curSecret != "" && verifyChatwootHMACWithSecret(curSecret, tsHeader, rawBody, sigHeader) {
 			return true
 		}
 		if prevValid {
-			prevSecret := strings.TrimSpace(tenant.ChatwootWebhookPrevSecret)
+			prevSecret := strings.TrimSpace(decryptSecretOrPlaintext(tenant.ChatwootWebhookPrevSecret))
 			if prevSecret != "" && verifyChatwootHMACWithSecret(prevSecret, tsHeader, rawBody, sigHeader) {
 				return true
 			}
@@ -379,12 +387,12 @@ func verifyChatwootWebhookSecret(c *fiber.Ctx, tenant Tenant, rawBody []byte) bo
 	}
 
 	if pathToken != "" {
-		curTok := strings.TrimSpace(tenant.ChatwootWebhookToken)
+		curTok := strings.TrimSpace(decryptSecretOrPlaintext(tenant.ChatwootWebhookToken))
 		if curTok != "" && subtle.ConstantTimeCompare([]byte(pathToken), []byte(curTok)) == 1 {
 			return true
 		}
 		if prevValid {
-			prevTok := strings.TrimSpace(tenant.ChatwootWebhookPrevToken)
+			prevTok := strings.TrimSpace(decryptSecretOrPlaintext(tenant.ChatwootWebhookPrevToken))
 			if prevTok != "" && subtle.ConstantTimeCompare([]byte(pathToken), []byte(prevTok)) == 1 {
 				return true
 			}
@@ -502,7 +510,7 @@ func SendAppointmentNotificationWhatsApp(tenant Tenant, app *Appointment, messag
 	if baseURL == "" {
 		baseURL = getEnv("CHATWOOT_BASE_URL", "https://app.chatwoot.com")
 	}
-	apiToken := tenant.ChatwootAPIToken
+	apiToken := strings.TrimSpace(decryptSecretOrPlaintext(tenant.ChatwootAPIToken))
 	if apiToken == "" {
 		apiToken = os.Getenv("CHATWOOT_API_TOKEN")
 	}
@@ -524,7 +532,7 @@ func testChatwootConnectionHandler(c *fiber.Ctx) error {
 	if baseURL == "" {
 		baseURL = getEnv("CHATWOOT_BASE_URL", "https://app.chatwoot.com")
 	}
-	apiToken := tenant.ChatwootAPIToken
+	apiToken := strings.TrimSpace(decryptSecretOrPlaintext(tenant.ChatwootAPIToken))
 	if apiToken == "" {
 		apiToken = os.Getenv("CHATWOOT_API_TOKEN")
 	}
@@ -703,7 +711,7 @@ func executeChatwootWebhookMessage(tenant Tenant, payload ChatwootWebhookPayload
 	if baseURL == "" {
 		baseURL = getEnv("CHATWOOT_BASE_URL", "https://app.chatwoot.com")
 	}
-	apiToken := tenant.ChatwootAPIToken
+	apiToken := strings.TrimSpace(decryptSecretOrPlaintext(tenant.ChatwootAPIToken))
 	if apiToken == "" {
 		apiToken = os.Getenv("CHATWOOT_API_TOKEN")
 	}
@@ -986,7 +994,7 @@ func replyChatwootSessionHandler(c *fiber.Ctx) error {
 	var tenant Tenant
 	if err := db.Where("id = ?", tenantID).First(&tenant).Error; err == nil && session.ChatwootConversationID > 0 {
 		baseURL := choose(tenant.ChatwootBaseURL, getEnv("CHATWOOT_BASE_URL", "https://app.chatwoot.com"))
-		apiToken := choose(tenant.ChatwootAPIToken, os.Getenv("CHATWOOT_API_TOKEN"))
+		apiToken := choose(decryptSecretOrPlaintext(tenant.ChatwootAPIToken), os.Getenv("CHATWOOT_API_TOKEN"))
 		accountID := session.ChatwootAccountID
 		if accountID == 0 {
 			accountID = tenant.ChatwootAccountID

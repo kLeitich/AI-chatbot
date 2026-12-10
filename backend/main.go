@@ -96,11 +96,18 @@ func isAllowedCORSOrigin(origin string, configuredOrigins []string) bool {
 func main() {
 	loadEnvFile()
 
-	// CLI subcommand for creating platform admins securely
+	// CLI subcommands
 	if len(os.Args) > 1 && os.Args[1] == "create-platform-admin" {
 		dbPath := getEnv("SQLITE_PATH", "appointments.db")
 		_ = initDatabase(dbPath, "cli")
 		runCreatePlatformAdminCLI(os.Args[2:])
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "rotate-secrets" {
+		dbPath := getEnv("SQLITE_PATH", "appointments.db")
+		rawAppEnv := getEnv("APP_ENV", "production")
+		_ = initDatabase(dbPath, rawAppEnv)
+		runRotateSecretsCLI()
 		return
 	}
 
@@ -118,6 +125,9 @@ func main() {
 	port := getEnv("PORT", "8080")
 	dbPath := getEnv("SQLITE_PATH", "appointments.db")
 	defaultTenantID := initDatabase(dbPath, appEnv)
+	if err := validateSecretsStartup(appEnv); err != nil {
+		log.Fatalf("[FATAL CONFIG] %v", err)
+	}
 
 	if strings.EqualFold(appEnv, "development") {
 		// Seed default tenant admin only in development

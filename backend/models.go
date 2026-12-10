@@ -20,13 +20,13 @@ type Tenant struct {
 	// Chatwoot & WhatsApp Integration
 	ChatwootEnabled                bool       `gorm:"default:false" json:"chatwoot_enabled"`
 	ChatwootBaseURL                string     `gorm:"size:255" json:"chatwoot_base_url,omitempty"`
-	ChatwootAPIToken               string     `gorm:"size:255" json:"chatwoot_api_token,omitempty"`
+	ChatwootAPIToken               string     `gorm:"type:text" json:"-"`
 	ChatwootAccountID              int        `json:"chatwoot_account_id,omitempty"`
 	ChatwootInboxID                int        `json:"chatwoot_inbox_id,omitempty"`
-	ChatwootWebhookSecret          string     `gorm:"size:255" json:"-"`
-	ChatwootWebhookPrevSecret      string     `gorm:"size:255" json:"-"`
-	ChatwootWebhookToken           string     `gorm:"size:255;index" json:"-"`
-	ChatwootWebhookPrevToken       string     `gorm:"size:255" json:"-"`
+	ChatwootWebhookSecret          string     `gorm:"type:text" json:"-"`
+	ChatwootWebhookPrevSecret      string     `gorm:"type:text" json:"-"`
+	ChatwootWebhookToken           string     `gorm:"type:text" json:"-"`
+	ChatwootWebhookPrevToken       string     `gorm:"type:text" json:"-"`
 	ChatwootWebhookPrevExpiresAt   *time.Time `json:"chatwoot_webhook_prev_expires_at,omitempty"`
 	ChatwootWebhookEnforcementMode string     `gorm:"size:20" json:"chatwoot_webhook_enforcement_mode,omitempty"`
 	ChatwootLastUnsignedAt         *time.Time `json:"chatwoot_last_unsigned_at,omitempty"`
@@ -51,14 +51,14 @@ type Tenant struct {
 	GoogleCalendarEnabled bool   `gorm:"default:false" json:"google_calendar_enabled"`
 	GoogleCalendarID      string `gorm:"size:255" json:"google_calendar_id,omitempty"`
 	GoogleConnectedEmail  string `gorm:"size:255" json:"google_connected_email,omitempty"`
-	GoogleCalendarToken   string `gorm:"type:text" json:"google_calendar_token,omitempty"`
+	GoogleCalendarToken   string `gorm:"type:text" json:"-"`
 	GoogleClientID        string `gorm:"size:255" json:"google_client_id,omitempty"`
-	GoogleClientSecret    string `gorm:"size:255" json:"google_client_secret,omitempty"`
+	GoogleClientSecret    string `gorm:"type:text" json:"-"`
 
 	// Clerk SSO Integration
 	ClerkEnabled        bool   `gorm:"default:false" json:"clerk_enabled"`
 	ClerkPublishableKey string `gorm:"size:255" json:"clerk_publishable_key,omitempty"`
-	ClerkSecretKey      string `gorm:"size:255" json:"clerk_secret_key,omitempty"`
+	ClerkSecretKey      string `gorm:"type:text" json:"-"`
 
 	// Clinic Onboarding & Clinical Migration Notice
 	OnboardingCompleted        bool   `gorm:"default:false" json:"onboarding_completed"`
