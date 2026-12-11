@@ -5,6 +5,7 @@ import ClinicLogo from '../common/ClinicLogo'
 import {
   ArrowRightLeft,
   BarChart3,
+  Bell,
   CalendarDays,
   ChevronDown,
   CreditCard,
@@ -39,6 +40,14 @@ export const SIDEBAR_NAV_GROUPS = [
         lockedTestId: 'tab-appointments-locked',
         lockedTitle: 'Requires appointments.view permission',
       },
+      {
+        id: 'schedule',
+        label: 'Doctor schedule',
+        ownLabel: 'My calendar',
+        icon: CalendarDays,
+        permKey: 'appointments',
+        hideWhenUnauthorized: true,
+      },
       { id: 'flow', label: 'Patient Flow', icon: ArrowRightLeft, permKey: 'flow', hideWhenUnauthorized: true },
       { id: 'patients', label: 'Patients', icon: Users, permKey: 'patients', hideWhenUnauthorized: true },
       {
@@ -56,6 +65,13 @@ export const SIDEBAR_NAV_GROUPS = [
         icon: MessageSquareText,
         permKey: 'settings',
         aiDot: true,
+      },
+      {
+        id: 'notifications',
+        label: 'Notifications',
+        icon: Bell,
+        permKey: 'notifications',
+        hideWhenUnauthorized: true,
       },
     ],
   },
@@ -142,6 +158,8 @@ export default function Sidebar({
     if (item.permKey === 'setup') return !!permissions.canManageSetup || !!permissions.isAdmin
     if (item.permKey === 'settings') return !!permissions.canManageSettings || !!permissions.isAdmin
     if (item.permKey === 'billing') return !!permissions.canViewBilling
+    if (item.permKey === 'notifications')
+      return !!permissions.canSendNotifications || !!permissions.canManageSettings || !!permissions.isAdmin
     if (item.permKey === 'admin') return !!permissions.isAdmin
     return true
   }
@@ -306,6 +324,8 @@ export default function Sidebar({
                               'appointments',
                             ].includes(item.id) ? (
                             `${item.label} 🔒`
+                          ) : item.id === 'schedule' && permissions.isOwnCalendarScope && item.ownLabel ? (
+                            item.ownLabel
                           ) : (
                             item.label
                           )}

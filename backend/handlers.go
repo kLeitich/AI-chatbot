@@ -151,6 +151,9 @@ func chatHandler(c *fiber.Ctx) error {
 			conv.Draft.Source = sanitizeSource(*req.Context.Source)
 		}
 	}
+	if wt := strings.TrimSpace(req.WaiverToken); wt != "" && conv.Draft.WaiverToken == "" {
+		conv.Draft.WaiverToken = wt
+	}
 
 	lowerMessage := strings.ToLower(messageText)
 	tenantDoctors := tenantDoctorNames(tenant.ID)
@@ -185,15 +188,16 @@ func chatHandler(c *fiber.Ctx) error {
 			}
 			finalTime := normalizeTime(conv.Draft.Time)
 			finalApp := Appointment{
-				TenantID:    tenant.ID,
-				PatientName: conv.Draft.PatientName,
-				Doctor:      conv.Draft.Doctor,
-				Date:        conv.Draft.Date,
-				Time:        finalTime,
-				Reason:      finalReason,
+				TenantID:        tenant.ID,
+				PatientName:     conv.Draft.PatientName,
+				Doctor:          conv.Draft.Doctor,
+				Date:            conv.Draft.Date,
+				Time:            finalTime,
+				Reason:          finalReason,
 				Status:          StatusPending,
 				Source:          conv.Draft.Source,
 				ConsentRecordID: conv.ConsentRecordID,
+				WaiverToken:     conv.Draft.WaiverToken,
 			}
 
 			// Validate at confirm time:
@@ -249,14 +253,21 @@ func chatHandler(c *fiber.Ctx) error {
 
 			reply := fmt.Sprintf("Great! Your appointment with %s on %s at %s for %s is confirmed, %s.",
 				finalApp.Doctor, finalApp.Date, finalApp.Time, finalApp.Reason, finalApp.PatientName)
+			if finalApp.Status == StatusPending {
+				reply = fmt.Sprintf("Thank you, %s. Your appointment request with %s on %s at %s for %s has been submitted and is awaiting clinic confirmation.",
+					finalApp.PatientName, finalApp.Doctor, finalApp.Date, finalApp.Time, finalApp.Reason)
+			}
 			// Clear conversation state on successful booking
 			conv = ConversationState{}
 			setConversation(convKey, conv)
 
-			if shouldSyncGoogleCalendar(tenant, &finalApp) {
+			if finalApp.Status == StatusConfirmed && shouldSyncGoogleCalendar(tenant, &finalApp) {
 				go func() {
 					_ = syncAppointmentToGoogleCalendar(tenant, &finalApp)
 				}()
+			}
+			if finalApp.Status == StatusConfirmed {
+				notifyAppointmentEvent(tenant, &finalApp, EventAppointmentConfirmed, NotificationParams{})
 			}
 
 			return c.JSON(ChatResponse{Message: reply, Appointment: &finalApp, SessionID: sessionID})
@@ -431,6 +442,10 @@ func createAppointment(c *fiber.Ctx) error {
 	}
 	in.TenantID = tenantID
 	in.StaffBooking = true
+	if userID, uOk := c.Locals("user_id").(uint); uOk && userID > 0 {
+		uid := userID
+		in.ConfirmedByUserID = &uid
+	}
 	if in.Source == nil || strings.TrimSpace(*in.Source) == "" {
 		dashSrc := "dashboard"
 		in.Source = &dashSrc
@@ -457,10 +472,15 @@ func createAppointment(c *fiber.Ctx) error {
 	}
 	if in.TenantID > 0 {
 		var tenant Tenant
-		if err := db.First(&tenant, in.TenantID).Error; err == nil && shouldSyncGoogleCalendar(tenant, &in) {
-			go func() {
-				_ = syncAppointmentToGoogleCalendar(tenant, &in)
-			}()
+		if err := db.First(&tenant, in.TenantID).Error; err == nil {
+			if in.Status == StatusConfirmed && shouldSyncGoogleCalendar(tenant, &in) {
+				go func() {
+					_ = syncAppointmentToGoogleCalendar(tenant, &in)
+				}()
+			}
+			if in.Status == StatusConfirmed {
+				notifyAppointmentEvent(tenant, &in, EventAppointmentConfirmed, NotificationParams{})
+			}
 		}
 	}
 
@@ -497,7 +517,16 @@ func updateAppointment(c *fiber.Ctx) error {
 		}
 	}
 
+	prevAp := ap
 	prevStatus := ap.Status
+	prevDate := ap.Date
+	prevTime := ap.Time
+	prevDoctor := ap.Doctor
+	actorUserID, _ := c.Locals("user_id").(uint)
+
+	var tenant Tenant
+	_ = db.First(&tenant, tenantID).Error
+
 	if in.Status != "" {
 		if !isValidStatus(in.Status) {
 			return fiber.NewError(fiber.StatusBadRequest, "invalid appointment status")
@@ -506,6 +535,7 @@ func updateAppointment(c *fiber.Ctx) error {
 	}
 
 	slotChanged := false
+	doctorChanged := false
 	if in.Date != "" && in.Date != ap.Date {
 		if !isValidDate(in.Date) {
 			return fiber.NewError(fiber.StatusBadRequest, "invalid date")
@@ -523,18 +553,49 @@ func updateAppointment(c *fiber.Ctx) error {
 	if in.Doctor != "" && in.Doctor != ap.Doctor {
 		ap.Doctor = in.Doctor
 		slotChanged = true
+		doctorChanged = true
 	}
 
 	ap.PatientName = choose(in.PatientName, ap.PatientName)
 	ap.Reason = choose(in.Reason, ap.Reason)
+	if prevStatus != ap.Status || slotChanged {
+		if ap.Version < 1 {
+			ap.Version = 1
+		} else {
+			ap.Version++
+		}
+	}
+	if prevStatus != StatusCancelled && ap.Status == StatusCancelled {
+		ap.CancelReason = normalizeCancelReason(in.CancelReason, CancelReasonClinic)
+		if ap.CancelledBy == "" && actorUserID > 0 {
+			ap.CancelledBy = fmt.Sprintf("staff:%d", actorUserID)
+		}
+	}
+	newlyConfirmed := prevStatus == StatusPending && ap.Status == StatusConfirmed
+	if newlyConfirmed {
+		nowUTC := time.Now().UTC()
+		tCopy := nowUTC
+		ap.ConfirmedAt = &tCopy
+		if actorUserID > 0 {
+			idCopy := actorUserID
+			ap.ConfirmedByUserID = &idCopy
+		}
+		ap.ConfirmationMethod = ConfirmMethodStaff
+	}
 
 	if slotChanged {
 		var alts []string
+		unlockBilling := acquireTenantBillingLock(tenantID)
 		err := db.Transaction(func(tx *gorm.DB) error {
 			var bErr error
 			alts, bErr = bookSlot(tx, tenantID, &ap)
 			if bErr != nil {
 				return bErr
+			}
+			if newlyConfirmed && isBillingEnabled() && shouldChargeBookingCredit(&ap) {
+				if err := chargeOrWaiveConfirmationTx(tx, tenant, &ap, fmt.Sprintf("staff:%d", actorUserID), time.Now().UTC()); err != nil {
+					return err
+				}
 			}
 			if prevStatus != StatusCancelled && ap.Status == StatusCancelled {
 				actor, _ := c.Locals("email").(string)
@@ -545,7 +606,16 @@ func updateAppointment(c *fiber.Ctx) error {
 			}
 			return nil
 		})
+		unlockBilling()
 		if err != nil {
+			var creditErr *InsufficientCreditsError
+			if errors.As(err, &creditErr) {
+				status := fiber.StatusPaymentRequired
+				if creditErr.Code == ErrCodeTenantSuspended {
+					status = fiber.StatusForbidden
+				}
+				return c.Status(status).JSON(fiber.Map{"code": creditErr.Code, "message": "Unable to confirm appointment: insufficient booking credits."})
+			}
 			if len(alts) > 3 {
 				alts = alts[:3]
 			}
@@ -561,6 +631,11 @@ func updateAppointment(c *fiber.Ctx) error {
 			if err := tx.Save(&ap).Error; err != nil {
 				return err
 			}
+			if newlyConfirmed && isBillingEnabled() && shouldChargeBookingCredit(&ap) {
+				if err := chargeOrWaiveConfirmationTx(tx, tenant, &ap, fmt.Sprintf("staff:%d", actorUserID), time.Now().UTC()); err != nil {
+					return err
+				}
+			}
 			if prevStatus != StatusCancelled && ap.Status == StatusCancelled {
 				actor, _ := c.Locals("email").(string)
 				if actor == "" {
@@ -572,37 +647,47 @@ func updateAppointment(c *fiber.Ctx) error {
 		})
 		unlockBilling()
 		if saveErr != nil {
+			var creditErr *InsufficientCreditsError
+			if errors.As(saveErr, &creditErr) {
+				status := fiber.StatusPaymentRequired
+				if creditErr.Code == ErrCodeTenantSuspended {
+					status = fiber.StatusForbidden
+				}
+				return c.Status(status).JSON(fiber.Map{"code": creditErr.Code, "message": "Unable to confirm appointment: insufficient booking credits."})
+			}
 			return fiber.NewError(fiber.StatusInternalServerError, "failed to update")
 		}
 	}
 
-	var tenant Tenant
 	if err := db.First(&tenant, tenantID).Error; err == nil {
 		if ap.Status == StatusCancelled && (ap.GoogleEventID != "" || ap.ClinicGoogleEventID != "" || ap.DoctorGoogleEventID != "") {
 			go func(t Tenant, app Appointment) {
 				_ = deleteAppointmentGoogleCalendarEvents(t, &app)
 			}(tenant, ap)
-		} else if slotChanged && shouldSyncGoogleCalendar(tenant, &ap) {
-			go func(t Tenant, app Appointment) {
-				_ = syncAppointmentToGoogleCalendar(t, &app)
-			}(tenant, ap)
+		} else if (slotChanged || newlyConfirmed) && shouldSyncGoogleCalendar(tenant, &ap) {
+			go func(t Tenant, oldApp, newApp Appointment) {
+				_ = syncUpdatedAppointmentToGoogleCalendar(t, &oldApp, &newApp)
+			}(tenant, prevAp, ap)
 		}
 
-		// Notify WhatsApp patient via Chatwoot on admin changes
-		if ap.ChatwootConversationID != nil && *ap.ChatwootConversationID > 0 {
-			var waMsg string
-			if ap.Status == StatusCancelled {
-				waMsg = fmt.Sprintf("❌ Your appointment with %s on %s at %s at %s has been cancelled. Reply here if you'd like to rebook.", ap.Doctor, ap.Date, ap.Time, tenant.Name)
-			} else if slotChanged {
-				waMsg = fmt.Sprintf("🔄 Your appointment at %s has been rescheduled to %s on %s at %s.", tenant.Name, ap.Doctor, ap.Date, ap.Time)
-			} else if in.Status == StatusConfirmed {
-				waMsg = fmt.Sprintf("✅ Your appointment with %s on %s at %s at %s has been confirmed.", ap.Doctor, ap.Date, ap.Time, tenant.Name)
+		// Route all appointment change notifications strictly through the Part 2 notification service.
+		if prevStatus != StatusCancelled && ap.Status == StatusCancelled {
+			if ap.CancelReason == CancelReasonPatient {
+				var existingCancelNotif int64
+				db.Model(&Notification{}).Where("tenant_id = ? AND appointment_id = ? AND event_type IN ?",
+					tenant.ID, ap.ID, []string{EventAppointmentCancelledClinic, EventDoctorUnavailable, EventBookingUnconfirmed}).Count(&existingCancelNotif)
+				if existingCancelNotif == 0 {
+					notifyAppointmentEvent(tenant, &ap, EventAppointmentCancelledClinic, NotificationParams{})
+				}
+			} else {
+				notifyAppointmentEvent(tenant, &ap, EventAppointmentCancelledClinic, NotificationParams{})
 			}
-			if waMsg != "" {
-				go func(t Tenant, app Appointment, m string) {
-					_ = SendAppointmentNotificationWhatsApp(t, &app, m)
-				}(tenant, ap, waMsg)
-			}
+		} else if newlyConfirmed {
+			notifyAppointmentEvent(tenant, &ap, EventAppointmentConfirmed, NotificationParams{})
+		} else if doctorChanged && prevDoctor != ap.Doctor && prevDate == ap.Date && prevTime == ap.Time {
+			notifyAppointmentEvent(tenant, &ap, EventDoctorChanged, NotificationParams{})
+		} else if slotChanged {
+			notifyAppointmentEvent(tenant, &ap, EventAppointmentRescheduled, NotificationParams{})
 		}
 	}
 
@@ -1105,11 +1190,13 @@ type TenantSettingsRequest struct {
 	ChatwootInboxID   *int    `json:"chatwoot_inbox_id"`
 
 	// Google Calendar
-	GoogleCalendarEnabled *bool   `json:"google_calendar_enabled"`
-	GoogleCalendarID      *string `json:"google_calendar_id"`
-	GoogleCalendarToken   *string `json:"google_calendar_token"`
-	GoogleClientID        *string `json:"google_client_id"`
-	GoogleClientSecret    *string `json:"google_client_secret"`
+	GoogleCalendarEnabled      *bool   `json:"google_calendar_enabled"`
+	GoogleCalendarID           *string `json:"google_calendar_id"`
+	GoogleCalendarToken        *string `json:"google_calendar_token"`
+	GoogleClientID             *string `json:"google_client_id"`
+	GoogleClientSecret         *string `json:"google_client_secret"`
+	GcalEventDetail            *string `json:"gcal_event_detail"`
+	GcalFullDetailAcknowledged *bool   `json:"gcal_full_detail_acknowledged"`
 
 	// Clerk SSO
 	ClerkEnabled        *bool   `json:"clerk_enabled"`
@@ -1119,6 +1206,16 @@ type TenantSettingsRequest struct {
 	// Consent preferences
 	WhatsAppConsentMode  *string `json:"whatsapp_consent_mode"`
 	ConsentPolicyVersion *string `json:"consent_policy_version"`
+
+	// Booking confirmation & rebook waiver settings
+	BookingConfirmationMode *string `json:"booking_confirmation_mode"`
+	PendingExpiryHours      *int    `json:"pending_expiry_hours"`
+	RebookCreditWaiverDays  *int    `json:"rebook_credit_waiver_days"`
+
+	// WhatsApp Cloud API connection (Script 5 Part 3)
+	WhatsAppWABAID        *string `json:"whatsapp_waba_id"`
+	WhatsAppPhoneNumberID *string `json:"whatsapp_phone_number_id"`
+	WhatsAppAccessToken   *string `json:"whatsapp_access_token"`
 
 	// Provider Profile & Omnichannel AI Preferences
 	ProviderType          *string `json:"provider_type"`
@@ -1166,13 +1263,14 @@ type TenantSettingsResponse struct {
 	RevealedChatwootWebhookToken   string     `json:"revealed_chatwoot_webhook_token,omitempty"`
 
 	// Google Calendar
-	GoogleCalendarEnabled       bool   `json:"google_calendar_enabled"`
-	GoogleCalendarID            string `json:"google_calendar_id,omitempty"`
-	GoogleConnectedEmail        string `json:"google_connected_email,omitempty"`
-	GoogleCalendarTokenMasked   string `json:"google_calendar_token_masked,omitempty"`
-	GoogleClientID              string `json:"google_client_id,omitempty"`
-	GoogleClientSecretMasked    string `json:"google_client_secret_masked,omitempty"`
-	GoogleClientSecretConfigured bool  `json:"google_client_secret_configured"`
+	GoogleCalendarEnabled        bool   `json:"google_calendar_enabled"`
+	GoogleCalendarID             string `json:"google_calendar_id,omitempty"`
+	GoogleConnectedEmail         string `json:"google_connected_email,omitempty"`
+	GoogleCalendarTokenMasked    string `json:"google_calendar_token_masked,omitempty"`
+	GoogleClientID               string `json:"google_client_id,omitempty"`
+	GoogleClientSecretMasked     string `json:"google_client_secret_masked,omitempty"`
+	GoogleClientSecretConfigured bool   `json:"google_client_secret_configured"`
+	GcalEventDetail              string `json:"gcal_event_detail"`
 
 	// Clerk SSO
 	ClerkEnabled             bool   `json:"clerk_enabled"`
@@ -1194,8 +1292,15 @@ type TenantSettingsResponse struct {
 	AIReceptionistEnabled bool   `json:"ai_receptionist_enabled"`
 	MarketplaceEnabled    bool   `json:"marketplace_enabled"`
 	HandoffKeywords       string `json:"handoff_keywords,omitempty"`
-	WhatsAppConsentMode   string `json:"whatsapp_consent_mode"`
-	ConsentPolicyVersion  string `json:"consent_policy_version"`
+	WhatsAppConsentMode     string `json:"whatsapp_consent_mode"`
+	ConsentPolicyVersion    string `json:"consent_policy_version"`
+	BookingConfirmationMode       string `json:"booking_confirmation_mode"`
+	PendingExpiryHours            int    `json:"pending_expiry_hours"`
+	RebookCreditWaiverDays        int    `json:"rebook_credit_waiver_days"`
+	WhatsAppWABAID                string `json:"whatsapp_waba_id,omitempty"`
+	WhatsAppPhoneNumberID         string `json:"whatsapp_phone_number_id,omitempty"`
+	WhatsAppAccessTokenMasked     string `json:"whatsapp_access_token_masked,omitempty"`
+	WhatsAppAccessTokenConfigured bool   `json:"whatsapp_access_token_configured"`
 }
 
 type TenantPublicConfigResponse struct {
@@ -1411,6 +1516,7 @@ func buildTenantSettingsResponse(tenant Tenant) TenantSettingsResponse {
 		GoogleClientID:               tenant.GoogleClientID,
 		GoogleClientSecretMasked:     maskSecretLast4(tenant.GoogleClientSecret),
 		GoogleClientSecretConfigured: strings.TrimSpace(decryptSecretOrPlaintext(tenant.GoogleClientSecret)) != "",
+		GcalEventDetail:              resolveTenantGcalEventDetail(tenant),
 
 		ClerkEnabled:             tenant.ClerkEnabled,
 		ClerkPublishableKey:      tenant.ClerkPublishableKey,
@@ -1430,8 +1536,15 @@ func buildTenantSettingsResponse(tenant Tenant) TenantSettingsResponse {
 		AIReceptionistEnabled: tenant.AIReceptionistEnabled,
 		MarketplaceEnabled:    tenant.MarketplaceEnabled,
 		HandoffKeywords:       tenant.HandoffKeywords,
-		WhatsAppConsentMode:   resolveTenantWhatsAppConsentMode(tenant),
-		ConsentPolicyVersion:  resolveTenantConsentPolicyVersion(tenant),
+		WhatsAppConsentMode:     resolveTenantWhatsAppConsentMode(tenant),
+		ConsentPolicyVersion:    resolveTenantConsentPolicyVersion(tenant),
+		BookingConfirmationMode:       resolveTenantBookingConfirmationMode(tenant),
+		PendingExpiryHours:            resolveTenantPendingExpiryHours(tenant),
+		RebookCreditWaiverDays:        tenant.RebookCreditWaiverDays,
+		WhatsAppWABAID:                tenant.WhatsAppWABAID,
+		WhatsAppPhoneNumberID:         tenant.WhatsAppPhoneNumberID,
+		WhatsAppAccessTokenMasked:     maskSecretLast4(tenant.WhatsAppAccessToken),
+		WhatsAppAccessTokenConfigured: strings.TrimSpace(decryptSecretOrPlaintext(tenant.WhatsAppAccessToken)) != "",
 	}
 }
 
@@ -1685,13 +1798,69 @@ func updateTenantSettingsHandler(c *fiber.Ctx) error {
 			tenant.ConsentPolicyVersion = pv
 		}
 	}
+	if req.BookingConfirmationMode != nil {
+		mode := strings.ToLower(strings.TrimSpace(*req.BookingConfirmationMode))
+		if mode != "" && mode != BookingConfirmationAuto && mode != BookingConfirmationManual {
+			return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "booking_confirmation_mode must be 'auto' or 'manual'")
+		}
+		if mode != "" {
+			tenant.BookingConfirmationMode = mode
+		}
+	}
+	if req.PendingExpiryHours != nil {
+		if *req.PendingExpiryHours < 0 || *req.PendingExpiryHours > 720 {
+			return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "pending_expiry_hours must be between 0 and 720")
+		}
+		hrs := *req.PendingExpiryHours
+		tenant.PendingExpiryHours = &hrs
+	}
+	if req.RebookCreditWaiverDays != nil {
+		if *req.RebookCreditWaiverDays < 0 || *req.RebookCreditWaiverDays > 365 {
+			return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "rebook_credit_waiver_days must be between 0 and 365")
+		}
+		tenant.RebookCreditWaiverDays = *req.RebookCreditWaiverDays
+	}
+	if req.WhatsAppWABAID != nil {
+		tenant.WhatsAppWABAID = strings.TrimSpace(*req.WhatsAppWABAID)
+	}
+	if req.WhatsAppPhoneNumberID != nil {
+		tenant.WhatsAppPhoneNumberID = strings.TrimSpace(*req.WhatsAppPhoneNumberID)
+	}
+	if req.WhatsAppAccessToken != nil {
+		trimmedTok := strings.TrimSpace(*req.WhatsAppAccessToken)
+		if trimmedTok != "" && !strings.HasPrefix(trimmedTok, "••••") {
+			enc, encErr := encryptSecretStrict(trimmedTok)
+			if encErr != nil {
+				return sendError(c, fiber.StatusInternalServerError, ErrCodeServerError, "failed to encrypt integration credential")
+			}
+			tenant.WhatsAppAccessToken = enc
+		}
+	}
+
+	userID, _ := c.Locals("user_id").(uint)
+	role, _ := c.Locals("role").(string)
+
+	if req.GcalEventDetail != nil {
+		mode := strings.ToLower(strings.TrimSpace(*req.GcalEventDetail))
+		if mode != "" && mode != GcalEventDetailMinimal && mode != GcalEventDetailInitials && mode != GcalEventDetailFull {
+			return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "gcal_event_detail must be 'minimal', 'initials', or 'full'")
+		}
+		if mode != "" {
+			prevMode := resolveTenantGcalEventDetail(tenant)
+			if mode == GcalEventDetailFull && prevMode != GcalEventDetailFull {
+				if req.GcalFullDetailAcknowledged == nil || !*req.GcalFullDetailAcknowledged {
+					return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "Switching Google Calendar detail level to 'full' requires explicit privacy acknowledgement")
+				}
+				recordAuditLog(userID, role, tenant.ID, "gcal_event_detail_full", "settings", tenant.ID, c.IP())
+			}
+			tenant.GcalEventDetail = mode
+		}
+	}
 
 	if err := db.Save(&tenant).Error; err != nil {
 		return sendError(c, fiber.StatusInternalServerError, ErrCodeServerError, "failed to update settings")
 	}
 
-	userID, _ := c.Locals("user_id").(uint)
-	role, _ := c.Locals("role").(string)
 	recordAuditLog(userID, role, tenant.ID, "update", "settings", tenant.ID, c.IP())
 
 	resp := buildTenantSettingsResponse(tenant)

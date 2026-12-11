@@ -1,6 +1,8 @@
 "use client"
 
+import { useEffect, useState } from 'react'
 import {
+  Bell,
   CalendarClock,
   CheckCircle2,
   ClipboardCheck,
@@ -15,6 +17,7 @@ import {
 } from 'lucide-react'
 import AppointmentStatusBadge from './AppointmentStatusBadge'
 import { APPOINTMENT_STATUSES } from '../../mock-data/clinicalData'
+import { clinicApi } from '../../services/clinicApi'
 
 function computeCountdownLabel(dateStr) {
   if (!dateStr) return 'Scheduled Visit'
@@ -30,15 +33,44 @@ function computeCountdownLabel(dateStr) {
 }
 
 export default function AppointmentDetailDrawer({
+  tenant = 'default',
   appointment,
   onClose,
   onEdit,
   onUpdateStatus,
+  onConfirm,
+  onDecline,
   onDelete,
   canEdit = false,
+  canConfirm = false,
   canCancel = false,
   canDelete = false,
 }) {
+  const [notifTimeline, setNotifTimeline] = useState([])
+  const [optedOut, setOptedOut] = useState(false)
+  const [declineReason, setDeclineReason] = useState('clinic')
+
+  const apptId = appointment?.id
+  useEffect(() => {
+    if (!apptId) return
+    let active = true
+    clinicApi
+      .listAppointmentNotifications(tenant, apptId)
+      .then((data) => {
+        if (!active) return
+        setNotifTimeline(Array.isArray(data?.notifications) ? data.notifications : [])
+        setOptedOut(Boolean(data?.opted_out))
+      })
+      .catch(() => {
+        if (!active) return
+        setNotifTimeline([])
+        setOptedOut(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [tenant, apptId])
+
   if (!appointment) return null
 
   const countdown = computeCountdownLabel(appointment.date)
@@ -112,8 +144,50 @@ export default function AppointmentDetailDrawer({
                   <span className="truncate">{appointment.patient_email || appointment.email}</span>
                 </div>
               )}
+              {appointment.confirmed_at && (
+                <div className="sm:col-span-2 pt-1.5 border-t border-[#E6E7EB] text-[11px] text-[#707582]">
+                  Confirmed {new Date(appointment.confirmed_at).toLocaleString()} (
+                  {appointment.confirmation_method === 'staff' && appointment.confirmed_by_user_id
+                    ? `by staff #${appointment.confirmed_by_user_id}`
+                    : appointment.confirmation_method || 'auto'}
+                  )
+                </div>
+              )}
             </div>
           </div>
+
+          {canConfirm && appointment.status === 'pending' && (
+            <div className="rounded-2xl border border-[#BECBFF] bg-[#EEF1FF] p-4 space-y-2.5">
+              <div className="text-xs font-bold text-[#171923]">Pending Staff Confirmation</div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => onConfirm?.(appointment)}
+                  className="rounded-xl bg-[#304BFF] hover:bg-[#243CE0] px-3.5 py-2 text-xs font-semibold text-white"
+                >
+                  Confirm Booking
+                </button>
+                <select
+                  aria-label="Decline reason"
+                  value={declineReason}
+                  onChange={(e) => setDeclineReason(e.target.value)}
+                  className="rounded-xl border border-[#E6E7EB] bg-white px-2.5 py-1.5 text-xs"
+                >
+                  <option value="clinic">Clinic unavailable</option>
+                  <option value="doctor_unavailable">Doctor unavailable</option>
+                  <option value="patient">Patient requested</option>
+                  <option value="other">Other</option>
+                </select>
+                <button
+                  type="button"
+                  onClick={() => onDecline?.(appointment, declineReason)}
+                  className="rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 px-3 py-2 text-xs font-semibold text-rose-700"
+                >
+                  Decline Request
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Workflow Status Switcher */}
           <div>
@@ -168,6 +242,47 @@ export default function AppointmentDetailDrawer({
                 Record pre-consultation vitals (BP, HR, Temp, SpO₂)
               </li>
             </ul>
+          </div>
+
+          {/* Notification Delivery Timeline */}
+          <div className="rounded-2xl border border-[#E6E7EB] bg-white p-4 space-y-2.5">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 text-xs font-bold text-[#171923]">
+                <Bell className="h-4 w-4 text-[#304BFF]" />
+                Notifications
+              </div>
+              {optedOut && (
+                <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-900">
+                  Opted Out
+                </span>
+              )}
+            </div>
+            {notifTimeline.length === 0 ? (
+              <p className="text-xs text-[#707582]">No notifications queued or sent yet.</p>
+            ) : (
+              <ul className="space-y-2">
+                {notifTimeline.map((item) => (
+                  <li key={item.id} className="flex items-center justify-between gap-2 text-xs border-b border-[#E6E7EB] last:border-b-0 pb-1.5">
+                    <div>
+                      <span className="font-semibold text-[#171923]">{item.event_type}</span>
+                      <span className="ml-1.5 font-mono text-[10px] text-[#707582]">({item.channel})</span>
+                    </div>
+                    <div className="text-right">
+                      <span className="rounded bg-[#F5F5F0] px-1.5 py-0.5 text-[10px] font-bold text-[#171923]">
+                        {item.status}
+                      </span>
+                      <div className="text-[10px] text-[#707582]">
+                        {item.sent_at
+                          ? new Date(item.sent_at).toLocaleString()
+                          : item.created_at
+                            ? new Date(item.created_at).toLocaleString()
+                            : ''}
+                      </div>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
           </div>
         </div>
 

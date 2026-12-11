@@ -573,16 +573,34 @@ func createDoctorTimeOffHandler(c *fiber.Ctx) error {
 		return sendError(c, fiber.StatusNotFound, ErrCodeNotFound, "doctor not found")
 	}
 	var req struct {
-		Date   string `json:"date"`
-		Reason string `json:"reason"`
+		Date                 string `json:"date"`
+		Reason               string `json:"reason"`
+		AcknowledgeConflicts bool   `json:"acknowledge_conflicts"`
 	}
 	if err := c.BodyParser(&req); err != nil || !isValidDate(strings.TrimSpace(req.Date)) {
 		return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "valid YYYY-MM-DD date is required")
 	}
+	dateStr := strings.TrimSpace(req.Date)
+	if !req.AcknowledgeConflicts {
+		var activeCount int64
+		db.Model(&Appointment{}).
+			Where("tenant_id = ? AND (doctor_id = ? OR LOWER(TRIM(doctor)) = LOWER(TRIM(?))) AND date = ? AND status IN ?",
+				tenantID, doc.ID, doc.Name, dateStr, []string{StatusPending, StatusConfirmed}).
+			Count(&activeCount)
+		if activeCount > 0 {
+			return c.Status(fiber.StatusConflict).JSON(fiber.Map{
+				"code":           ErrCodeHasAppointments,
+				"affected_count": activeCount,
+				"doctor_id":      doc.ID,
+				"date":           dateStr,
+				"message":        "Active appointments conflict with time off on " + dateStr,
+			})
+		}
+	}
 	row := DoctorTimeOff{
 		TenantID: tenantID,
 		DoctorID: doc.ID,
-		Date:     strings.TrimSpace(req.Date),
+		Date:     dateStr,
 		Reason:   strings.TrimSpace(req.Reason),
 	}
 	if err := db.Create(&row).Error; err != nil {

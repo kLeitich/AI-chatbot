@@ -192,4 +192,137 @@ export const clinicApi = {
     const res = await api.post(`/t/${tenant}/admin/notices/clinical-access/dismiss`, {})
     return res.data
   },
+
+  async confirmAppointment(tenant, appointmentId) {
+    const res = await api.post(`/t/${tenant}/admin/appointments/${appointmentId}/confirm`, {})
+    return res.data
+  },
+
+  async bulkConfirmAppointments(tenant, ids) {
+    const res = await api.post(`/t/${tenant}/admin/appointments/confirm`, { ids })
+    return res.data
+  },
+
+  async declineAppointment(tenant, appointmentId, reasonCategory = 'clinic') {
+    const res = await api.post(`/t/${tenant}/admin/appointments/${appointmentId}/decline`, {
+      reason_category: reasonCategory,
+    })
+    return res.data
+  },
+
+  async listAppointmentNotifications(tenant, appointmentId) {
+    const res = await api.get(`/t/${tenant}/admin/appointments/${appointmentId}/notifications`)
+    return res.data
+  },
+
+  async listNotifications(tenant, params = {}) {
+    const res = await api.get(`/t/${tenant}/admin/notifications`, { params })
+    return Array.isArray(res.data) ? res.data : []
+  },
+
+  async listNotificationTemplates(tenant) {
+    const res = await api.get(`/t/${tenant}/admin/notification-templates`)
+    return Array.isArray(res.data) ? res.data : []
+  },
+
+  async updateNotificationTemplate(tenant, templateId, payload) {
+    const res = await api.patch(`/t/${tenant}/admin/notification-templates/${templateId}`, payload)
+    return res.data
+  },
+
+  async getSettings(tenant) {
+    const res = await api.get(`/t/${tenant}/admin/settings`)
+    return res.data
+  },
+
+  async updateSettings(tenant, payload) {
+    const res = await api.patch(`/t/${tenant}/admin/settings`, payload)
+    return res.data
+  },
+
+  async testWhatsAppCloudConnection(tenant) {
+    const res = await api.post(`/t/${tenant}/admin/whatsapp/test`)
+    return res.data
+  },
+
+  async reviewSwahiliTemplate(tenant, templateId) {
+    const res = await api.post(`/t/${tenant}/admin/notification-templates/${templateId}/review`, {
+      reviewed: true,
+    })
+    return res.data
+  },
+
+  async acceptTemplateCategoryMismatch(tenant, templateId) {
+    const res = await api.post(`/t/${tenant}/admin/notification-templates/${templateId}/accept-category`)
+    return res.data
+  },
+
+  async submitWhatsAppTemplate(tenant, templateId) {
+    const res = await api.post(`/t/${tenant}/admin/notification-templates/${templateId}/submit`)
+    return res.data
+  },
+
+  async refreshWhatsAppTemplate(tenant, templateId) {
+    const res = await api.post(`/t/${tenant}/admin/notification-templates/${templateId}/refresh`)
+    return res.data
+  },
+
+  async refreshAllWhatsAppTemplates(tenant) {
+    const res = await api.post(`/t/${tenant}/admin/notification-templates/refresh`)
+    return res.data
+  },
+
+  async getDoctorCalendar(tenant, doctorId, { from, to } = {}) {
+    const params = {}
+    if (from) params.from = from
+    if (to) params.to = to
+    const res = await api.get(`/t/${tenant}/admin/doctors/${doctorId}/calendar`, { params })
+    return res.data
+  },
+
+  async dismissCalendarConflict(tenant, conflictId) {
+    const res = await api.post(`/t/${tenant}/admin/calendar-conflicts/${conflictId}/dismiss`, {})
+    return res.data
+  },
+
+  async exportAppointmentsCSV(tenant, { doctorId, from, to } = {}) {
+    const params = {}
+    if (doctorId) params.doctor_id = doctorId
+    if (from) params.from = from
+    if (to) params.to = to
+    const res = await api.get(`/t/${tenant}/admin/appointments/export`, { params, responseType: 'text' })
+    return res.data
+  },
+
+  async previewDoctorUnavailability(tenant, payload) {
+    const res = await api.post(`/t/${tenant}/admin/doctor-unavailability/preview`, payload)
+    return res.data
+  },
+
+  async previewBulkNotice(tenant, payload) {
+    const res = await api.post(`/t/${tenant}/admin/bulk-notice/preview`, payload)
+    return res.data
+  },
+
+  async listNotificationBatches(tenant) {
+    const res = await api.get(`/t/${tenant}/admin/notification-batches`)
+    return Array.isArray(res.data) ? res.data : []
+  },
+
+  async getNotificationBatch(tenant, batchId) {
+    const res = await api.get(`/t/${tenant}/admin/notification-batches/${batchId}`)
+    return res.data
+  },
+
+  async confirmNotificationBatch(tenant, batchId, confirmCount) {
+    const res = await api.post(`/t/${tenant}/admin/notification-batches/${batchId}/confirm`, {
+      confirm_count: Number(confirmCount),
+    })
+    return res.data
+  },
+
+  async cancelNotificationBatch(tenant, batchId) {
+    const res = await api.post(`/t/${tenant}/admin/notification-batches/${batchId}/cancel`, {})
+    return res.data
+  },
 }

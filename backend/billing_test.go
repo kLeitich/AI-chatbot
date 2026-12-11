@@ -321,7 +321,7 @@ func TestBillingRefundWithin24hAndIdempotency(t *testing.T) {
 		t.Fatalf("expected single refund restoring remaining=5, got %d", afterCancel.QtyRemaining)
 	}
 
-	// 3. Appointment created >24h ago must NOT refund on cancellation
+	// 3. Appointment confirmed >24h ago must NOT refund on cancellation
 	oldAppt := Appointment{
 		TenantID: tenantID, PatientName: "Old Appt", Doctor: "Dr. Kim",
 		Date: dateStr, Time: "11:00", Reason: "checkup", Status: StatusConfirmed,
@@ -330,7 +330,11 @@ func TestBillingRefundWithin24hAndIdempotency(t *testing.T) {
 		_, bErr := bookSlot(tx, tenantID, &oldAppt)
 		return bErr
 	})
-	db.Model(&Appointment{}).Where("id = ?", oldAppt.ID).Update("created_at", now.Add(-25*time.Hour))
+	pastTime := now.Add(-25 * time.Hour)
+	db.Model(&Appointment{}).Where("id = ?", oldAppt.ID).Updates(map[string]interface{}{
+		"created_at":   pastTime,
+		"confirmed_at": &pastTime,
+	})
 	reqOldCancel := httptest.NewRequest("PUT", fmt.Sprintf("/t/default/admin/appointments/%d", oldAppt.ID), bytes.NewReader(cancelBody))
 	reqOldCancel.Header.Set("Content-Type", "application/json")
 	reqOldCancel.Header.Set("Authorization", "Bearer "+adminTok)

@@ -54,15 +54,26 @@ type Tenant struct {
 	GoogleCalendarToken   string `gorm:"type:text" json:"-"`
 	GoogleClientID        string `gorm:"size:255" json:"google_client_id,omitempty"`
 	GoogleClientSecret    string `gorm:"type:text" json:"-"`
+	GcalEventDetail       string `gorm:"size:24;default:'minimal'" json:"gcal_event_detail,omitempty"` // minimal|initials|full
 
 	// Clerk SSO Integration
 	ClerkEnabled        bool   `gorm:"default:false" json:"clerk_enabled"`
 	ClerkPublishableKey string `gorm:"size:255" json:"clerk_publishable_key,omitempty"`
 	ClerkSecretKey      string `gorm:"type:text" json:"-"`
 
+	// WhatsApp Business Cloud API Integration (Script 5 Part 3)
+	WhatsAppWABAID        string `gorm:"size:128" json:"whatsapp_waba_id,omitempty"`
+	WhatsAppPhoneNumberID string `gorm:"size:128" json:"whatsapp_phone_number_id,omitempty"`
+	WhatsAppAccessToken   string `gorm:"type:text" json:"-"`
+
 	// Consent & privacy defaults
 	WhatsAppConsentMode  string `gorm:"size:20;default:'notice'" json:"whatsapp_consent_mode,omitempty"`
 	ConsentPolicyVersion string `gorm:"size:40;default:'2026-12'" json:"consent_policy_version,omitempty"`
+
+	// Booking confirmation & rebook waiver settings (Script 5 Part 1)
+	BookingConfirmationMode string `gorm:"size:20;default:'auto'" json:"booking_confirmation_mode,omitempty"`
+	PendingExpiryHours      *int   `gorm:"default:24" json:"pending_expiry_hours,omitempty"`
+	RebookCreditWaiverDays  int    `gorm:"default:0" json:"rebook_credit_waiver_days"`
 
 	// Clinic Onboarding & Clinical Migration Notice
 	OnboardingCompleted        bool   `gorm:"default:false" json:"onboarding_completed"`
@@ -150,11 +161,19 @@ type Appointment struct {
 	ChatwootConversationID *int      `json:"chatwoot_conversation_id,omitempty"`
 	ChatwootMessageID      *int      `json:"chatwoot_message_id,omitempty"`
 	ConsentRecordID        *uint     `gorm:"index" json:"consent_record_id,omitempty"`
-	Reminder24hSent        bool      `gorm:"column:reminder_24h_sent;default:false" json:"reminder_24h_sent"`
-	Reminder3hSent         bool      `gorm:"column:reminder_3h_sent;default:false" json:"reminder_3h_sent"`
-	StaffBooking           bool      `gorm:"-" json:"-"`
-	CreatedAt              time.Time `json:"created_at"`
-	UpdatedAt              time.Time `json:"updated_at"`
+	Reminder24hSent        bool       `gorm:"column:reminder_24h_sent;default:false" json:"reminder_24h_sent"`
+	Reminder3hSent         bool       `gorm:"column:reminder_3h_sent;default:false" json:"reminder_3h_sent"`
+	ConfirmedAt            *time.Time `json:"confirmed_at,omitempty"`
+	ConfirmedByUserID      *uint      `gorm:"index" json:"confirmed_by_user_id,omitempty"`
+	ConfirmationMethod     string     `gorm:"size:20" json:"confirmation_method,omitempty"`
+	Version                int        `gorm:"default:1" json:"version"`
+	CancelReason           string     `gorm:"size:40" json:"cancel_reason,omitempty"`
+	CancelledBy            string     `gorm:"size:120" json:"cancelled_by,omitempty"`
+	StaffBooking           bool       `gorm:"-" json:"-"`
+	WaiverToken            string     `gorm:"-" json:"waiver_token,omitempty"`
+	PendingWaiverToken     string     `gorm:"size:512" json:"-"`
+	CreatedAt              time.Time  `json:"created_at"`
+	UpdatedAt              time.Time  `json:"updated_at"`
 }
 
 // Appointment status constants
@@ -259,10 +278,12 @@ type ChatSession struct {
 	LastAIMessage          string    `gorm:"type:text" json:"last_ai_message,omitempty"`
 	LastProcessedMessageID int       `json:"last_processed_message_id,omitempty"`
 	UnreadCount            int       `gorm:"default:0" json:"unread_count"`
-	ConsentRecordID        *uint     `gorm:"index" json:"consent_record_id,omitempty"`
-	ConsentState           string    `gorm:"size:24;default:''" json:"consent_state,omitempty"`
-	UpdatedAt              time.Time `json:"updated_at"`
-	CreatedAt              time.Time `json:"created_at"`
+	ConsentRecordID        *uint      `gorm:"index" json:"consent_record_id,omitempty"`
+	ConsentState           string     `gorm:"size:24;default:''" json:"consent_state,omitempty"`
+	LastInboundAt          *time.Time `json:"last_inbound_at,omitempty"`
+	PreferredLanguage      string     `gorm:"size:10;default:'en'" json:"preferred_language,omitempty"`
+	UpdatedAt              time.Time  `json:"updated_at"`
+	CreatedAt              time.Time  `json:"created_at"`
 }
 
 // ChatwootProcessedMessage stores idempotency keys for webhook deduplication
@@ -318,6 +339,7 @@ type ChatRequest struct {
 	Context         *ChatContext `json:"context,omitempty"`
 	ConsentAccepted bool         `json:"consent_accepted,omitempty"`
 	PolicyVersion   string       `json:"policy_version,omitempty"`
+	WaiverToken     string       `json:"waiver_token,omitempty"`
 }
 
 type ChatResponse struct {
@@ -492,4 +514,98 @@ type AppMetadata struct {
 	Key       string    `gorm:"primaryKey;size:100" json:"key"`
 	Value     string    `gorm:"size:255;not null" json:"value"`
 	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// RebookWaiverUse tracks single-use doctor_unavailable rebooking waiver token redemptions.
+type RebookWaiverUse struct {
+	ID                    uint      `gorm:"primaryKey" json:"id"`
+	TenantID              uint      `gorm:"index;not null" json:"tenant_id"`
+	TokenHash             string    `gorm:"uniqueIndex;size:64;not null" json:"token_hash"`
+	BatchID               uint      `gorm:"index" json:"batch_id"`
+	OriginalAppointmentID uint      `gorm:"index" json:"original_appointment_id"`
+	NewAppointmentID      uint      `gorm:"index" json:"new_appointment_id"`
+	UsedAt                time.Time `gorm:"not null" json:"used_at"`
+}
+
+// NotificationTemplate stores per-tenant event/language templates and Meta template metadata.
+type NotificationTemplate struct {
+	ID                   uint       `gorm:"primaryKey" json:"id"`
+	TenantID             uint       `gorm:"uniqueIndex:idx_notif_tpl_tenant_evt_lang;not null" json:"tenant_id"`
+	EventType            string     `gorm:"uniqueIndex:idx_notif_tpl_tenant_evt_lang;size:64;not null" json:"event_type"`
+	Language             string     `gorm:"uniqueIndex:idx_notif_tpl_tenant_evt_lang;size:8;not null" json:"language"`
+	Body                 string     `gorm:"type:text;not null" json:"body"`
+	Enabled              bool       `gorm:"default:true" json:"enabled"`
+	WhatsAppTemplateName string     `gorm:"size:128" json:"whatsapp_template_name,omitempty"`
+	WhatsAppTemplateID   string     `gorm:"size:128;index" json:"whatsapp_template_id,omitempty"`
+	WhatsAppStatus       string     `gorm:"size:32;default:'draft'" json:"whatsapp_status"` // draft|PENDING|APPROVED|REJECTED|PAUSED|DISABLED
+	WhatsAppCategory     string     `gorm:"size:32;default:'UTILITY'" json:"whatsapp_category,omitempty"`
+	CategoryMismatch     bool       `gorm:"default:false" json:"category_mismatch"`
+	CategoryAccepted     bool       `gorm:"default:false" json:"category_accepted"`
+	RejectionReason      string     `gorm:"type:text" json:"rejection_reason,omitempty"`
+	TemplateVersion      int        `gorm:"default:1" json:"template_version"`
+	NeedsNativeReview    bool       `gorm:"default:false" json:"needs_native_review"`
+	ReviewedByUserID     *uint      `gorm:"index" json:"reviewed_by_user_id,omitempty"`
+	ReviewedAt           *time.Time `json:"reviewed_at,omitempty"`
+	UpdatedAt            time.Time  `json:"updated_at"`
+	CreatedAt            time.Time  `json:"created_at"`
+}
+
+// NotificationBatch groups doctor_unavailable or bulk_notice notifications.
+type NotificationBatch struct {
+	ID             uint       `gorm:"primaryKey" json:"id"`
+	TenantID       uint       `gorm:"index;not null" json:"tenant_id"`
+	Kind           string     `gorm:"size:40;not null" json:"kind"` // doctor_unavailable | bulk_notice
+	CreatedBy      uint       `gorm:"index" json:"created_by"`
+	FiltersJSON    string     `gorm:"type:text" json:"filters_json,omitempty"`
+	ReasonCategory string     `gorm:"size:40" json:"reason_category,omitempty"`
+	Action         string     `gorm:"size:40" json:"action,omitempty"`
+	CountsJSON     string     `gorm:"type:text" json:"counts_json,omitempty"`
+	Status         string     `gorm:"size:24;default:'draft'" json:"status"` // draft|confirmed|sending|done|cancelled
+	CreatedAt      time.Time  `json:"created_at"`
+	ConfirmedAt    *time.Time `json:"confirmed_at,omitempty"`
+}
+
+// Notification records queued and dispatched patient notifications with strict idempotency.
+type Notification struct {
+	ID               uint       `gorm:"primaryKey" json:"id"`
+	TenantID         uint       `gorm:"index;not null" json:"tenant_id"`
+	AppointmentID    uint       `gorm:"index;not null" json:"appointment_id"`
+	BatchID          *uint      `gorm:"index" json:"batch_id,omitempty"`
+	EventType        string     `gorm:"size:64;index;not null" json:"event_type"`
+	Channel          string     `gorm:"size:32;not null" json:"channel"` // whatsapp_session|whatsapp_template|sms|email|none
+	ToMasked         string     `gorm:"size:64" json:"to_masked"`
+	Status           string     `gorm:"size:32;index;not null" json:"status"` // queued|sending|sent|delivered|failed|unreachable|skipped|opted_out|skipped_billing
+	ProviderRef      string     `gorm:"size:255" json:"provider_ref,omitempty"`
+	ErrorCode        string     `gorm:"size:120" json:"error_code,omitempty"`
+	Attempts         int        `gorm:"default:0" json:"attempts"`
+	NextAttemptAt    *time.Time `gorm:"index" json:"next_attempt_at,omitempty"`
+	Language         string     `gorm:"size:8;default:'en'" json:"language"`
+	Urgent           bool       `gorm:"default:false" json:"urgent"`
+	RenderedVarsJSON string     `gorm:"type:text" json:"-"`
+	CustomBody       string     `gorm:"type:text" json:"-"`
+	IdempotencyKey   string     `gorm:"uniqueIndex;size:180;not null" json:"idempotency_key"`
+	CreatedAt        time.Time  `json:"created_at"`
+	SentAt           *time.Time `json:"sent_at,omitempty"`
+}
+
+// NotificationOptOut records per-tenant hashed phone opt-outs (STOP / ACHA).
+type NotificationOptOut struct {
+	ID        uint      `gorm:"primaryKey" json:"id"`
+	TenantID  uint      `gorm:"uniqueIndex:idx_notif_optout_tenant_phone;not null" json:"tenant_id"`
+	PhoneHash string    `gorm:"uniqueIndex:idx_notif_optout_tenant_phone;size:64;not null" json:"phone_hash"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// CalendarConflict tracks external Google Calendar overlaps with active Booka appointments (zero event titles stored).
+type CalendarConflict struct {
+	ID                uint       `gorm:"primaryKey" json:"id"`
+	TenantID          uint       `gorm:"index;not null" json:"tenant_id"`
+	AppointmentID     uint       `gorm:"index;not null" json:"appointment_id"`
+	DoctorID          uint       `gorm:"index;not null" json:"doctor_id"`
+	Start             string     `gorm:"size:40;not null" json:"start"`
+	End               string     `gorm:"size:40;not null" json:"end"`
+	Status            string     `gorm:"size:20;default:'open';index" json:"status"` // open | dismissed
+	DetectedAt        time.Time  `json:"detected_at"`
+	DismissedByUserID *uint      `json:"dismissed_by_user_id,omitempty"`
+	DismissedAt       *time.Time `json:"dismissed_at,omitempty"`
 }

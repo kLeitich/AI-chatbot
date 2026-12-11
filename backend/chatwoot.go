@@ -734,6 +734,19 @@ func executeChatwootWebhookMessage(tenant Tenant, payload ChatwootWebhookPayload
 
 	appendChatMessage(tenant.ID, session.SessionID, "patient", messageText, payload.ID)
 	session.UnreadCount++
+	nowInbound := chatwootNowFunc().UTC()
+	session.LastInboundAt = &nowInbound
+	if sw := detectSwahiliLanguage(messageText); sw == "sw" {
+		session.PreferredLanguage = "sw"
+	} else if session.PreferredLanguage == "" {
+		session.PreferredLanguage = "en"
+	}
+
+	if handleInboundNotificationOptOut(tenant.ID, phone, messageText) {
+		session.LastUserMessage = messageText
+		_ = db.Save(session).Error
+		return fiber.Map{"status": "opted_out"}
+	}
 
 	// If AI receptionist is disabled for this tenant or conversation is handed off to a human agent:
 	if !tenant.AIReceptionistEnabled || session.HumanHandover {

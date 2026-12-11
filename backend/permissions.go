@@ -18,17 +18,19 @@ import (
 
 // Permission constants
 const (
-	PermAppointmentsView   = "appointments.view"
-	PermAppointmentsCreate = "appointments.create"
-	PermAppointmentsEdit   = "appointments.edit"
-	PermAppointmentsCancel = "appointments.cancel"
-	PermAppointmentsDelete = "appointments.delete"
-	PermDoctorsView        = "doctors.view"
-	PermDoctorsManage      = "doctors.manage"
-	PermReasonsManage      = "reasons.manage"
-	PermSettingsManage     = "settings.manage"
-	PermBillingView        = "billing.view"
-	PermBillingManage      = "billing.manage"
+	PermAppointmentsView    = "appointments.view"
+	PermAppointmentsCreate  = "appointments.create"
+	PermAppointmentsEdit    = "appointments.edit"
+	PermAppointmentsConfirm = "appointments.confirm"
+	PermAppointmentsCancel  = "appointments.cancel"
+	PermAppointmentsDelete  = "appointments.delete"
+	PermDoctorsView         = "doctors.view"
+	PermDoctorsManage       = "doctors.manage"
+	PermReasonsManage       = "reasons.manage"
+	PermSettingsManage      = "settings.manage"
+	PermBillingView         = "billing.view"
+	PermBillingManage       = "billing.manage"
+	PermNotificationsSend   = "notifications.send"
 
 	// Clinical permissions (4.3)
 	PermPatientsView       = "patients.view"
@@ -54,6 +56,7 @@ var AllPermissions = []string{
 	PermAppointmentsView,
 	PermAppointmentsCreate,
 	PermAppointmentsEdit,
+	PermAppointmentsConfirm,
 	PermAppointmentsCancel,
 	PermAppointmentsDelete,
 	PermDoctorsView,
@@ -62,6 +65,7 @@ var AllPermissions = []string{
 	PermSettingsManage,
 	PermBillingView,
 	PermBillingManage,
+	PermNotificationsSend,
 	PermPatientsView,
 	PermPatientsManage,
 	PermRecordsView,
@@ -72,24 +76,26 @@ var AllPermissions = []string{
 }
 
 var ValidPermissionsMap = map[string]bool{
-	PermAppointmentsView:   true,
-	PermAppointmentsCreate: true,
-	PermAppointmentsEdit:   true,
-	PermAppointmentsCancel: true,
-	PermAppointmentsDelete: true,
-	PermDoctorsView:        true,
-	PermDoctorsManage:      true,
-	PermReasonsManage:      true,
-	PermSettingsManage:     true,
-	PermBillingView:        true,
-	PermBillingManage:      true,
-	PermPatientsView:       true,
-	PermPatientsManage:     true,
-	PermRecordsView:        true,
-	PermRecordsWrite:       true,
-	PermPrescriptionsWrite: true,
-	PermFlowView:           true,
-	PermFlowManage:         true,
+	PermAppointmentsView:    true,
+	PermAppointmentsCreate:  true,
+	PermAppointmentsEdit:    true,
+	PermAppointmentsConfirm: true,
+	PermAppointmentsCancel:  true,
+	PermAppointmentsDelete:  true,
+	PermDoctorsView:         true,
+	PermDoctorsManage:       true,
+	PermReasonsManage:       true,
+	PermSettingsManage:      true,
+	PermBillingView:         true,
+	PermBillingManage:       true,
+	PermNotificationsSend:   true,
+	PermPatientsView:        true,
+	PermPatientsManage:      true,
+	PermRecordsView:         true,
+	PermRecordsWrite:        true,
+	PermPrescriptionsWrite:  true,
+	PermFlowView:            true,
+	PermFlowManage:          true,
 }
 
 var PermissionPresets = map[string][]string{
@@ -101,6 +107,7 @@ var PermissionPresets = map[string][]string{
 		PermAppointmentsView,
 		PermAppointmentsCreate,
 		PermAppointmentsEdit,
+		PermAppointmentsConfirm,
 		PermAppointmentsCancel,
 		PermDoctorsView,
 		PermPatientsView,
@@ -130,6 +137,7 @@ var PermissionPresets = map[string][]string{
 		PermAppointmentsView,
 		PermAppointmentsCreate,
 		PermAppointmentsEdit,
+		PermAppointmentsConfirm,
 		PermAppointmentsCancel,
 		PermAppointmentsDelete,
 		PermDoctorsView,

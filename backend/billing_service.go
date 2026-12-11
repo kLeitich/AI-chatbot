@@ -25,6 +25,22 @@ func (e *InsufficientCreditsError) Error() string {
 	return e.Message
 }
 
+// ClinicAdminWarningNotifier delivers urgent billing/expiry warnings directly to clinic admins via SMS/WhatsApp.
+// Platform-level SMS/WhatsApp sender integration is a later task; StubClinicAdminWarningNotifier logs structured threshold events only.
+type ClinicAdminWarningNotifier interface {
+	NotifyClinicAdminWarning(tenant Tenant, threshold string, message string) error
+}
+
+// StubClinicAdminWarningNotifier is a placeholder until a platform-level SMS/WhatsApp sender is wired.
+type StubClinicAdminWarningNotifier struct{}
+
+func (s *StubClinicAdminWarningNotifier) NotifyClinicAdminWarning(tenant Tenant, threshold string, message string) error {
+	log.Printf("[BILLING_ADMIN_WARNING_STUB] tenant_id=%d threshold=%s (platform sender pending)", tenant.ID, threshold)
+	return nil
+}
+
+var clinicAdminWarningNotifier ClinicAdminWarningNotifier = &StubClinicAdminWarningNotifier{}
+
 // BillingNotifier delivers billing threshold, expiry, and past-due notifications.
 type BillingNotifier interface {
 	Notify(tx *gorm.DB, tenantID uint, alertType string, thresholdKey string, message string) error
@@ -444,23 +460,23 @@ func checkAndFireCreditThresholdAlertsTx(tx *gorm.DB, tenantID uint, nowUTC time
 	}
 }
 
-// RefundCreditForCancellationTx refunds 1 credit if ap spent a credit and is cancelled within 24 hours of creation.
+// RefundCreditForCancellationTx refunds 1 credit if ap spent a credit and is cancelled within 24 hours after ConfirmedAt.
 func RefundCreditForCancellationTx(tx *gorm.DB, ap *Appointment, actor string, now time.Time) error {
 	if !isBillingEnabled() || ap == nil || ap.ID == 0 {
 		return nil
 	}
 	nowUTC := now.UTC()
 
-	// Must have been spent on booking creation
+	// Never refund unconfirmed appointments or appointments cancelled > 24h after confirmation.
+	if ap.ConfirmedAt == nil || nowUTC.Sub(ap.ConfirmedAt.UTC()) > 24*time.Hour {
+		return nil
+	}
+
+	// Must have been spent on confirmation
 	spendKey := fmt.Sprintf("spend:appointment:%d", ap.ID)
 	var spendEntry CreditLedger
 	if err := tx.Where("idempotency_key = ?", spendKey).First(&spendEntry).Error; err != nil {
-		return nil // Staff booking or pre-billing appointment: nothing to refund
-	}
-
-	// Must be cancelled within 24 hours of creation
-	if !ap.CreatedAt.IsZero() && nowUTC.Sub(ap.CreatedAt.UTC()) > 24*time.Hour {
-		return nil
+		return nil // Staff booking, waiver, or pre-billing appointment: nothing to refund
 	}
 
 	refundKey := fmt.Sprintf("refund:appointment:%d", ap.ID)
@@ -771,8 +787,14 @@ func RunDailyBillingJob(now time.Time) error {
 				}
 				if billingNotifier != nil {
 					key := fmt.Sprintf("past_due:%d:%s", cur.TenantID, dayStr)
-					_ = billingNotifier.Notify(tx, cur.TenantID, "past_due", key,
-						"Your clinic subscription payment is past due. Please renew within 7 days to avoid suspension.")
+					msg := "Your clinic subscription payment is past due. Please renew within 7 days to avoid suspension."
+					_ = billingNotifier.Notify(tx, cur.TenantID, "past_due", key, msg)
+					if clinicAdminWarningNotifier != nil {
+						var ten Tenant
+						if db.First(&ten, cur.TenantID).Error == nil {
+							_ = clinicAdminWarningNotifier.NotifyClinicAdminWarning(ten, "past_due", msg)
+						}
+					}
 				}
 			}
 			return nil

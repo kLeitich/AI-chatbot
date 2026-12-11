@@ -4,11 +4,19 @@ import { useEffect, useState } from 'react'
 import { Calendar, CalendarOff, Clock, DollarSign, MapPin, Plus, Stethoscope, Trash2, X } from 'lucide-react'
 import { clinicApi } from '../../services/clinicApi'
 
-export default function DoctorDetailDrawer({ tenant, doctor, appointments = [], onClose, onBookWithDoctor }) {
+export default function DoctorDetailDrawer({
+  tenant,
+  doctor,
+  appointments = [],
+  onClose,
+  onBookWithDoctor,
+  onHandleTimeOffConflicts,
+}) {
   const [timeOffList, setTimeOffList] = useState([])
   const [newOffDate, setNewOffDate] = useState('')
   const [newOffReason, setNewOffReason] = useState('')
   const [savingOff, setSavingOff] = useState(false)
+  const [conflictPrompt, setConflictPrompt] = useState(null)
 
   const doctorId = doctor?.id
 
@@ -36,20 +44,28 @@ export default function DoctorDetailDrawer({ tenant, doctor, appointments = [], 
   const doctorAppts = appointments.filter((a) => a.doctor === doctor.name).slice(0, 5)
   const blockedDates = new Set(timeOffList.map((t) => t.date))
 
-  const handleAddTimeOff = async (e) => {
-    e.preventDefault()
+  const handleAddTimeOff = async (e, acknowledgeConflicts = false) => {
+    if (e && e.preventDefault) e.preventDefault()
     if (!newOffDate) return
     setSavingOff(true)
+    setConflictPrompt(null)
     try {
       const created = await clinicApi.createDoctorTimeOff(tenant, doctor.id, {
         date: newOffDate,
         reason: newOffReason.trim() || 'Leave / Unavailable',
+        acknowledge_conflicts: acknowledgeConflicts,
       })
       setTimeOffList((prev) => [...prev, created])
       setNewOffDate('')
       setNewOffReason('')
-    } catch {
-      // ignore validation/network issue quietly
+    } catch (err) {
+      const code = err?.response?.data?.code
+      if (err?.response?.status === 409 && code === 'HAS_APPOINTMENTS') {
+        setConflictPrompt({
+          date: newOffDate,
+          count: Number(err?.response?.data?.affected_count || 1),
+        })
+      }
     } finally {
       setSavingOff(false)
     }
@@ -213,6 +229,40 @@ export default function DoctorDetailDrawer({ tenant, doctor, appointments = [], 
                 <Plus className="h-3.5 w-3.5" />
               </button>
             </form>
+            {conflictPrompt && (
+              <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950 space-y-2">
+                <div className="font-bold">
+                  {conflictPrompt.count} active appointment(s) exist on {conflictPrompt.date}.
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {onHandleTimeOffConflicts && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onHandleTimeOffConflicts({
+                          doctorId: doctor.id,
+                          from: conflictPrompt.date,
+                          to: conflictPrompt.date,
+                        })
+                        setConflictPrompt(null)
+                        onClose?.()
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-[#304BFF] text-white font-semibold"
+                    >
+                      Handle affected appointments
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={savingOff}
+                    onClick={() => handleAddTimeOff(null, true)}
+                    className="px-2.5 py-1 rounded-lg border border-amber-400 bg-white font-semibold hover:bg-amber-100"
+                  >
+                    Keep appointments
+                  </button>
+                </div>
+              </div>
+            )}
             {timeOffList.length > 0 && (
               <div className="space-y-1.5">
                 {timeOffList.map((item) => (

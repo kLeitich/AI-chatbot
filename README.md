@@ -295,6 +295,14 @@ You can configure the model via `GROQ_MODEL` environment variable. Some options:
 - **Documented Residual Risk**: Patient names (e.g. `Grace Wanjiku`) are **not** masked so the scheduling assistant can extract `patient_name` slots reliably. Prompts and LLM responses are never written to application logs.
 - **Groq Account Requirements**: Production deployments handling healthcare scheduling data **must** configure Groq with **Zero Data Retention (ZDR)** enabled and execute a **Data Processing Agreement (DPA)** with Groq.
 
+## Booking Confirmation, Rebook Waivers & Notification Worker
+- **Tenant Confirmation Policy**: `booking_confirmation_mode` defaults to `auto` across all booking channels (web, WhatsApp, embed, dashboard) and can be switched to `manual` (requires `appointments.confirm`). `pending_expiry_hours` defaults to `24` (`0` disables auto-expiry).
+- **Doctor-Unavailable Rebook Credit Waiver**: `rebook_credit_waiver_days` defaults to `0` (disabled). The clinic/product owner recommends setting **`rebook_credit_waiver_days=14` after the pilot** so affected patients rebooking via signed single-use waiver tokens within 14 days do not consume a clinic booking credit.
+- **Notification Rate Limit**: Set `NOTIFICATION_RATE_PER_SEC` (default `5` messages/second/tenant) for the DB-locked outbound notification worker.
+- **Meta WhatsApp Cloud API Templates**:
+  - `META_GRAPH_API_VERSION` defaults to `v24.0` (actively supported until Feb 2028).
+  - Non-final submitted templates are polled every 15 minutes automatically. For real-time webhook status updates, set `META_TEMPLATE_WEBHOOK_ENABLED=true`, `META_WEBHOOK_VERIFY_TOKEN`, and `META_APP_SECRET`, then subscribe your Meta App (`WhatsApp > Configuration > Webhook fields`) to **`message_template_status_update`** pointing to `GET/POST /webhooks/meta/whatsapp`.
+
 ## References
 - [Groq API Docs](https://console.groq.com/docs)
 - [Fiber Docs](https://docs.gofiber.io/)

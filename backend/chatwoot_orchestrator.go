@@ -378,6 +378,10 @@ func processChatwootFallback(tenant Tenant, session *ChatSession, messageText st
 			session.SelectedAppointmentID = &finalApp.ID
 			session.WorkflowState = "completed"
 			session.AwaitingConfirmation = false
+			if finalApp.Status == StatusPending {
+				return fmt.Sprintf("📝 Appointment Request Received (Pending Confirmation)\nProvider: %s\nDoctor: %s\nDate: %s at %s\nReference: BK-%d-%d\nPatient: %s",
+					tenant.Name, finalApp.Doctor, finalApp.Date, finalApp.Time, tenant.ID, finalApp.ID, finalApp.PatientName), &finalApp
+			}
 			return fmt.Sprintf("✅ Appointment Confirmed!\nProvider: %s\nDoctor: %s\nDate: %s at %s\nReference: BK-%d-%d\nPatient: %s",
 				tenant.Name, finalApp.Doctor, finalApp.Date, finalApp.Time, tenant.ID, finalApp.ID, finalApp.PatientName), &finalApp
 		}
