@@ -25,6 +25,22 @@ func (e *InsufficientCreditsError) Error() string {
 	return e.Message
 }
 
+// ClinicAdminWarningNotifier delivers urgent billing/expiry warnings directly to clinic admins via SMS/WhatsApp.
+// Platform-level SMS/WhatsApp sender integration is a later task; StubClinicAdminWarningNotifier logs structured threshold events only.
+type ClinicAdminWarningNotifier interface {
+	NotifyClinicAdminWarning(tenant Tenant, threshold string, message string) error
+}
+
+// StubClinicAdminWarningNotifier is a placeholder until a platform-level SMS/WhatsApp sender is wired.
+type StubClinicAdminWarningNotifier struct{}
+
+func (s *StubClinicAdminWarningNotifier) NotifyClinicAdminWarning(tenant Tenant, threshold string, message string) error {
+	log.Printf("[BILLING_ADMIN_WARNING_STUB] tenant_id=%d threshold=%s (platform sender pending)", tenant.ID, threshold)
+	return nil
+}
+
+var clinicAdminWarningNotifier ClinicAdminWarningNotifier = &StubClinicAdminWarningNotifier{}
+
 // BillingNotifier delivers billing threshold, expiry, and past-due notifications.
 type BillingNotifier interface {
 	Notify(tx *gorm.DB, tenantID uint, alertType string, thresholdKey string, message string) error
@@ -771,8 +787,14 @@ func RunDailyBillingJob(now time.Time) error {
 				}
 				if billingNotifier != nil {
 					key := fmt.Sprintf("past_due:%d:%s", cur.TenantID, dayStr)
-					_ = billingNotifier.Notify(tx, cur.TenantID, "past_due", key,
-						"Your clinic subscription payment is past due. Please renew within 7 days to avoid suspension.")
+					msg := "Your clinic subscription payment is past due. Please renew within 7 days to avoid suspension."
+					_ = billingNotifier.Notify(tx, cur.TenantID, "past_due", key, msg)
+					if clinicAdminWarningNotifier != nil {
+						var ten Tenant
+						if db.First(&ten, cur.TenantID).Error == nil {
+							_ = clinicAdminWarningNotifier.NotifyClinicAdminWarning(ten, "past_due", msg)
+						}
+					}
 				}
 			}
 			return nil

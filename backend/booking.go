@@ -309,6 +309,16 @@ func bookSlot(tx *gorm.DB, tenantID uint, app *Appointment) ([]string, error) {
 			app.Time, doc.Name, doc.WorkStart, doc.WorkEnd, doc.SlotMinutes)
 	}
 
+	var timeOffCount int64
+	if err := tx.Model(&DoctorTimeOff{}).
+		Where("tenant_id = ? AND doctor_id = ? AND date = ?", tenantID, doc.ID, app.Date).
+		Count(&timeOffCount).Error; err != nil {
+		return nil, fmt.Errorf("database time-off check error: %w", err)
+	}
+	if timeOffCount > 0 {
+		return nil, fmt.Errorf("%s is unavailable on %s due to scheduled time off", doc.Name, app.Date)
+	}
+
 	// 4. Check no active appointment exists for that tenant, doctor, date and time
 	var count int64
 	q := tx.Model(&Appointment{}).Where("tenant_id = ? AND doctor_id = ? AND date = ? AND time = ? AND status <> ?",

@@ -2,6 +2,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { clinicApi } from '../../services/clinicApi'
 
+import BulkNoticePanel from './BulkNoticePanel'
+
 const EVENT_LABELS = {
   appointment_confirmed: 'Appointment Confirmed',
   booking_unconfirmed: 'Booking Unconfirmed / Expired',
@@ -99,6 +101,10 @@ export default function NotificationsView({
   tenant = 'default',
   canViewNotifications = false,
   canManageTemplates = false,
+  doctors = [],
+  billingSummary = null,
+  onRenewNow,
+  onOpenEmergencyWizard,
 }) {
   const [subTab, setSubTab] = useState(canViewNotifications ? 'log' : 'templates')
   const [notifications, setNotifications] = useState([])
@@ -372,6 +378,28 @@ export default function NotificationsView({
               Delivery Log
             </button>
           )}
+          {canViewNotifications && (
+            <button
+              type="button"
+              onClick={() => setSubTab('bulk')}
+              className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition ${
+                subTab === 'bulk'
+                  ? 'bg-[#304BFF] text-white'
+                  : 'border border-[#E6E7EB] bg-white text-[#171923] hover:bg-[#F5F5F0]'
+              }`}
+            >
+              Bulk Notices
+            </button>
+          )}
+          {canViewNotifications && onOpenEmergencyWizard && (
+            <button
+              type="button"
+              onClick={() => onOpenEmergencyWizard()}
+              className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-rose-600 hover:bg-rose-700 text-white transition"
+            >
+              Doctor Unavailable
+            </button>
+          )}
           {canManageTemplates && (
             <button
               type="button"
@@ -528,6 +556,15 @@ export default function NotificationsView({
             </table>
           </div>
         </div>
+      )}
+
+      {subTab === 'bulk' && canViewNotifications && (
+        <BulkNoticePanel
+          tenant={tenant}
+          doctors={doctors}
+          billingSummary={billingSummary}
+          onRenewNow={onRenewNow}
+        />
       )}
 
       {subTab === 'templates' && canManageTemplates && (

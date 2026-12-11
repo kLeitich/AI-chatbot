@@ -9,6 +9,107 @@ import (
 	"gorm.io/gorm"
 )
 
+// BillingWarningLadderItem represents an active 7/3/1-day expiry, past-due, or suspended warning (Part 6.3).
+type BillingWarningLadderItem struct {
+	Key          string `json:"key"`
+	Threshold    string `json:"threshold"` // 7d | 3d | 1d | past_due | suspended
+	Severity     string `json:"severity"`  // info | warning | danger | critical
+	DaysLeft     int    `json:"days_left"`
+	Title        string `json:"title"`
+	Message      string `json:"message"`
+	Consequences string `json:"consequences"`
+}
+
+const billingSuspensionConsequences = "After suspension you cannot cancel or reschedule appointments, message patients, run doctor-emergency notices or take online bookings; existing appointments stay; renewing restores everything immediately."
+
+func computeBillingWarningLadder(tenantID uint, sub *Subscription, lotRem int, earliestExpiry *time.Time, now time.Time) []BillingWarningLadderItem {
+	if !isBillingEnabled() || db == nil {
+		return nil
+	}
+	nowUTC := now.UTC()
+	var items []BillingWarningLadderItem
+
+	if IsTenantDashboardReadOnly(tenantID) {
+		items = append(items, BillingWarningLadderItem{
+			Key:          fmt.Sprintf("ladder:suspended:%s", nowUTC.Format("2006-01-02")),
+			Threshold:    "suspended",
+			Severity:     "critical",
+			DaysLeft:     0,
+			Title:        "Clinic Account Suspended",
+			Message:      "Your billing grace period has ended and clinic messaging/rescheduling is paused.",
+			Consequences: billingSuspensionConsequences,
+		})
+		return items
+	}
+
+	if sub != nil && sub.Status == SubStatusPastDue && sub.PastDueSince != nil {
+		elapsed := int(nowUTC.Sub(sub.PastDueSince.UTC()).Hours() / 24)
+		daysLeft := PastDueGraceDays - elapsed
+		if daysLeft < 0 {
+			daysLeft = 0
+		}
+		items = append(items, BillingWarningLadderItem{
+			Key:          fmt.Sprintf("ladder:past_due:%d", daysLeft),
+			Threshold:    "past_due",
+			Severity:     "danger",
+			DaysLeft:     daysLeft,
+			Title:        fmt.Sprintf("Payment Past Due (%d day(s) before suspension)", daysLeft),
+			Message:      fmt.Sprintf("Subscription payment is overdue. Renew within %d day(s) to avoid suspension.", daysLeft),
+			Consequences: billingSuspensionConsequences,
+		})
+	}
+
+	checkExpiry := func(kind, label string, targetAt *time.Time) {
+		if targetAt == nil || !targetAt.After(nowUTC) {
+			return
+		}
+		hoursLeft := targetAt.Sub(nowUTC).Hours()
+		daysLeft := int((hoursLeft + 23.999) / 24)
+		var step string
+		if daysLeft <= 1 {
+			step = "1d"
+		} else if daysLeft <= 3 {
+			step = "3d"
+		} else if daysLeft <= 7 {
+			step = "7d"
+		} else {
+			return
+		}
+		items = append(items, BillingWarningLadderItem{
+			Key:          fmt.Sprintf("ladder:%s:%s", kind, step),
+			Threshold:    step,
+			Severity:     "warning",
+			DaysLeft:     daysLeft,
+			Title:        fmt.Sprintf("%s expires in %d day(s)", label, daysLeft),
+			Message:      fmt.Sprintf("Your %s ends in %d day(s). Renew now to prevent service interruption.", strings.ToLower(label), daysLeft),
+			Consequences: billingSuspensionConsequences,
+		})
+	}
+
+	if sub != nil && !sub.PeriodEnd.IsZero() {
+		pe := sub.PeriodEnd
+		checkExpiry("period", "Subscription period", &pe)
+	}
+	if sub != nil && sub.Status == SubStatusTrialing && sub.TrialEndsAt != nil {
+		checkExpiry("trial", "Free trial", sub.TrialEndsAt)
+	} else if lotRem > 0 && earliestExpiry != nil {
+		checkExpiry("credits", "Credit pack balance", earliestExpiry)
+	}
+	return items
+}
+
+func isBillingSuspendedBlockedCommPath(path string) bool {
+	p := strings.ToLower(path)
+	return strings.Contains(p, "/decline") ||
+		strings.Contains(p, "/confirm") ||
+		strings.Contains(p, "/appointments/") ||
+		strings.Contains(p, "/notifications") ||
+		strings.Contains(p, "/notification-batches") ||
+		strings.Contains(p, "/doctor-unavailability") ||
+		strings.Contains(p, "/bulk-notice") ||
+		strings.Contains(p, "/time-off")
+}
+
 // requireBillingActiveWrite enforces read-only mode on clinic dashboard mutations when billing status is suspended.
 func requireBillingActiveWrite(c *fiber.Ctx) error {
 	if !isBillingEnabled() {
@@ -25,6 +126,17 @@ func requireBillingActiveWrite(c *fiber.Ctx) error {
 
 	tenantID, _ := c.Locals("tenant_id").(uint)
 	if IsTenantDashboardReadOnly(tenantID) {
+		if isBillingSuspendedBlockedCommPath(path) {
+			slug := strings.TrimSpace(c.Params("tenant"))
+			if slug == "" {
+				slug = "default"
+			}
+			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
+				"code":        ErrCodeBillingSuspended,
+				"message":     "Clinic subscription is suspended. Cancel, reschedule, notification, emergency batch, bulk notice, and time-off actions are disabled until you renew in Billing.",
+				"billing_url": fmt.Sprintf("/t/%s/admin/dashboard?tab=billing", slug),
+			})
+		}
 		return sendError(c, fiber.StatusForbidden, ErrCodeTenantSuspended, "Clinic account is suspended due to non-payment. Dashboard is read-only until settled.")
 	}
 	return c.Next()
@@ -128,6 +240,8 @@ func getTenantBillingHandler(c *fiber.Ctx) error {
 		trialDaysRemaining = int(sub.TrialEndsAt.Sub(now).Hours()/24) + 1
 	}
 
+	warningLadder := computeBillingWarningLadder(tenantID, &sub, lotRem, earliestExpiry, now)
+
 	return c.JSON(fiber.Map{
 		"billing_enabled":      isBillingEnabled(),
 		"vat_registered":       isVATRegistered(),
@@ -137,6 +251,8 @@ func getTenantBillingHandler(c *fiber.Ctx) error {
 		"subscription":         sub,
 		"plan":                 sub.Plan,
 		"status":               sub.Status,
+		"is_suspended":         IsTenantDashboardReadOnly(tenantID),
+		"warning_ladder":       warningLadder,
 		"trial_ends_at":        sub.TrialEndsAt,
 		"trial_active":         trialActive,
 		"trial_expired":        trialExpired,

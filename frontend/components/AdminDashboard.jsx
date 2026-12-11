@@ -26,6 +26,12 @@ import UserOnboarding from './UserOnboarding'
 import BillingTab from './BillingTab'
 import NotificationsView from './notifications/NotificationsView'
 import DoctorScheduleView from './calendar/DoctorScheduleView'
+import DoctorUnavailableWizardModal from './notifications/DoctorUnavailableWizardModal'
+import {
+  BillingWarningBanner,
+  BillingLoginWarningModal,
+  getPrimaryLadderWarning,
+} from './billing/BillingWarningLadderModal'
 import { clinicApi } from '../services/clinicApi'
 import { useClinicFavicon } from '../lib/useClinicFavicon'
 import {
@@ -70,6 +76,9 @@ export default function AdminDashboard({ tenant = 'default' }) {
   const [gcalBanner, setGcalBanner] = useState(null)
   const [webhookWarning, setWebhookWarning] = useState(null)
   const [clinicalNoticeDismissed, setClinicalNoticeDismissed] = useState(false)
+  const [emergencyWizardState, setEmergencyWizardState] = useState({ open: false, doctorId: '', from: '', to: '' })
+  const [billingModalOpen, setBillingModalOpen] = useState(false)
+  const hasShownBillingModalRef = useRef(false)
   const onboardingDismissedRef = useRef(false)
   const hasAutoOpenedOnboardingRef = useRef(false)
   const userOnboardingDismissedRef = useRef(false)
@@ -912,16 +921,47 @@ export default function AdminDashboard({ tenant = 'default' }) {
               ? 'Your free trial has ended (7 days or 5 trial credits reached). Subscribe to a plan under Billing to restore full access.'
               : 'Your clinic subscription is suspended due to non-payment. Dashboard actions are read-only until settled.'}
           </div>
-          {canViewBilling && (
-            <button
-              type="button"
-              onClick={() => setView('billing')}
-              className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-semibold"
-            >
-              View Billing
-            </button>
-          )}
+          <div className="flex flex-wrap items-center gap-2">
+            {canViewAppointments && (
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    const csv = await clinicApi.exportAppointmentsCSV(tenant)
+                    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' })
+                    const url = URL.createObjectURL(blob)
+                    const a = document.createElement('a')
+                    a.href = url
+                    a.download = 'appointments-export.csv'
+                    a.click()
+                    URL.revokeObjectURL(url)
+                  } catch {
+                    // ignore
+                  }
+                }}
+                className="px-3 py-1.5 rounded-xl border border-rose-300 bg-white hover:bg-rose-100 text-rose-900 font-semibold"
+              >
+                Export Affected CSV
+              </button>
+            )}
+            {canViewBilling && (
+              <button
+                type="button"
+                onClick={() => setView('billing')}
+                className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-semibold"
+              >
+                View Billing
+              </button>
+            )}
+          </div>
         </div>
+      )}
+
+      {canViewBilling && !loadError && view !== 'billing' && getPrimaryLadderWarning(billingSummary) && (
+        <BillingWarningBanner
+          billingSummary={billingSummary}
+          onRenewNow={() => setView('billing')}
+        />
       )}
 
       {!isAccountSuspended && billingSummary?.billing_enabled && billingSummary?.status === 'trialing' && !billingSummary?.trial_expired && view !== 'billing' && canViewBilling && !loadError && (
@@ -1365,6 +1405,17 @@ export default function AdminDashboard({ tenant = 'default' }) {
           tenant={tenant}
           canViewNotifications={canSendNotifications || isTenantAdmin}
           canManageTemplates={canManageSettings || isTenantAdmin}
+          doctors={activeDoctors}
+          billingSummary={billingSummary}
+          onRenewNow={() => setView('billing')}
+          onOpenEmergencyWizard={() =>
+            setEmergencyWizardState({
+              open: true,
+              doctorId: '',
+              from: todayInNairobi,
+              to: todayInNairobi,
+            })
+          }
         />
       ) : (
         <>
@@ -1500,6 +1551,17 @@ export default function AdminDashboard({ tenant = 'default' }) {
         doctor={inspectedDoctor}
         appointments={appointments}
         onClose={() => setInspectedDoctor(null)}
+        onHandleTimeOffConflicts={
+          canSendNotifications || isTenantAdmin
+            ? ({ doctorId, from, to }) =>
+                setEmergencyWizardState({
+                  open: true,
+                  doctorId: String(doctorId),
+                  from,
+                  to,
+                })
+            : undefined
+        }
         onBookWithDoctor={
           canCreateAppointments && !isAccountSuspended
             ? (doc) => {
@@ -1696,6 +1758,44 @@ export default function AdminDashboard({ tenant = 'default' }) {
           </div>
         </div>
       )}
+      <DoctorUnavailableWizardModal
+        tenant={tenant}
+        open={emergencyWizardState.open}
+        doctors={activeDoctors}
+        initialDoctorId={emergencyWizardState.doctorId}
+        initialFrom={emergencyWizardState.from}
+        initialTo={emergencyWizardState.to}
+        billingSummary={billingSummary}
+        onRenewNow={() => {
+          setEmergencyWizardState({ open: false, doctorId: '', from: '', to: '' })
+          setView('billing')
+        }}
+        onClose={() => setEmergencyWizardState({ open: false, doctorId: '', from: '', to: '' })}
+        onCompleted={() => loadProfileAndData()}
+      />
+
+      <BillingLoginWarningModal
+        billingSummary={billingSummary}
+        open={
+          billingModalOpen ||
+          (!hasShownBillingModalRef.current &&
+            canViewBilling &&
+            Boolean(getPrimaryLadderWarning(billingSummary)) &&
+            (() => {
+              hasShownBillingModalRef.current = true
+              return true
+            })())
+        }
+        onClose={() => {
+          hasShownBillingModalRef.current = true
+          setBillingModalOpen(false)
+        }}
+        onRenewNow={() => {
+          hasShownBillingModalRef.current = true
+          setBillingModalOpen(false)
+          setView('billing')
+        }}
+      />
     </AppShell>
   )
 }

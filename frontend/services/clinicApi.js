@@ -284,4 +284,45 @@ export const clinicApi = {
     const res = await api.post(`/t/${tenant}/admin/calendar-conflicts/${conflictId}/dismiss`, {})
     return res.data
   },
+
+  async exportAppointmentsCSV(tenant, { doctorId, from, to } = {}) {
+    const params = {}
+    if (doctorId) params.doctor_id = doctorId
+    if (from) params.from = from
+    if (to) params.to = to
+    const res = await api.get(`/t/${tenant}/admin/appointments/export`, { params, responseType: 'text' })
+    return res.data
+  },
+
+  async previewDoctorUnavailability(tenant, payload) {
+    const res = await api.post(`/t/${tenant}/admin/doctor-unavailability/preview`, payload)
+    return res.data
+  },
+
+  async previewBulkNotice(tenant, payload) {
+    const res = await api.post(`/t/${tenant}/admin/bulk-notice/preview`, payload)
+    return res.data
+  },
+
+  async listNotificationBatches(tenant) {
+    const res = await api.get(`/t/${tenant}/admin/notification-batches`)
+    return Array.isArray(res.data) ? res.data : []
+  },
+
+  async getNotificationBatch(tenant, batchId) {
+    const res = await api.get(`/t/${tenant}/admin/notification-batches/${batchId}`)
+    return res.data
+  },
+
+  async confirmNotificationBatch(tenant, batchId, confirmCount) {
+    const res = await api.post(`/t/${tenant}/admin/notification-batches/${batchId}/confirm`, {
+      confirm_count: Number(confirmCount),
+    })
+    return res.data
+  },
+
+  async cancelNotificationBatch(tenant, batchId) {
+    const res = await api.post(`/t/${tenant}/admin/notification-batches/${batchId}/cancel`, {})
+    return res.data
+  },
 }
