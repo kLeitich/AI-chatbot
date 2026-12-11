@@ -40,6 +40,14 @@ export const SIDEBAR_NAV_GROUPS = [
         lockedTestId: 'tab-appointments-locked',
         lockedTitle: 'Requires appointments.view permission',
       },
+      {
+        id: 'schedule',
+        label: 'Doctor schedule',
+        ownLabel: 'My calendar',
+        icon: CalendarDays,
+        permKey: 'appointments',
+        hideWhenUnauthorized: true,
+      },
       { id: 'flow', label: 'Patient Flow', icon: ArrowRightLeft, permKey: 'flow', hideWhenUnauthorized: true },
       { id: 'patients', label: 'Patients', icon: Users, permKey: 'patients', hideWhenUnauthorized: true },
       {
@@ -316,6 +324,8 @@ export default function Sidebar({
                               'appointments',
                             ].includes(item.id) ? (
                             `${item.label} 🔒`
+                          ) : item.id === 'schedule' && permissions.isOwnCalendarScope && item.ownLabel ? (
+                            item.ownLabel
                           ) : (
                             item.label
                           )}

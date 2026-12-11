@@ -517,6 +517,7 @@ func updateAppointment(c *fiber.Ctx) error {
 		}
 	}
 
+	prevAp := ap
 	prevStatus := ap.Status
 	prevDate := ap.Date
 	prevTime := ap.Time
@@ -664,9 +665,9 @@ func updateAppointment(c *fiber.Ctx) error {
 				_ = deleteAppointmentGoogleCalendarEvents(t, &app)
 			}(tenant, ap)
 		} else if (slotChanged || newlyConfirmed) && shouldSyncGoogleCalendar(tenant, &ap) {
-			go func(t Tenant, app Appointment) {
-				_ = syncAppointmentToGoogleCalendar(t, &app)
-			}(tenant, ap)
+			go func(t Tenant, oldApp, newApp Appointment) {
+				_ = syncUpdatedAppointmentToGoogleCalendar(t, &oldApp, &newApp)
+			}(tenant, prevAp, ap)
 		}
 
 		// Route all appointment change notifications strictly through the Part 2 notification service.
@@ -1189,11 +1190,13 @@ type TenantSettingsRequest struct {
 	ChatwootInboxID   *int    `json:"chatwoot_inbox_id"`
 
 	// Google Calendar
-	GoogleCalendarEnabled *bool   `json:"google_calendar_enabled"`
-	GoogleCalendarID      *string `json:"google_calendar_id"`
-	GoogleCalendarToken   *string `json:"google_calendar_token"`
-	GoogleClientID        *string `json:"google_client_id"`
-	GoogleClientSecret    *string `json:"google_client_secret"`
+	GoogleCalendarEnabled      *bool   `json:"google_calendar_enabled"`
+	GoogleCalendarID           *string `json:"google_calendar_id"`
+	GoogleCalendarToken        *string `json:"google_calendar_token"`
+	GoogleClientID             *string `json:"google_client_id"`
+	GoogleClientSecret         *string `json:"google_client_secret"`
+	GcalEventDetail            *string `json:"gcal_event_detail"`
+	GcalFullDetailAcknowledged *bool   `json:"gcal_full_detail_acknowledged"`
 
 	// Clerk SSO
 	ClerkEnabled        *bool   `json:"clerk_enabled"`
@@ -1260,13 +1263,14 @@ type TenantSettingsResponse struct {
 	RevealedChatwootWebhookToken   string     `json:"revealed_chatwoot_webhook_token,omitempty"`
 
 	// Google Calendar
-	GoogleCalendarEnabled       bool   `json:"google_calendar_enabled"`
-	GoogleCalendarID            string `json:"google_calendar_id,omitempty"`
-	GoogleConnectedEmail        string `json:"google_connected_email,omitempty"`
-	GoogleCalendarTokenMasked   string `json:"google_calendar_token_masked,omitempty"`
-	GoogleClientID              string `json:"google_client_id,omitempty"`
-	GoogleClientSecretMasked    string `json:"google_client_secret_masked,omitempty"`
-	GoogleClientSecretConfigured bool  `json:"google_client_secret_configured"`
+	GoogleCalendarEnabled        bool   `json:"google_calendar_enabled"`
+	GoogleCalendarID             string `json:"google_calendar_id,omitempty"`
+	GoogleConnectedEmail         string `json:"google_connected_email,omitempty"`
+	GoogleCalendarTokenMasked    string `json:"google_calendar_token_masked,omitempty"`
+	GoogleClientID               string `json:"google_client_id,omitempty"`
+	GoogleClientSecretMasked     string `json:"google_client_secret_masked,omitempty"`
+	GoogleClientSecretConfigured bool   `json:"google_client_secret_configured"`
+	GcalEventDetail              string `json:"gcal_event_detail"`
 
 	// Clerk SSO
 	ClerkEnabled             bool   `json:"clerk_enabled"`
@@ -1512,6 +1516,7 @@ func buildTenantSettingsResponse(tenant Tenant) TenantSettingsResponse {
 		GoogleClientID:               tenant.GoogleClientID,
 		GoogleClientSecretMasked:     maskSecretLast4(tenant.GoogleClientSecret),
 		GoogleClientSecretConfigured: strings.TrimSpace(decryptSecretOrPlaintext(tenant.GoogleClientSecret)) != "",
+		GcalEventDetail:              resolveTenantGcalEventDetail(tenant),
 
 		ClerkEnabled:             tenant.ClerkEnabled,
 		ClerkPublishableKey:      tenant.ClerkPublishableKey,
@@ -1832,12 +1837,30 @@ func updateTenantSettingsHandler(c *fiber.Ctx) error {
 		}
 	}
 
+	userID, _ := c.Locals("user_id").(uint)
+	role, _ := c.Locals("role").(string)
+
+	if req.GcalEventDetail != nil {
+		mode := strings.ToLower(strings.TrimSpace(*req.GcalEventDetail))
+		if mode != "" && mode != GcalEventDetailMinimal && mode != GcalEventDetailInitials && mode != GcalEventDetailFull {
+			return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "gcal_event_detail must be 'minimal', 'initials', or 'full'")
+		}
+		if mode != "" {
+			prevMode := resolveTenantGcalEventDetail(tenant)
+			if mode == GcalEventDetailFull && prevMode != GcalEventDetailFull {
+				if req.GcalFullDetailAcknowledged == nil || !*req.GcalFullDetailAcknowledged {
+					return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "Switching Google Calendar detail level to 'full' requires explicit privacy acknowledgement")
+				}
+				recordAuditLog(userID, role, tenant.ID, "gcal_event_detail_full", "settings", tenant.ID, c.IP())
+			}
+			tenant.GcalEventDetail = mode
+		}
+	}
+
 	if err := db.Save(&tenant).Error; err != nil {
 		return sendError(c, fiber.StatusInternalServerError, ErrCodeServerError, "failed to update settings")
 	}
 
-	userID, _ := c.Locals("user_id").(uint)
-	role, _ := c.Locals("role").(string)
 	recordAuditLog(userID, role, tenant.ID, "update", "settings", tenant.ID, c.IP())
 
 	resp := buildTenantSettingsResponse(tenant)

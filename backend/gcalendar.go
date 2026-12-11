@@ -35,14 +35,20 @@ type GoogleOAuthTokenResponse struct {
 	TokenType    string `json:"token_type"`
 }
 
+// GoogleCalendarExtendedProperties carries private Booka identifiers so synced events are never misclassified as conflicts.
+type GoogleCalendarExtendedProperties struct {
+	Private map[string]string `json:"private,omitempty"`
+}
+
 // GoogleCalendarEvent represents a Google Calendar event payload
 type GoogleCalendarEvent struct {
-	ID          string                   `json:"id,omitempty"`
-	Summary     string                   `json:"summary"`
-	Description string                   `json:"description,omitempty"`
-	Start       GoogleCalendarEventTime  `json:"start"`
-	End         GoogleCalendarEventTime  `json:"end"`
-	Attendees   []GoogleCalendarAttendee `json:"attendees,omitempty"`
+	ID                 string                            `json:"id,omitempty"`
+	Summary            string                            `json:"summary"`
+	Description        string                            `json:"description,omitempty"`
+	Start              GoogleCalendarEventTime           `json:"start"`
+	End                GoogleCalendarEventTime           `json:"end"`
+	Attendees          []GoogleCalendarAttendee          `json:"attendees,omitempty"`
+	ExtendedProperties *GoogleCalendarExtendedProperties `json:"extendedProperties,omitempty"`
 }
 
 type GoogleCalendarEventTime struct {
@@ -379,11 +385,48 @@ func postGoogleCalendarEvent(target calendarSyncTarget, event GoogleCalendarEven
 	return "", nil
 }
 
-// syncAppointmentToGoogleCalendar creates events in BOTH the individual doctor's Google Calendar and the clinic calendar when configured
-func syncAppointmentToGoogleCalendar(tenant Tenant, app *Appointment) error {
-	if app == nil {
-		return nil
+const (
+	GcalEventDetailMinimal  = "minimal"
+	GcalEventDetailInitials = "initials"
+	GcalEventDetailFull     = "full"
+)
+
+func resolveTenantGcalEventDetail(tenant Tenant) string {
+	switch strings.ToLower(strings.TrimSpace(tenant.GcalEventDetail)) {
+	case GcalEventDetailInitials:
+		return GcalEventDetailInitials
+	case GcalEventDetailFull:
+		return GcalEventDetailFull
+	default:
+		return GcalEventDetailMinimal
 	}
+}
+
+func formatPatientInitials(fullName string) string {
+	parts := strings.Fields(strings.TrimSpace(fullName))
+	if len(parts) == 0 {
+		return "P."
+	}
+	var out []string
+	for _, p := range parts {
+		for _, r := range p {
+			out = append(out, strings.ToUpper(string(r))+".")
+			break
+		}
+	}
+	return strings.Join(out, "")
+}
+
+func buildAppointmentDashboardURL(tenant Tenant, apptID uint) string {
+	base := strings.TrimRight(getEnv("FRONTEND_URL", "https://www.booka.co.ke"), "/")
+	slug := strings.TrimSpace(tenant.Slug)
+	if slug == "" {
+		slug = "default"
+	}
+	return fmt.Sprintf("%s/t/%s/admin/dashboard?appointment=%d", base, url.PathEscape(slug), apptID)
+}
+
+func buildGoogleCalendarEventPayload(tenant Tenant, app *Appointment) (GoogleCalendarEvent, error) {
 	loc := nowInAppLocation().Location()
 	slotDuration := 30 * time.Minute
 	if app.DoctorID != nil && *app.DoctorID > 0 {
@@ -396,15 +439,38 @@ func syncAppointmentToGoogleCalendar(tenant Tenant, app *Appointment) error {
 	startStr := fmt.Sprintf("%sT%s:00", app.Date, app.Time)
 	startTime, err := time.ParseInLocation("2006-01-02T15:04:05", startStr, loc)
 	if err != nil {
-		log.Printf("[GCAL] Failed to parse appointment time: %v", err)
-		return err
+		return GoogleCalendarEvent{}, err
 	}
 	endTime := startTime.Add(slotDuration)
 
-	event := GoogleCalendarEvent{
-		Summary: fmt.Sprintf("Medical Appointment: %s with %s", app.PatientName, app.Doctor),
-		Description: fmt.Sprintf("Booka Healthcare Booking #%d\nClinic: %s\nDoctor: %s\nPatient: %s\nReason: %s\nPhone: %s",
-			app.ID, tenant.Name, app.Doctor, app.PatientName, app.Reason, app.PatientPhone),
+	detail := resolveTenantGcalEventDetail(tenant)
+	dashURL := buildAppointmentDashboardURL(tenant, app.ID)
+
+	var summary, description string
+	var attendees []GoogleCalendarAttendee
+
+	switch detail {
+	case GcalEventDetailInitials:
+		summary = fmt.Sprintf("Appt #%d - %s (%s)", app.ID, formatPatientInitials(app.PatientName), app.Doctor)
+		description = fmt.Sprintf("Doctor: %s\nDashboard: %s", app.Doctor, dashURL)
+	case GcalEventDetailFull:
+		summary = fmt.Sprintf("Medical Appointment: %s with %s", app.PatientName, app.Doctor)
+		description = fmt.Sprintf("Booka Healthcare Booking #%d\nClinic: %s\nDoctor: %s\nPatient: %s\nReason: %s\nPhone: %s",
+			app.ID, tenant.Name, app.Doctor, app.PatientName, app.Reason, app.PatientPhone)
+		if app.PatientEmail != "" {
+			attendees = append(attendees, GoogleCalendarAttendee{
+				Email:       app.PatientEmail,
+				DisplayName: app.PatientName,
+			})
+		}
+	default: // minimal
+		summary = fmt.Sprintf("Appointment #%d", app.ID)
+		description = fmt.Sprintf("View appointment in Booka: %s", dashURL)
+	}
+
+	return GoogleCalendarEvent{
+		Summary:     summary,
+		Description: description,
 		Start: GoogleCalendarEventTime{
 			DateTime: startTime.Format(time.RFC3339),
 			TimeZone: loc.String(),
@@ -413,13 +479,51 @@ func syncAppointmentToGoogleCalendar(tenant Tenant, app *Appointment) error {
 			DateTime: endTime.Format(time.RFC3339),
 			TimeZone: loc.String(),
 		},
-	}
+		Attendees: attendees,
+		ExtendedProperties: &GoogleCalendarExtendedProperties{
+			Private: map[string]string{
+				"booka_appointment_id": strconv.FormatUint(uint64(app.ID), 10),
+			},
+		},
+	}, nil
+}
 
-	if app.PatientEmail != "" {
-		event.Attendees = append(event.Attendees, GoogleCalendarAttendee{
-			Email:       app.PatientEmail,
-			DisplayName: app.PatientName,
-		})
+func patchGoogleCalendarEvent(target calendarSyncTarget, eventID string, event GoogleCalendarEvent) (int, error) {
+	accessToken, err := getGoogleAccessToken(target.ClientID, target.ClientSecret, target.RefreshToken)
+	if err != nil {
+		return 0, err
+	}
+	apiURL := fmt.Sprintf("%s/calendars/%s/events/%s",
+		strings.TrimRight(googleCalendarAPIBase, "/"), url.PathEscape(target.CalendarID), url.PathEscape(eventID))
+	payloadBytes, _ := json.Marshal(event)
+
+	req, err := http.NewRequest("PATCH", apiURL, bytes.NewReader(payloadBytes))
+	if err != nil {
+		return 0, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+accessToken)
+
+	resp, err := gcalendarHTTPClient.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return resp.StatusCode, fmt.Errorf("google calendar patch error %d", resp.StatusCode)
+	}
+	return resp.StatusCode, nil
+}
+
+// syncAppointmentToGoogleCalendar creates or patches events in both the doctor's Google Calendar and the clinic calendar when configured
+func syncAppointmentToGoogleCalendar(tenant Tenant, app *Appointment) error {
+	if app == nil {
+		return nil
+	}
+	event, err := buildGoogleCalendarEventPayload(tenant, app)
+	if err != nil {
+		log.Printf("[GCAL] Failed to parse appointment #%d time: %v", app.ID, err)
+		return err
 	}
 
 	targets := resolveCalendarSyncTargets(tenant, app)
@@ -431,9 +535,33 @@ func syncAppointmentToGoogleCalendar(tenant Tenant, app *Appointment) error {
 	updates := map[string]interface{}{}
 	var lastErr error
 	for _, tgt := range targets {
+		existingID := ""
+		if tgt.Kind == "clinic" {
+			existingID = strings.TrimSpace(app.ClinicGoogleEventID)
+			if existingID == "" && strings.TrimSpace(app.DoctorGoogleEventID) == "" {
+				existingID = strings.TrimSpace(app.GoogleEventID)
+			}
+		} else {
+			existingID = strings.TrimSpace(app.DoctorGoogleEventID)
+		}
+
+		if existingID != "" {
+			statusCode, patchErr := patchGoogleCalendarEvent(tgt, existingID, event)
+			if patchErr == nil {
+				log.Printf("[GCAL] Patched %s calendar '%s' event '%s' for appointment #%d", tgt.Kind, tgt.CalendarID, existingID, app.ID)
+				continue
+			}
+			// Only recreate if the upstream Google event was deleted/missing; otherwise log and keep existing ID.
+			if statusCode != http.StatusNotFound && statusCode != http.StatusGone {
+				log.Printf("[GCAL ERROR] Failed patching %s calendar '%s' for appt #%d: %v", tgt.Kind, tgt.CalendarID, app.ID, patchErr)
+				lastErr = patchErr
+				continue
+			}
+		}
+
 		evID, postErr := postGoogleCalendarEvent(tgt, event)
 		if postErr != nil {
-			log.Printf("[GCAL ERROR] Failed syncing %s calendar '%s': %v", tgt.Kind, tgt.CalendarID, postErr)
+			log.Printf("[GCAL ERROR] Failed syncing %s calendar '%s' for appt #%d: %v", tgt.Kind, tgt.CalendarID, app.ID, postErr)
 			lastErr = postErr
 			continue
 		}
@@ -457,6 +585,37 @@ func syncAppointmentToGoogleCalendar(tenant Tenant, app *Appointment) error {
 		db.Model(app).Updates(updates)
 	}
 	return lastErr
+}
+
+// syncUpdatedAppointmentToGoogleCalendar handles reschedule and doctor changes without leaving duplicate events.
+func syncUpdatedAppointmentToGoogleCalendar(tenant Tenant, prevApp, nextApp *Appointment) error {
+	if nextApp == nil {
+		return nil
+	}
+	if prevApp != nil && strings.TrimSpace(prevApp.DoctorGoogleEventID) != "" {
+		prevDocID := uint(0)
+		if prevApp.DoctorID != nil {
+			prevDocID = *prevApp.DoctorID
+		}
+		nextDocID := uint(0)
+		if nextApp.DoctorID != nil {
+			nextDocID = *nextApp.DoctorID
+		}
+		docChanged := prevDocID != nextDocID || !strings.EqualFold(strings.TrimSpace(prevApp.Doctor), strings.TrimSpace(nextApp.Doctor))
+		if docChanged {
+			oldCalID, oldTok, ok := findDoctorCalendarCredentials(tenant, prevApp, prevApp.Doctor)
+			newCalID, _, _ := findDoctorCalendarCredentials(tenant, nextApp, nextApp.Doctor)
+			if ok && (oldCalID != newCalID || newCalID == "") {
+				cid, csec := resolveGoogleOAuthAppCreds(tenant)
+				_ = deleteGoogleCalendarEventWithToken(cid, csec, oldTok, prevApp.DoctorGoogleEventID, oldCalID)
+				nextApp.DoctorGoogleEventID = ""
+				if nextApp.ID > 0 {
+					_ = db.Model(nextApp).Update("doctor_google_event_id", "").Error
+				}
+			}
+		}
+	}
+	return syncAppointmentToGoogleCalendar(tenant, nextApp)
 }
 
 // deleteGoogleCalendarEvent removes a single appointment event from Google Calendar
@@ -485,7 +644,8 @@ func deleteGoogleCalendarEventWithToken(clientID, clientSecret, refreshToken, go
 
 	accessToken, err := getGoogleAccessToken(clientID, clientSecret, refreshToken)
 	if err != nil {
-		return nil
+		log.Printf("[GCAL ERROR] Failed getting access token to delete event '%s': %v", googleEventID, err)
+		return err
 	}
 
 	apiURL := fmt.Sprintf("%s/calendars/%s/events/%s",

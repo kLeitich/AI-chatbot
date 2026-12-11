@@ -56,7 +56,10 @@ export default function IntegrationsSettings({ tenant = 'default' }) {
 
     // Google Calendar
     google_calendar_enabled: false,
+    gcal_event_detail: 'minimal',
   })
+  const [gcalInitialDetail, setGcalInitialDetail] = useState('minimal')
+  const [gcalFullAck, setGcalFullAck] = useState(false)
 
   const [showTokens, setShowTokens] = useState({
     chatwoot: false,
@@ -93,7 +96,10 @@ export default function IntegrationsSettings({ tenant = 'default' }) {
         chatwoot_inbox_id: d.chatwoot_inbox_id ? String(d.chatwoot_inbox_id) : '',
 
         google_calendar_enabled: Boolean(d.google_calendar_enabled),
+        gcal_event_detail: d.gcal_event_detail || 'minimal',
       })
+      setGcalInitialDetail(d.gcal_event_detail || 'minimal')
+      setGcalFullAck(false)
       setWebhookMeta({
         configured: Boolean(d.chatwoot_webhook_configured),
         apiTokenMasked: d.chatwoot_api_token_masked || '',
@@ -238,14 +244,28 @@ export default function IntegrationsSettings({ tenant = 'default' }) {
       'AI Receptionist & provider details saved!'
     )
 
-  const handleSaveCalendar = () =>
-    saveSection(
-      'calendar',
-      {
-        google_calendar_enabled: form.google_calendar_enabled,
-      },
-      'Google Calendar sync settings saved!'
-    )
+  const handleSaveCalendar = () => {
+    if (form.gcal_event_detail === 'full' && gcalInitialDetail !== 'full' && !gcalFullAck) {
+      setSectionStatus((prev) => ({
+        ...prev,
+        calendar: {
+          error: 'Please check the privacy acknowledgement before enabling Full event details.',
+          success: '',
+        },
+      }))
+      return
+    }
+    const payload = {
+      google_calendar_enabled: form.google_calendar_enabled,
+    }
+    if (form.gcal_event_detail !== gcalInitialDetail) {
+      payload.gcal_event_detail = form.gcal_event_detail
+      if (form.gcal_event_detail === 'full') {
+        payload.gcal_full_detail_acknowledged = gcalFullAck || gcalInitialDetail === 'full'
+      }
+    }
+    return saveSection('calendar', payload, 'Google Calendar sync settings saved!')
+  }
 
   const handleTestChatwoot = async () => {
     setTestingChatwoot(true)
@@ -944,6 +964,42 @@ export default function IntegrationsSettings({ tenant = 'default' }) {
               </div>
             </div>
           )}
+          {/* Event Detail Privacy Level (Part 4.2) */}
+          <div className="pt-4 border-t border-[#E6E7EB] space-y-2.5">
+            <div>
+              <label className="block text-xs font-bold text-[#171923]" htmlFor="gcal-event-detail-select">
+                Google Calendar Event Detail Level
+              </label>
+              <p className="text-[11px] text-[#707582] mt-0.5">
+                <strong>Minimal</strong> is the default to prevent exposing patient names, phone numbers, and visit reasons to anyone with shared calendar access.
+              </p>
+            </div>
+            <select
+              id="gcal-event-detail-select"
+              value={form.gcal_event_detail}
+              onChange={(e) => setForm({ ...form, gcal_event_detail: e.target.value })}
+              className="w-full md:w-80 border border-[#E6E7EB] rounded-lg p-2 text-xs bg-white"
+            >
+              <option value="minimal">Minimal (Appointment #ID + dashboard link only — recommended)</option>
+              <option value="initials">Initials (Appt #ID + patient initials + doctor name)</option>
+              <option value="full">Full (Patient name, phone, and visit reason)</option>
+            </select>
+
+            {form.gcal_event_detail === 'full' && gcalInitialDetail !== 'full' && (
+              <label className="flex items-start gap-2 rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={gcalFullAck}
+                  onChange={(e) => setGcalFullAck(e.target.checked)}
+                  className="mt-0.5 rounded border-amber-400"
+                />
+                <span>
+                  I acknowledge that <strong>Full</strong> mode writes patient names, phone numbers, and visit reasons into Google Calendar event descriptions, which may be visible to anyone with access to the shared calendar.
+                </span>
+              </label>
+            )}
+          </div>
+
           <div className="flex flex-wrap items-center justify-end gap-3 pt-2 border-t">
             {sectionStatus.calendar?.error && (
               <span className="text-xs font-medium text-red-600">{sectionStatus.calendar.error}</span>

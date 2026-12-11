@@ -413,6 +413,8 @@ func main() {
 	admin.Get("/doctors", requirePermission(PermDoctorsView), listDoctors)
 	admin.Post("/doctors", requirePermission(PermDoctorsManage), createDoctor)
 	admin.Patch("/doctors/:id", requirePermission(PermDoctorsManage), patchDoctor)
+	admin.Get("/doctors/:id/calendar", requirePermission(PermAppointmentsView), getDoctorCalendarHandler)
+	admin.Post("/calendar-conflicts/:conflictId/dismiss", requirePermission(PermAppointmentsEdit), dismissCalendarConflictHandler)
 	admin.Get("/doctors/:id/time-off", requirePermission(PermDoctorsView), listDoctorTimeOffHandler)
 	admin.Post("/doctors/:id/time-off", requirePermission(PermDoctorsManage), createDoctorTimeOffHandler)
 	admin.Delete("/doctors/:id/time-off/:offId", requirePermission(PermDoctorsManage), deleteDoctorTimeOffHandler)
@@ -462,6 +464,7 @@ func main() {
 	startPendingExpiryWorker()
 	startNotificationWorker()
 	startWhatsAppTemplateSyncWorker()
+	startCalendarConflictWorker()
 	startDailyBillingWorker()
 
 	// Tenant admin user management endpoints (tenant_admin role strictly required)

@@ -271,4 +271,17 @@ export const clinicApi = {
     const res = await api.post(`/t/${tenant}/admin/notification-templates/refresh`)
     return res.data
   },
+
+  async getDoctorCalendar(tenant, doctorId, { from, to } = {}) {
+    const params = {}
+    if (from) params.from = from
+    if (to) params.to = to
+    const res = await api.get(`/t/${tenant}/admin/doctors/${doctorId}/calendar`, { params })
+    return res.data
+  },
+
+  async dismissCalendarConflict(tenant, conflictId) {
+    const res = await api.post(`/t/${tenant}/admin/calendar-conflicts/${conflictId}/dismiss`, {})
+    return res.data
+  },
 }

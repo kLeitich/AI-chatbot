@@ -54,6 +54,7 @@ type Tenant struct {
 	GoogleCalendarToken   string `gorm:"type:text" json:"-"`
 	GoogleClientID        string `gorm:"size:255" json:"google_client_id,omitempty"`
 	GoogleClientSecret    string `gorm:"type:text" json:"-"`
+	GcalEventDetail       string `gorm:"size:24;default:'minimal'" json:"gcal_event_detail,omitempty"` // minimal|initials|full
 
 	// Clerk SSO Integration
 	ClerkEnabled        bool   `gorm:"default:false" json:"clerk_enabled"`
@@ -593,4 +594,18 @@ type NotificationOptOut struct {
 	TenantID  uint      `gorm:"uniqueIndex:idx_notif_optout_tenant_phone;not null" json:"tenant_id"`
 	PhoneHash string    `gorm:"uniqueIndex:idx_notif_optout_tenant_phone;size:64;not null" json:"phone_hash"`
 	CreatedAt time.Time `json:"created_at"`
+}
+
+// CalendarConflict tracks external Google Calendar overlaps with active Booka appointments (zero event titles stored).
+type CalendarConflict struct {
+	ID                uint       `gorm:"primaryKey" json:"id"`
+	TenantID          uint       `gorm:"index;not null" json:"tenant_id"`
+	AppointmentID     uint       `gorm:"index;not null" json:"appointment_id"`
+	DoctorID          uint       `gorm:"index;not null" json:"doctor_id"`
+	Start             string     `gorm:"size:40;not null" json:"start"`
+	End               string     `gorm:"size:40;not null" json:"end"`
+	Status            string     `gorm:"size:20;default:'open';index" json:"status"` // open | dismissed
+	DetectedAt        time.Time  `json:"detected_at"`
+	DismissedByUserID *uint      `json:"dismissed_by_user_id,omitempty"`
+	DismissedAt       *time.Time `json:"dismissed_at,omitempty"`
 }

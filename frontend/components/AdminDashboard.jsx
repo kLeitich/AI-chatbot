@@ -25,6 +25,7 @@ import ClinicOnboarding from './ClinicOnboarding'
 import UserOnboarding from './UserOnboarding'
 import BillingTab from './BillingTab'
 import NotificationsView from './notifications/NotificationsView'
+import DoctorScheduleView from './calendar/DoctorScheduleView'
 import { clinicApi } from '../services/clinicApi'
 import { useClinicFavicon } from '../lib/useClinicFavicon'
 import {
@@ -73,6 +74,7 @@ export default function AdminDashboard({ tenant = 'default' }) {
   const hasAutoOpenedOnboardingRef = useRef(false)
   const userOnboardingDismissedRef = useRef(false)
   const hasAutoOpenedUserOnboardingRef = useRef(false)
+  const hasAutoDefaultedOwnScheduleRef = useRef(false)
   const recentlySyncedDoctorsRef = useRef(false)
 
   // Modal helpers for doctors, availability, and conflict alternatives
@@ -187,6 +189,13 @@ export default function AdminDashboard({ tenant = 'default' }) {
       ) {
         hasAutoOpenedUserOnboardingRef.current = true
         setView('user-onboarding')
+      } else if (
+        String(profile?.calendar_scope || 'all').toLowerCase() === 'own' &&
+        !hasAutoDefaultedOwnScheduleRef.current &&
+        (profile?.role === 'tenant_admin' || (profile?.permissions || []).includes('appointments.view'))
+      ) {
+        hasAutoDefaultedOwnScheduleRef.current = true
+        setView('schedule')
       }
 
       const canView = profile?.role === 'tenant_admin' || (profile?.permissions || []).includes('appointments.view')
@@ -744,6 +753,7 @@ export default function AdminDashboard({ tenant = 'default' }) {
         canViewBilling,
         canSendNotifications,
         isAdmin: isTenantAdmin,
+        isOwnCalendarScope: String(userProfile?.calendar_scope || 'all').toLowerCase() === 'own',
       }}
       userEmail={userProfile?.email}
       userFullName={userProfile?.full_name}
@@ -1338,6 +1348,18 @@ export default function AdminDashboard({ tenant = 'default' }) {
         <AuditLogTable tenant={tenant} />
       ) : view === 'billing' ? (
         <BillingTab tenant={tenant} />
+      ) : view === 'schedule' ? (
+        <DoctorScheduleView
+          tenant={tenant}
+          doctors={activeDoctors}
+          userProfile={userProfile}
+          canEdit={canEditAppointments && !isAccountSuspended}
+          canCancel={canCancelAppointments && !isAccountSuspended}
+          onSelectAppointment={(ap) => setInspectedAppointment(ap)}
+          onRescheduleAppointment={onEditAppointment}
+          onCancelAppointment={(ap) => handleStatusTransition(ap, 'cancelled')}
+          todayInNairobi={todayInNairobi}
+        />
       ) : view === 'notifications' ? (
         <NotificationsView
           tenant={tenant}
