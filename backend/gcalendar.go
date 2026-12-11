@@ -843,6 +843,39 @@ func sanitizeCalendarReturnURL(raw, tenantSlug string) string {
 	return fallback
 }
 
+func firstHeaderValue(raw string) string {
+	first := strings.Split(strings.TrimSpace(raw), ",")[0]
+	return strings.TrimSpace(first)
+}
+
+func resolveGoogleCalendarCallbackURL(c *fiber.Ctx) string {
+	if explicit := strings.TrimSpace(os.Getenv("GOOGLE_OAUTH_REDIRECT_URI")); explicit != "" {
+		return explicit
+	}
+	if pub := strings.TrimRight(strings.TrimSpace(os.Getenv("PUBLIC_API_URL")), "/"); pub != "" {
+		return pub + "/auth/google-calendar/callback"
+	}
+	if c == nil {
+		return "http://localhost:8080/auth/google-calendar/callback"
+	}
+	scheme := strings.ToLower(strings.TrimSpace(c.Protocol()))
+	if xfProto := strings.ToLower(firstHeaderValue(c.Get("X-Forwarded-Proto"))); xfProto != "" {
+		scheme = xfProto
+	}
+	host := strings.TrimSpace(c.Hostname())
+	if xfHost := firstHeaderValue(c.Get("X-Forwarded-Host")); xfHost != "" {
+		host = xfHost
+	}
+	isLocal := strings.HasPrefix(strings.ToLower(host), "localhost") || strings.HasPrefix(host, "127.0.0.1")
+	if !isLocal && !isDevelopmentEnv() && scheme != "https" {
+		scheme = "https"
+	}
+	if scheme == "" {
+		scheme = "https"
+	}
+	return fmt.Sprintf("%s://%s/auth/google-calendar/callback", scheme, host)
+}
+
 func startGoogleCalendarOAuthHandler(c *fiber.Ctx) error {
 	tenantID, _ := c.Locals("tenant_id").(uint)
 	userID, _ := c.Locals("user_id").(uint)
@@ -890,19 +923,7 @@ func startGoogleCalendarOAuthHandler(c *fiber.Ctx) error {
 		return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "Google OAuth Client ID is not configured. Add Google Client ID in Integrations or GOOGLE_CLIENT_ID on the server.")
 	}
 
-	scheme := c.Protocol()
-	if xfProto := strings.TrimSpace(c.Get("X-Forwarded-Proto")); xfProto != "" {
-		scheme = xfProto
-	}
-	host := c.Hostname()
-	if xfHost := strings.TrimSpace(c.Get("X-Forwarded-Host")); xfHost != "" {
-		host = xfHost
-	}
-	callbackURL := strings.TrimRight(os.Getenv("PUBLIC_API_URL"), "/")
-	if callbackURL == "" {
-		callbackURL = fmt.Sprintf("%s://%s", scheme, host)
-	}
-	callbackURL += "/auth/google-calendar/callback"
+	callbackURL := resolveGoogleCalendarCallbackURL(c)
 
 	returnURL := sanitizeCalendarReturnURL(c.Query("return_to"), tenant.Slug)
 	stateStr, err := signCalendarOAuthState(calendarOAuthState{
@@ -931,6 +952,7 @@ func startGoogleCalendarOAuthHandler(c *fiber.Ctx) error {
 	authURL := "https://accounts.google.com/o/oauth2/v2/auth?" + q.Encode()
 	return c.JSON(fiber.Map{
 		"auth_url":         authURL,
+		"redirect_uri":     callbackURL,
 		"mode":             mode,
 		"oauth_configured": true,
 	})
@@ -1242,6 +1264,7 @@ func getGoogleCalendarSummaryHandler(c *fiber.Ctx) error {
 	cid, _ := resolveGoogleOAuthAppCreds(tenant)
 	return c.JSON(fiber.Map{
 		"oauth_configured": cid != "",
+		"redirect_uri":     resolveGoogleCalendarCallbackURL(c),
 		"clinic": fiber.Map{
 			"enabled":         tenant.GoogleCalendarEnabled,
 			"calendar_id":     choose(tenant.GoogleCalendarID, "primary"),

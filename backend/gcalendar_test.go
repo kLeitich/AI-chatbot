@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -301,5 +302,42 @@ func TestDualCalendarSyncAndIndividualOAuthSSO(t *testing.T) {
 	_ = deleteAppointmentGoogleCalendarEvents(tenant, &ap)
 	if len(deletedEvents) != 2 {
 		t.Fatalf("expected 2 event deletions (clinic + doctor), got %d (%v)", len(deletedEvents), deletedEvents)
+	}
+}
+
+func TestGoogleCalendarCallbackURLResolution(t *testing.T) {
+	app := fiber.New()
+	app.Get("/cb-check", func(c *fiber.Ctx) error {
+		return c.SendString(resolveGoogleCalendarCallbackURL(c))
+	})
+
+	// 1. Comma-separated forwarded headers + production upgrades http->https cleanly
+	t.Setenv("APP_ENV", "production")
+	t.Setenv("PUBLIC_API_URL", "")
+	t.Setenv("GOOGLE_OAUTH_REDIRECT_URI", "")
+	req := httptest.NewRequest(http.MethodGet, "/cb-check", nil)
+	req.Host = "internal.local"
+	req.Header.Set("X-Forwarded-Proto", "http, http")
+	req.Header.Set("X-Forwarded-Host", "api.booka.co.ke, proxy.internal")
+	resp, _ := app.Test(req)
+	got, _ := io.ReadAll(resp.Body)
+	if string(got) != "https://api.booka.co.ke/auth/google-calendar/callback" {
+		t.Fatalf("expected https://api.booka.co.ke/auth/google-calendar/callback, got %q", string(got))
+	}
+
+	// 2. PUBLIC_API_URL strips trailing slash
+	t.Setenv("PUBLIC_API_URL", "https://ai-chatbot-1vkx.onrender.com/")
+	resp2, _ := app.Test(httptest.NewRequest(http.MethodGet, "/cb-check", nil))
+	got2, _ := io.ReadAll(resp2.Body)
+	if string(got2) != "https://ai-chatbot-1vkx.onrender.com/auth/google-calendar/callback" {
+		t.Fatalf("expected trimmed PUBLIC_API_URL callback, got %q", string(got2))
+	}
+
+	// 3. Explicit GOOGLE_OAUTH_REDIRECT_URI wins
+	t.Setenv("GOOGLE_OAUTH_REDIRECT_URI", "https://custom.booka.co.ke/auth/google-calendar/callback")
+	resp3, _ := app.Test(httptest.NewRequest(http.MethodGet, "/cb-check", nil))
+	got3, _ := io.ReadAll(resp3.Body)
+	if string(got3) != "https://custom.booka.co.ke/auth/google-calendar/callback" {
+		t.Fatalf("expected explicit GOOGLE_OAUTH_REDIRECT_URI, got %q", string(got3))
 	}
 }

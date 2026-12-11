@@ -914,6 +914,23 @@ export default function IntegrationsSettings({ tenant = 'default' }) {
             </div>
           </div>
 
+          {/* Authorized Redirect URI Helper for Google Cloud Console */}
+          <div className="rounded-xl border border-[#E6E7EB] bg-slate-50 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            <div className="min-w-0">
+              <span className="font-bold text-[#171923]">Google OAuth Authorized Redirect URI: </span>
+              <code className="font-mono text-slate-700 break-all">
+                {calSummary?.redirect_uri || `${cleanBase}/auth/google-calendar/callback`}
+              </code>
+            </div>
+            <button
+              type="button"
+              onClick={() => handleCopy(calSummary?.redirect_uri || `${cleanBase}/auth/google-calendar/callback`, false)}
+              className="px-2.5 py-1 rounded-lg border border-[#E6E7EB] bg-white hover:bg-[#F5F5F0] font-semibold text-[#171923] shrink-0"
+            >
+              Copy Redirect URI
+            </button>
+          </div>
+
           {/* Individual Doctor Calendars & Access */}
           {Array.isArray(calSummary?.doctors) && calSummary.doctors.length > 0 && (
             <div className="pt-4 border-t border-[#E6E7EB] space-y-3" data-testid="individual-calendars-section">
