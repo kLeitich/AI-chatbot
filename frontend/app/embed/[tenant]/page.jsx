@@ -16,6 +16,7 @@ function EmbedPageContent() {
   const doctor = searchParams?.get('doctor')
   const reason = searchParams?.get('reason')
   const source = searchParams?.get('source')
+  const waiverToken = searchParams?.get('waiver_token')
 
   useEffect(() => {
     if (!tenant) return
@@ -85,7 +86,7 @@ function EmbedPageContent() {
       <Chatbot
         tenant={tenant}
         publicConfig={config}
-        initialContext={{ doctor, reason, source }}
+        initialContext={{ doctor, reason, source, waiver_token: waiverToken }}
         isEmbed={true}
       />
     </div>

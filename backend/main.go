@@ -374,8 +374,15 @@ func main() {
 	admin.Get("/me", getTenantMeHandler)
 	admin.Get("/appointments", requirePermission(PermAppointmentsView), listAppointments)
 	admin.Post("/appointments", requirePermission(PermAppointmentsCreate), createAppointment)
+	admin.Post("/appointments/confirm", requirePermission(PermAppointmentsConfirm), bulkConfirmAppointmentsHandler)
+	admin.Post("/appointments/:id/confirm", requirePermission(PermAppointmentsConfirm), confirmAppointmentHandler)
+	admin.Post("/appointments/:id/decline", requirePermission(PermAppointmentsConfirm), declineAppointmentHandler)
+	admin.Get("/appointments/:id/notifications", requirePermission(PermAppointmentsView), listAppointmentNotificationsHandler)
 	admin.Put("/appointments/:id", updateAppointment)
 	admin.Delete("/appointments/:id", requirePermission(PermAppointmentsDelete), deleteAppointment)
+	admin.Get("/notifications", requirePermission(PermNotificationsSend), listNotificationsHandler)
+	admin.Get("/notification-templates", requirePermission(PermSettingsManage), listNotificationTemplatesHandler)
+	admin.Patch("/notification-templates/:id", requirePermission(PermSettingsManage), updateNotificationTemplateHandler)
 	admin.Get("/patients", requirePermission(PermPatientsView), listPatientsHandler)
 	admin.Get("/patients/:id", requirePermission(PermPatientsView), getPatientHandler)
 	admin.Post("/patients", requirePermission(PermPatientsManage), createPatientHandler)
@@ -442,8 +449,10 @@ func main() {
 	billing.Post("/ratiba", requirePermission(PermBillingManage), initiateDarajaRatibaHandler)
 	billing.Post("/c2b/register", requirePermission(PermBillingManage), registerDarajaC2BHandler)
 
-	// Start background reminder & daily billing schedulers
+	// Start background reminder, pending-expiry, notification dispatch & daily billing schedulers
 	startAppointmentReminderWorker()
+	startPendingExpiryWorker()
+	startNotificationWorker()
 	startDailyBillingWorker()
 
 	// Tenant admin user management endpoints (tenant_admin role strictly required)

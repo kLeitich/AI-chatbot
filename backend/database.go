@@ -191,7 +191,7 @@ func initDatabase(dbPath string, appEnv string) uint {
 		_ = db.Table("tenants").Count(&preExistingTenantCount).Error
 	}
 
-	if err := db.AutoMigrate(&Tenant{}, &Branch{}, &Patient{}, &User{}, &Doctor{}, &ReasonOption{}, &Appointment{}, &ChatSession{}, &ChatMessage{}, &ChatwootProcessedMessage{}, &ChatwootUnsignedWebhookEvent{}, &ConsentRecord{}, &AppMetadata{}, &AuditLog{}, &UserPermission{}, &PasswordResetToken{}, &Subscription{}, &CreditLot{}, &CreditLedger{}, &Payment{}, &Invoice{}, &BillingEvent{}, &BillingAlert{}, &JobLock{}, &UnallocatedPayment{}, &ProviderPlan{}, &PatientAllergy{}, &PatientPrescription{}, &VisitRecord{}, &DoctorTimeOff{}, &PatientFlow{}, &PatientFlowEvent{}); err != nil {
+	if err := db.AutoMigrate(&Tenant{}, &Branch{}, &Patient{}, &User{}, &Doctor{}, &ReasonOption{}, &Appointment{}, &ChatSession{}, &ChatMessage{}, &ChatwootProcessedMessage{}, &ChatwootUnsignedWebhookEvent{}, &ConsentRecord{}, &AppMetadata{}, &AuditLog{}, &UserPermission{}, &PasswordResetToken{}, &Subscription{}, &CreditLot{}, &CreditLedger{}, &Payment{}, &Invoice{}, &BillingEvent{}, &BillingAlert{}, &JobLock{}, &UnallocatedPayment{}, &ProviderPlan{}, &PatientAllergy{}, &PatientPrescription{}, &VisitRecord{}, &DoctorTimeOff{}, &PatientFlow{}, &PatientFlowEvent{}, &RebookWaiverUse{}, &NotificationTemplate{}, &NotificationBatch{}, &Notification{}, &NotificationOptOut{}); err != nil {
 		log.Fatalf("failed to migrate database: %v", err)
 	}
 
@@ -200,6 +200,7 @@ func initDatabase(dbPath string, appEnv string) uint {
 	backfillTenantSettings()
 	migrateChatwootWebhookSecurity(preExistingTenantCount > 0)
 	migrateClinicalPermissions(preExistingTenantCount > 0)
+	_ = backfillAppointmentConfirmationFields()
 	_ = migrateEncryptPlaintextSecrets()
 
 	defaultTenantID := ensureDefaultTenant()
@@ -306,6 +307,16 @@ func backfillTenantSettings() {
 	_ = db.Model(&Tenant{}).Where("booking_link_enabled IS NULL").Update("booking_link_enabled", true).Error
 	_ = db.Model(&Tenant{}).Where("onboarding_step IS NULL OR onboarding_step < 1").Update("onboarding_step", 1).Error
 	_ = db.Model(&Tenant{}).Where("onboarding_completed IS NULL").Update("onboarding_completed", false).Error
+	_ = db.Model(&Tenant{}).Where("booking_confirmation_mode = '' OR booking_confirmation_mode IS NULL").Update("booking_confirmation_mode", "auto").Error
+	_ = db.Model(&Tenant{}).Where("pending_expiry_hours IS NULL").Update("pending_expiry_hours", 24).Error
+	_ = db.Model(&Tenant{}).Where("rebook_credit_waiver_days IS NULL").Update("rebook_credit_waiver_days", 0).Error
+
+	var tenants []Tenant
+	if err := db.Find(&tenants).Error; err == nil {
+		for _, t := range tenants {
+			_ = seedDefaultNotificationTemplatesTx(db, t.ID)
+		}
+	}
 }
 
 // migrateAppointmentReminderColumns ensures reminder_24h_sent and reminder_3h_sent columns exist

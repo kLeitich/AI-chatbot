@@ -192,4 +192,41 @@ export const clinicApi = {
     const res = await api.post(`/t/${tenant}/admin/notices/clinical-access/dismiss`, {})
     return res.data
   },
+
+  async confirmAppointment(tenant, appointmentId) {
+    const res = await api.post(`/t/${tenant}/admin/appointments/${appointmentId}/confirm`, {})
+    return res.data
+  },
+
+  async bulkConfirmAppointments(tenant, ids) {
+    const res = await api.post(`/t/${tenant}/admin/appointments/confirm`, { ids })
+    return res.data
+  },
+
+  async declineAppointment(tenant, appointmentId, reasonCategory = 'clinic') {
+    const res = await api.post(`/t/${tenant}/admin/appointments/${appointmentId}/decline`, {
+      reason_category: reasonCategory,
+    })
+    return res.data
+  },
+
+  async listAppointmentNotifications(tenant, appointmentId) {
+    const res = await api.get(`/t/${tenant}/admin/appointments/${appointmentId}/notifications`)
+    return res.data
+  },
+
+  async listNotifications(tenant, params = {}) {
+    const res = await api.get(`/t/${tenant}/admin/notifications`, { params })
+    return Array.isArray(res.data) ? res.data : []
+  },
+
+  async listNotificationTemplates(tenant) {
+    const res = await api.get(`/t/${tenant}/admin/notification-templates`)
+    return Array.isArray(res.data) ? res.data : []
+  },
+
+  async updateNotificationTemplate(tenant, templateId, payload) {
+    const res = await api.patch(`/t/${tenant}/admin/notification-templates/${templateId}`, payload)
+    return res.data
+  },
 }

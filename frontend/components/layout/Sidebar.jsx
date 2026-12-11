@@ -5,6 +5,7 @@ import ClinicLogo from '../common/ClinicLogo'
 import {
   ArrowRightLeft,
   BarChart3,
+  Bell,
   CalendarDays,
   ChevronDown,
   CreditCard,
@@ -56,6 +57,13 @@ export const SIDEBAR_NAV_GROUPS = [
         icon: MessageSquareText,
         permKey: 'settings',
         aiDot: true,
+      },
+      {
+        id: 'notifications',
+        label: 'Notifications',
+        icon: Bell,
+        permKey: 'notifications',
+        hideWhenUnauthorized: true,
       },
     ],
   },
@@ -142,6 +150,8 @@ export default function Sidebar({
     if (item.permKey === 'setup') return !!permissions.canManageSetup || !!permissions.isAdmin
     if (item.permKey === 'settings') return !!permissions.canManageSettings || !!permissions.isAdmin
     if (item.permKey === 'billing') return !!permissions.canViewBilling
+    if (item.permKey === 'notifications')
+      return !!permissions.canSendNotifications || !!permissions.canManageSettings || !!permissions.isAdmin
     if (item.permKey === 'admin') return !!permissions.isAdmin
     return true
   }

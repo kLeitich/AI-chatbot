@@ -469,7 +469,7 @@ func ExecuteBookingTool(tenant Tenant, session *ChatSession, toolName string, ra
 
 		res.ConfirmedBooking = &app
 		res.Payload = toJSON(map[string]interface{}{
-			"status":           "confirmed",
+			"status":           app.Status,
 			"appointment_id":   app.ID,
 			"reference":        fmt.Sprintf("BK-%d-%d", targetTenant.ID, app.ID),
 			"provider_name":    targetTenant.Name,
@@ -539,6 +539,13 @@ func ExecuteBookingTool(tenant Tenant, session *ChatSession, toolName string, ra
 
 		prevStatus := ap.Status
 		ap.Status = StatusCancelled
+		ap.CancelReason = CancelReasonPatient
+		ap.CancelledBy = "patient"
+		if ap.Version < 1 {
+			ap.Version = 1
+		} else {
+			ap.Version++
+		}
 		if reason != "" {
 			ap.CancellationReason = reason
 		}
@@ -562,6 +569,12 @@ func ExecuteBookingTool(tenant Tenant, session *ChatSession, toolName string, ra
 			go func(t Tenant, app Appointment) {
 				_ = deleteAppointmentGoogleCalendarEvents(t, &app)
 			}(tenant, ap)
+		}
+		var existingCancelNotif int64
+		db.Model(&Notification{}).Where("tenant_id = ? AND appointment_id = ? AND event_type IN ?",
+			tenant.ID, ap.ID, []string{EventAppointmentCancelledClinic, EventDoctorUnavailable, EventBookingUnconfirmed}).Count(&existingCancelNotif)
+		if existingCancelNotif == 0 {
+			notifyAppointmentEvent(tenant, &ap, EventAppointmentCancelledClinic, NotificationParams{})
 		}
 
 		recordAuditLog(0, "ai_assistant", tenant.ID, "cancel", "appointment", ap.ID, "chatwoot-webhook")
@@ -593,6 +606,11 @@ func ExecuteBookingTool(tenant Tenant, session *ChatSession, toolName string, ra
 
 		ap.Date = newDate
 		ap.Time = newTime
+		if ap.Version < 1 {
+			ap.Version = 1
+		} else {
+			ap.Version++
+		}
 		err := db.Transaction(func(tx *gorm.DB) error {
 			_, bErr := bookSlot(tx, tenant.ID, &ap)
 			return bErr
@@ -607,6 +625,7 @@ func ExecuteBookingTool(tenant Tenant, session *ChatSession, toolName string, ra
 				_ = syncAppointmentToGoogleCalendar(tenant, &ap)
 			}()
 		}
+		notifyAppointmentEvent(tenant, &ap, EventAppointmentRescheduled, NotificationParams{})
 
 		recordAuditLog(0, "ai_assistant", tenant.ID, "reschedule", "appointment", ap.ID, "chatwoot-webhook")
 		res.ConfirmedBooking = &ap

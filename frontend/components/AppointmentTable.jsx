@@ -4,20 +4,27 @@ import AppointmentStatusBadge from './appointments/AppointmentStatusBadge'
 export default function AppointmentTable({
   appointments,
   onEdit,
+  onConfirm,
+  onDecline,
   onCancel,
   onDelete,
   onInspect,
+  selectedIds = [],
+  onToggleSelect,
   canEdit = true,
+  canConfirm = false,
   canCancel = false,
   canDelete = true,
 }) {
-  const hasActions = canEdit || canCancel || canDelete
+  const hasActions = canEdit || canConfirm || canCancel || canDelete
+  const showSelect = typeof onToggleSelect === 'function' && canConfirm
 
   return (
     <div className="overflow-x-auto rounded-2xl border border-[#E6E7EB] bg-white shadow-card">
       <table className="min-w-full text-sm">
         <thead className="bg-[#F5F5F0] border-b border-[#E6E7EB]">
           <tr>
+            {showSelect && <Th>Select</Th>}
             <Th>ID</Th>
             <Th>Patient</Th>
             <Th>Doctor</Th>
@@ -32,7 +39,7 @@ export default function AppointmentTable({
         <tbody className="divide-y divide-[#E6E7EB]">
           {appointments.length === 0 ? (
             <tr>
-              <td colSpan={hasActions ? 9 : 8} className="p-6 text-center text-[#707582]">
+              <td colSpan={(hasActions ? 9 : 8) + (showSelect ? 1 : 0)} className="p-6 text-center text-[#707582]">
                 No appointments found.
               </td>
             </tr>
@@ -43,6 +50,19 @@ export default function AppointmentTable({
                 onClick={() => onInspect?.(a)}
                 className={onInspect ? 'cursor-pointer hover:bg-[#F5F5F0]/70 transition-colors' : 'hover:bg-[#F5F5F0]/40'}
               >
+                {showSelect && (
+                  <Td>
+                    {a.status === 'pending' ? (
+                      <input
+                        type="checkbox"
+                        aria-label={`Select appointment ${a.id}`}
+                        checked={selectedIds.includes(a.id)}
+                        onClick={(e) => e.stopPropagation()}
+                        onChange={() => onToggleSelect(a.id)}
+                      />
+                    ) : null}
+                  </Td>
+                )}
                 <Td><span className="font-mono text-xs text-[#707582]">#{a.id}</span></Td>
                 <Td><span className="font-semibold text-[#171923]">{a.patient_name}</span></Td>
                 <Td><span className="text-[#171923]">{a.doctor}</span></Td>
@@ -64,6 +84,24 @@ export default function AppointmentTable({
                 {hasActions && (
                   <Td>
                     <div className="flex gap-1.5" onClick={(e) => e.stopPropagation()}>
+                      {canConfirm && a.status === 'pending' && (
+                        <>
+                          <button
+                            type="button"
+                            className="px-2.5 py-1 rounded-lg bg-[#304BFF] hover:bg-[#243CE0] text-white text-xs font-semibold transition-colors"
+                            onClick={() => onConfirm && onConfirm(a)}
+                          >
+                            Confirm
+                          </button>
+                          <button
+                            type="button"
+                            className="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-semibold transition-colors"
+                            onClick={() => onDecline && onDecline(a)}
+                          >
+                            Decline
+                          </button>
+                        </>
+                      )}
                       {canEdit && (
                         <button
                           type="button"

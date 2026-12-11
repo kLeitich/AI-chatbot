@@ -24,6 +24,7 @@ import DoctorManagement from './DoctorManagement'
 import ClinicOnboarding from './ClinicOnboarding'
 import UserOnboarding from './UserOnboarding'
 import BillingTab from './BillingTab'
+import NotificationsView from './notifications/NotificationsView'
 import { clinicApi } from '../services/clinicApi'
 import { useClinicFavicon } from '../lib/useClinicFavicon'
 import {
@@ -154,6 +155,8 @@ export default function AdminDashboard({ tenant = 'default' }) {
   const [fTime, setFTime] = useState('')
   const [fReason, setFReason] = useState('')
   const [fStatus, setFStatus] = useState('')
+  const [selectedPendingIds, setSelectedPendingIds] = useState([])
+  const [confirmBanner, setConfirmBanner] = useState(null)
 
   // Check /me and load appointments
   const loadProfileAndData = useCallback(async () => {
@@ -254,8 +257,10 @@ export default function AdminDashboard({ tenant = 'default' }) {
   const canViewAppointments = can('appointments.view')
   const canCreateAppointments = can('appointments.create')
   const canEditAppointments = can('appointments.edit')
+  const canConfirmAppointments = can('appointments.confirm')
   const canCancelAppointments = can('appointments.cancel')
   const canDeleteAppointments = can('appointments.delete')
+  const canSendNotifications = can('notifications.send')
   const canAccessDoctors = can('doctors.view') || can('doctors.manage')
   const canViewPatients = can('patients.view')
   const canManagePatients = can('patients.manage')
@@ -545,6 +550,57 @@ export default function AdminDashboard({ tenant = 'default' }) {
     }
   }
 
+  const handleConfirmAppointment = async (appointment) => {
+    setConfirmBanner(null)
+    try {
+      const updated = await clinicApi.confirmAppointment(tenant, appointment.id)
+      setSelectedPendingIds((prev) => prev.filter((id) => id !== appointment.id))
+      setInspectedAppointment((prev) => (prev?.id === appointment.id ? updated : prev))
+      setConfirmBanner({ ok: true, text: `Confirmed appointment #${appointment.id}.` })
+      await loadProfileAndData()
+    } catch (e) {
+      setConfirmBanner({ ok: false, text: e?.response?.data?.message || 'Failed to confirm appointment' })
+    }
+  }
+
+  const handleDeclineAppointment = async (appointment, reasonCategory = 'clinic') => {
+    setConfirmBanner(null)
+    try {
+      const updated = await clinicApi.declineAppointment(tenant, appointment.id, reasonCategory)
+      setSelectedPendingIds((prev) => prev.filter((id) => id !== appointment.id))
+      setInspectedAppointment((prev) => (prev?.id === appointment.id ? updated : prev))
+      setConfirmBanner({ ok: true, text: `Declined pending appointment #${appointment.id}.` })
+      await loadProfileAndData()
+    } catch (e) {
+      setConfirmBanner({ ok: false, text: e?.response?.data?.message || 'Failed to decline appointment' })
+    }
+  }
+
+  const handleToggleSelectPending = (id) => {
+    setSelectedPendingIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
+  }
+
+  const handleBulkConfirm = async () => {
+    if (selectedPendingIds.length === 0) return
+    setConfirmBanner(null)
+    try {
+      const res = await clinicApi.bulkConfirmAppointments(tenant, selectedPendingIds)
+      setSelectedPendingIds([])
+      const failedCount = Number(res?.failed_count || 0)
+      const confirmedCount = Number(res?.confirmed_count || 0)
+      setConfirmBanner({
+        ok: failedCount === 0,
+        text:
+          failedCount > 0
+            ? `Confirmed ${confirmedCount} appointment(s); ${failedCount} failed.`
+            : `Confirmed ${confirmedCount} pending appointment(s).`,
+      })
+      await loadProfileAndData()
+    } catch (e) {
+      setConfirmBanner({ ok: false, text: e?.response?.data?.message || 'Bulk confirmation failed' })
+    }
+  }
+
   const onSave = async () => {
     setModalError('')
     setConflictAlternatives([])
@@ -664,7 +720,7 @@ export default function AdminDashboard({ tenant = 'default' }) {
 
   const effectiveSessions = aiSessions.length > 0 ? aiSessions : DEMO_CONVERSATIONS
   const showQuickNewAppt =
-    !['team', 'setup', 'share', 'audit', 'doctors', 'onboarding', 'billing', 'integrations', 'analytics', 'settings'].includes(
+    !['team', 'setup', 'share', 'audit', 'doctors', 'onboarding', 'billing', 'integrations', 'analytics', 'settings', 'notifications'].includes(
       view
     ) &&
     canCreateAppointments &&
@@ -686,6 +742,7 @@ export default function AdminDashboard({ tenant = 'default' }) {
         canManageSetup: canAccessSetup,
         canManageSettings,
         canViewBilling,
+        canSendNotifications,
         isAdmin: isTenantAdmin,
       }}
       userEmail={userProfile?.email}
@@ -1281,8 +1338,53 @@ export default function AdminDashboard({ tenant = 'default' }) {
         <AuditLogTable tenant={tenant} />
       ) : view === 'billing' ? (
         <BillingTab tenant={tenant} />
+      ) : view === 'notifications' ? (
+        <NotificationsView
+          tenant={tenant}
+          canViewNotifications={canSendNotifications || isTenantAdmin}
+          canManageTemplates={canManageSettings || isTenantAdmin}
+        />
       ) : (
         <>
+          {appointments.some((a) => a.status === 'pending') && (
+            <div className="bg-[#EEF1FF] border border-[#BECBFF] rounded-2xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2">
+                <span className="inline-flex items-center rounded-full bg-[#304BFF] px-2.5 py-0.5 text-[11px] font-bold text-white">
+                  Needs confirmation: {appointments.filter((a) => a.status === 'pending').length}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFStatus(fStatus === 'pending' ? '' : 'pending')
+                    setView('table')
+                  }}
+                  className="font-semibold text-[#304BFF] hover:underline"
+                >
+                  {fStatus === 'pending' ? 'Show all statuses' : 'Filter pending list'}
+                </button>
+              </div>
+              {canConfirmAppointments && !isAccountSuspended && selectedPendingIds.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleBulkConfirm}
+                  className="rounded-xl bg-[#304BFF] hover:bg-[#243CE0] px-3 py-1.5 text-xs font-semibold text-white"
+                >
+                  Confirm Selected ({selectedPendingIds.length})
+                </button>
+              )}
+            </div>
+          )}
+          {confirmBanner && (
+            <div
+              className={`rounded-2xl border px-4 py-2.5 text-xs font-semibold ${
+                confirmBanner.ok
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                  : 'bg-rose-50 border-rose-200 text-rose-800'
+              }`}
+            >
+              {confirmBanner.text}
+            </div>
+          )}
           {(view === 'table' || view === 'list') && (
             <div className="bg-white border border-[#E6E7EB] rounded-2xl p-4 shadow-card space-y-2.5">
               <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-2.5">
@@ -1313,9 +1415,14 @@ export default function AdminDashboard({ tenant = 'default' }) {
               appointments={filtered}
               onInspect={(ap) => setInspectedAppointment(ap)}
               onEdit={canEditAppointments ? onEditAppointment : undefined}
+              onConfirm={canConfirmAppointments && !isAccountSuspended ? handleConfirmAppointment : undefined}
+              onDecline={canConfirmAppointments && !isAccountSuspended ? (ap) => handleDeclineAppointment(ap, 'clinic') : undefined}
               onCancel={canCancelAppointments ? onCancel : undefined}
               onDelete={canDeleteAppointments ? onDelete : undefined}
+              selectedIds={selectedPendingIds}
+              onToggleSelect={canConfirmAppointments && !isAccountSuspended ? handleToggleSelectPending : undefined}
               canEdit={canEditAppointments}
+              canConfirm={canConfirmAppointments && !isAccountSuspended}
               canCancel={canCancelAppointments}
               canDelete={canDeleteAppointments}
             />
@@ -1352,12 +1459,16 @@ export default function AdminDashboard({ tenant = 'default' }) {
 
       {/* Drawers */}
       <AppointmentDetailDrawer
+        tenant={tenant}
         appointment={inspectedAppointment}
         onClose={() => setInspectedAppointment(null)}
         onEdit={onEditAppointment}
         onUpdateStatus={handleStatusTransition}
+        onConfirm={handleConfirmAppointment}
+        onDecline={handleDeclineAppointment}
         onDelete={onDelete}
         canEdit={canEditAppointments && !isAccountSuspended}
+        canConfirm={canConfirmAppointments && !isAccountSuspended}
         canCancel={canCancelAppointments && !isAccountSuspended}
         canDelete={canDeleteAppointments && !isAccountSuspended}
       />

@@ -103,20 +103,20 @@ func TestPermissionsCatalogueAndPresets(t *testing.T) {
 	}
 	json.NewDecoder(resp.Body).Decode(&data)
 
-	if len(data.Permissions) != 18 {
-		t.Errorf("Expected 18 permissions, got %d", len(data.Permissions))
+	if len(data.Permissions) != 20 {
+		t.Errorf("Expected 20 permissions, got %d", len(data.Permissions))
 	}
 	if len(data.Presets["viewer"]) != 2 {
 		t.Errorf("Expected 2 permissions in viewer preset, got %d", len(data.Presets["viewer"]))
 	}
-	if len(data.Presets["receptionist"]) != 9 {
-		t.Errorf("Expected 9 permissions in receptionist preset, got %d", len(data.Presets["receptionist"]))
+	if len(data.Presets["receptionist"]) != 10 {
+		t.Errorf("Expected 10 permissions in receptionist preset, got %d", len(data.Presets["receptionist"]))
 	}
 	if len(data.Presets["clinician"]) != 5 {
 		t.Errorf("Expected 5 permissions in clinician preset, got %d", len(data.Presets["clinician"]))
 	}
-	if len(data.Presets["manager"]) != 14 {
-		t.Errorf("Expected 14 permissions in manager preset, got %d", len(data.Presets["manager"]))
+	if len(data.Presets["manager"]) != 15 {
+		t.Errorf("Expected 15 permissions in manager preset, got %d", len(data.Presets["manager"]))
 	}
 }
 
@@ -151,8 +151,8 @@ func TestUserManagementCRUDAndRevocation(t *testing.T) {
 	if created.Role != RoleStaff || !created.MustChangePassword {
 		t.Fatalf("Created user properties incorrect: %+v", created)
 	}
-	if len(created.Permissions) != 9 {
-		t.Fatalf("Expected 9 permissions for receptionist, got %d", len(created.Permissions))
+	if len(created.Permissions) != 10 {
+		t.Fatalf("Expected 10 permissions for receptionist, got %d", len(created.Permissions))
 	}
 
 	// 2. Fetch /t/:tenant/admin/users

@@ -332,26 +332,37 @@ func bookSlot(tx *gorm.DB, tenantID uint, app *Appointment) ([]string, error) {
 		}
 	}
 
-	// 5. Insert or update
-	if app.Status == "" {
-		app.Status = StatusPending
-	}
+	var tenant Tenant
+	_ = tx.First(&tenant, tenantID).Error
+	nowUTC := time.Now().UTC()
 
 	wasNew := app.ID == 0
 	if wasNew {
+		rawWaiver := strings.TrimSpace(app.WaiverToken)
+		if rawWaiver == "" {
+			rawWaiver = strings.TrimSpace(app.PendingWaiverToken)
+		}
+		if rawWaiver != "" {
+			app.PendingWaiverToken = rawWaiver
+		}
+		applyConfirmationPolicyOnCreateTx(tenant, app, app.ConfirmedByUserID, nowUTC)
+
 		if err := tx.Create(app).Error; err != nil {
 			return nil, fmt.Errorf("failed to insert appointment: %w", err)
 		}
-		if isBillingEnabled() && !app.StaffBooking && !IsStaffDashboardSource(app.Source) {
+		if app.Status == StatusConfirmed && isBillingEnabled() && shouldChargeBookingCredit(app) {
 			actor := "patient:online"
 			if app.Source != nil && strings.TrimSpace(*app.Source) != "" {
 				actor = "patient:" + strings.TrimSpace(*app.Source)
 			}
-			if err := SpendCreditForBookingTx(tx, tenantID, app, actor, time.Now().UTC()); err != nil {
+			if err := chargeOrWaiveConfirmationTx(tx, tenant, app, actor, nowUTC); err != nil {
 				return nil, err
 			}
 		}
 	} else {
+		if app.Version < 1 {
+			app.Version = 1
+		}
 		if err := tx.Save(app).Error; err != nil {
 			return nil, fmt.Errorf("failed to update appointment: %w", err)
 		}

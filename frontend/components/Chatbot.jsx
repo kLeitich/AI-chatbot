@@ -254,6 +254,9 @@ export default function Chatbot({
         if (initialContext.source && String(initialContext.source).trim()) {
           ctx.source = String(initialContext.source).trim()
         }
+        if (initialContext.waiver_token && String(initialContext.waiver_token).trim()) {
+          payload.waiver_token = String(initialContext.waiver_token).trim()
+        }
         if (Object.keys(ctx).length > 0) {
           payload.context = ctx
         }

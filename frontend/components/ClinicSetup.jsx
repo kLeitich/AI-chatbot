@@ -43,9 +43,13 @@ export default function ClinicSetup({ tenant = 'default', includeDoctors = true 
     emergency_number: '',
     emergency_message: '',
     logo_url: '',
+    booking_confirmation_mode: 'auto',
+    pending_expiry_hours: 24,
+    rebook_credit_waiver_days: 0,
   })
   const [loadingSettings, setLoadingSettings] = useState(false)
   const [settingsMsg, setSettingsMsg] = useState({ error: '', success: '' })
+  const [confirmMsg, setConfirmMsg] = useState({ error: '', success: '' })
   const [brandingMsg, setBrandingMsg] = useState({ error: '', success: '' })
   const [savingLogo, setSavingLogo] = useState(false)
 
@@ -86,6 +90,9 @@ export default function ClinicSetup({ tenant = 'default', includeDoctors = true 
         emergency_number: res.data?.emergency_number || '',
         emergency_message: res.data?.emergency_message || '',
         logo_url: res.data?.logo_url || '',
+        booking_confirmation_mode: res.data?.booking_confirmation_mode || 'auto',
+        pending_expiry_hours: res.data?.pending_expiry_hours ?? 24,
+        rebook_credit_waiver_days: res.data?.rebook_credit_waiver_days ?? 0,
       })
     } catch (err) {
       setSettingsMsg({ error: err?.response?.data?.message || 'Failed to load settings', success: '' })
@@ -269,6 +276,27 @@ export default function ClinicSetup({ tenant = 'default', includeDoctors = true 
       setSettingsMsg({ error: '', success: 'Emergency settings saved successfully!' })
     } catch (err) {
       setSettingsMsg({ error: err?.response?.data?.message || 'Failed to save settings', success: '' })
+    }
+  }
+
+  const handleSaveConfirmationSettings = async (e) => {
+    e.preventDefault()
+    setConfirmMsg({ error: '', success: '' })
+    try {
+      const res = await api.patch(`/t/${tenant}/admin/settings`, {
+        booking_confirmation_mode: settings.booking_confirmation_mode || 'auto',
+        pending_expiry_hours: Number(settings.pending_expiry_hours ?? 24),
+        rebook_credit_waiver_days: Number(settings.rebook_credit_waiver_days ?? 0),
+      })
+      setSettings((prev) => ({
+        ...prev,
+        booking_confirmation_mode: res?.data?.booking_confirmation_mode || prev.booking_confirmation_mode,
+        pending_expiry_hours: res?.data?.pending_expiry_hours ?? prev.pending_expiry_hours,
+        rebook_credit_waiver_days: res?.data?.rebook_credit_waiver_days ?? prev.rebook_credit_waiver_days,
+      }))
+      setConfirmMsg({ error: '', success: 'Booking confirmation & waiver settings saved.' })
+    } catch (err) {
+      setConfirmMsg({ error: err?.response?.data?.message || 'Failed to save confirmation settings', success: '' })
     }
   }
 
@@ -750,6 +778,77 @@ export default function ClinicSetup({ tenant = 'default', includeDoctors = true 
             >
               Save Emergency Settings
             </button>
+          </form>
+        </section>
+      )}
+
+      {/* SECTION 3B: BOOKING CONFIRMATION & REBOOK WAIVER */}
+      {canManageSettings && (
+        <section className="bg-white border border-[#E6E7EB] rounded-2xl p-5 shadow-card space-y-4">
+          <div className="border-b border-[#E6E7EB] pb-3">
+            <h2 className="text-lg font-bold text-[#171923]">Booking Confirmation Policy</h2>
+            <p className="text-xs text-[#707582]">
+              Choose whether new bookings across web, WhatsApp, and dashboard are auto-confirmed or wait for staff approval.
+            </p>
+          </div>
+          {confirmMsg.error && (
+            <div className="p-3 bg-rose-50 border border-rose-200 text-rose-700 text-sm rounded-xl">{confirmMsg.error}</div>
+          )}
+          {confirmMsg.success && (
+            <div className="p-3 bg-emerald-50 border border-emerald-200 text-emerald-700 text-sm rounded-xl">{confirmMsg.success}</div>
+          )}
+          <form onSubmit={handleSaveConfirmationSettings} className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div>
+              <label htmlFor="booking-confirmation-mode" className="block text-xs font-semibold text-[#171923] mb-1">
+                Confirmation Mode
+              </label>
+              <select
+                id="booking-confirmation-mode"
+                value={settings.booking_confirmation_mode || 'auto'}
+                onChange={(e) => setSettings({ ...settings, booking_confirmation_mode: e.target.value })}
+                className="w-full border border-[#E6E7EB] rounded-xl p-2 text-sm bg-white"
+              >
+                <option value="auto">Auto-confirm immediately</option>
+                <option value="manual">Manual staff confirmation</option>
+              </select>
+            </div>
+            <div>
+              <label htmlFor="pending-expiry-hours" className="block text-xs font-semibold text-[#171923] mb-1">
+                Pending Expiry (hours, 0 = never)
+              </label>
+              <input
+                id="pending-expiry-hours"
+                type="number"
+                min={0}
+                max={720}
+                value={settings.pending_expiry_hours ?? 24}
+                onChange={(e) => setSettings({ ...settings, pending_expiry_hours: Number(e.target.value) })}
+                className="w-full border border-[#E6E7EB] rounded-xl p-2 text-sm bg-white"
+              />
+            </div>
+            <div>
+              <label htmlFor="rebook-waiver-days" className="block text-xs font-semibold text-[#171923] mb-1">
+                Rebook Credit Waiver Days (0 = off)
+              </label>
+              <input
+                id="rebook-waiver-days"
+                type="number"
+                min={0}
+                max={365}
+                value={settings.rebook_credit_waiver_days ?? 0}
+                onChange={(e) => setSettings({ ...settings, rebook_credit_waiver_days: Number(e.target.value) })}
+                className="w-full border border-[#E6E7EB] rounded-xl p-2 text-sm bg-white"
+              />
+              <span className="text-[11px] text-[#707582]">Owner recommends 14 days after the pilot.</span>
+            </div>
+            <div className="md:col-span-3">
+              <button
+                type="submit"
+                className="px-4 py-2 bg-[#304BFF] hover:bg-[#243CE0] text-white rounded-xl text-sm font-semibold transition"
+              >
+                Save Confirmation Policy
+              </button>
+            </div>
           </form>
         </section>
       )}

@@ -444,23 +444,23 @@ func checkAndFireCreditThresholdAlertsTx(tx *gorm.DB, tenantID uint, nowUTC time
 	}
 }
 
-// RefundCreditForCancellationTx refunds 1 credit if ap spent a credit and is cancelled within 24 hours of creation.
+// RefundCreditForCancellationTx refunds 1 credit if ap spent a credit and is cancelled within 24 hours after ConfirmedAt.
 func RefundCreditForCancellationTx(tx *gorm.DB, ap *Appointment, actor string, now time.Time) error {
 	if !isBillingEnabled() || ap == nil || ap.ID == 0 {
 		return nil
 	}
 	nowUTC := now.UTC()
 
-	// Must have been spent on booking creation
+	// Never refund unconfirmed appointments or appointments cancelled > 24h after confirmation.
+	if ap.ConfirmedAt == nil || nowUTC.Sub(ap.ConfirmedAt.UTC()) > 24*time.Hour {
+		return nil
+	}
+
+	// Must have been spent on confirmation
 	spendKey := fmt.Sprintf("spend:appointment:%d", ap.ID)
 	var spendEntry CreditLedger
 	if err := tx.Where("idempotency_key = ?", spendKey).First(&spendEntry).Error; err != nil {
-		return nil // Staff booking or pre-billing appointment: nothing to refund
-	}
-
-	// Must be cancelled within 24 hours of creation
-	if !ap.CreatedAt.IsZero() && nowUTC.Sub(ap.CreatedAt.UTC()) > 24*time.Hour {
-		return nil
+		return nil // Staff booking, waiver, or pre-billing appointment: nothing to refund
 	}
 
 	refundKey := fmt.Sprintf("refund:appointment:%d", ap.ID)
