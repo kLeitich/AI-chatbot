@@ -20,6 +20,7 @@ import (
 func setupGoogleCalendarAndScheduleTestApp(t *testing.T) (*fiber.App, Tenant, Doctor, Doctor, string, string, string) {
 	t.Helper()
 	t.Setenv("APP_ENV", "development")
+	_ = validateConfig("development", "")
 	resetGoogleBusyCache()
 	tenantID := setupTestDB(t)
 
