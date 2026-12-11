@@ -1209,6 +1209,11 @@ type TenantSettingsRequest struct {
 	PendingExpiryHours      *int    `json:"pending_expiry_hours"`
 	RebookCreditWaiverDays  *int    `json:"rebook_credit_waiver_days"`
 
+	// WhatsApp Cloud API connection (Script 5 Part 3)
+	WhatsAppWABAID        *string `json:"whatsapp_waba_id"`
+	WhatsAppPhoneNumberID *string `json:"whatsapp_phone_number_id"`
+	WhatsAppAccessToken   *string `json:"whatsapp_access_token"`
+
 	// Provider Profile & Omnichannel AI Preferences
 	ProviderType          *string `json:"provider_type"`
 	Description           *string `json:"description"`
@@ -1285,9 +1290,13 @@ type TenantSettingsResponse struct {
 	HandoffKeywords       string `json:"handoff_keywords,omitempty"`
 	WhatsAppConsentMode     string `json:"whatsapp_consent_mode"`
 	ConsentPolicyVersion    string `json:"consent_policy_version"`
-	BookingConfirmationMode string `json:"booking_confirmation_mode"`
-	PendingExpiryHours      int    `json:"pending_expiry_hours"`
-	RebookCreditWaiverDays  int    `json:"rebook_credit_waiver_days"`
+	BookingConfirmationMode       string `json:"booking_confirmation_mode"`
+	PendingExpiryHours            int    `json:"pending_expiry_hours"`
+	RebookCreditWaiverDays        int    `json:"rebook_credit_waiver_days"`
+	WhatsAppWABAID                string `json:"whatsapp_waba_id,omitempty"`
+	WhatsAppPhoneNumberID         string `json:"whatsapp_phone_number_id,omitempty"`
+	WhatsAppAccessTokenMasked     string `json:"whatsapp_access_token_masked,omitempty"`
+	WhatsAppAccessTokenConfigured bool   `json:"whatsapp_access_token_configured"`
 }
 
 type TenantPublicConfigResponse struct {
@@ -1524,9 +1533,13 @@ func buildTenantSettingsResponse(tenant Tenant) TenantSettingsResponse {
 		HandoffKeywords:       tenant.HandoffKeywords,
 		WhatsAppConsentMode:     resolveTenantWhatsAppConsentMode(tenant),
 		ConsentPolicyVersion:    resolveTenantConsentPolicyVersion(tenant),
-		BookingConfirmationMode: resolveTenantBookingConfirmationMode(tenant),
-		PendingExpiryHours:      resolveTenantPendingExpiryHours(tenant),
-		RebookCreditWaiverDays:  tenant.RebookCreditWaiverDays,
+		BookingConfirmationMode:       resolveTenantBookingConfirmationMode(tenant),
+		PendingExpiryHours:            resolveTenantPendingExpiryHours(tenant),
+		RebookCreditWaiverDays:        tenant.RebookCreditWaiverDays,
+		WhatsAppWABAID:                tenant.WhatsAppWABAID,
+		WhatsAppPhoneNumberID:         tenant.WhatsAppPhoneNumberID,
+		WhatsAppAccessTokenMasked:     maskSecretLast4(tenant.WhatsAppAccessToken),
+		WhatsAppAccessTokenConfigured: strings.TrimSpace(decryptSecretOrPlaintext(tenant.WhatsAppAccessToken)) != "",
 	}
 }
 
@@ -1801,6 +1814,22 @@ func updateTenantSettingsHandler(c *fiber.Ctx) error {
 			return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "rebook_credit_waiver_days must be between 0 and 365")
 		}
 		tenant.RebookCreditWaiverDays = *req.RebookCreditWaiverDays
+	}
+	if req.WhatsAppWABAID != nil {
+		tenant.WhatsAppWABAID = strings.TrimSpace(*req.WhatsAppWABAID)
+	}
+	if req.WhatsAppPhoneNumberID != nil {
+		tenant.WhatsAppPhoneNumberID = strings.TrimSpace(*req.WhatsAppPhoneNumberID)
+	}
+	if req.WhatsAppAccessToken != nil {
+		trimmedTok := strings.TrimSpace(*req.WhatsAppAccessToken)
+		if trimmedTok != "" && !strings.HasPrefix(trimmedTok, "••••") {
+			enc, encErr := encryptSecretStrict(trimmedTok)
+			if encErr != nil {
+				return sendError(c, fiber.StatusInternalServerError, ErrCodeServerError, "failed to encrypt integration credential")
+			}
+			tenant.WhatsAppAccessToken = enc
+		}
 	}
 
 	if err := db.Save(&tenant).Error; err != nil {

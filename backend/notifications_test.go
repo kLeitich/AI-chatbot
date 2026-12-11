@@ -219,7 +219,7 @@ func TestChannelMatrixOptOutQuietHoursRetriesAndSuspendedBilling(t *testing.T) {
 	notifWorkerNowFunc = func() time.Time { return dayEAT }
 	defer func() {
 		notifWorkerNowFunc = func() time.Time { return time.Now().UTC() }
-		whatsAppTemplateSender = &noopWhatsAppTemplateSender{}
+		whatsAppTemplateSender = &metaAndChatwootTemplateSender{}
 		smsProvider = &noopSMSProvider{}
 	}()
 

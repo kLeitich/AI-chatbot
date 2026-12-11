@@ -264,6 +264,8 @@ func seedDefaultNotificationTemplatesTx(tx *gorm.DB, tenantID uint) error {
 			Enabled:              true,
 			WhatsAppTemplateName: fmt.Sprintf("booka_%s_%s_v1", spec.EventType, spec.Language),
 			WhatsAppStatus:       TemplateWAStatusDraft,
+			WhatsAppCategory:     "UTILITY",
+			TemplateVersion:      1,
 			NeedsNativeReview:    spec.NeedsNativeReview,
 		}
 		_ = tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&tpl).Error
@@ -1031,18 +1033,44 @@ func updateNotificationTemplateHandler(c *fiber.Ctx) error {
 			if tpl.Language == "sw" {
 				tpl.NeedsNativeReview = true
 			}
+			// Editing an approved or previously submitted template creates a new version v<n+1>.
+			if normalizeMetaStatus(tpl.WhatsAppStatus) == "APPROVED" || tpl.WhatsAppTemplateID != "" {
+				if tpl.TemplateVersion < 1 {
+					tpl.TemplateVersion = 1
+				}
+				tpl.TemplateVersion++
+				tpl.WhatsAppTemplateName = nextTemplateVersionName(&tpl)
+				tpl.WhatsAppTemplateID = ""
+				tpl.WhatsAppStatus = TemplateWAStatusDraft
+				tpl.WhatsAppCategory = "UTILITY"
+				tpl.CategoryMismatch = false
+				tpl.CategoryAccepted = false
+				tpl.RejectionReason = ""
+			}
 		}
 	}
 	if req.Enabled != nil {
 		tpl.Enabled = *req.Enabled
 	}
+	reviewedNow := false
 	if req.NeedsNativeReview != nil {
+		if tpl.NeedsNativeReview && !*req.NeedsNativeReview {
+			now := time.Now().UTC()
+			uid := userID
+			tpl.ReviewedByUserID = &uid
+			tpl.ReviewedAt = &now
+			reviewedNow = true
+		}
 		tpl.NeedsNativeReview = *req.NeedsNativeReview
 	}
 	tpl.UpdatedAt = time.Now().UTC()
 	if err := db.Save(&tpl).Error; err != nil {
 		return sendError(c, fiber.StatusInternalServerError, ErrCodeServerError, "failed to save template")
 	}
-	recordAuditLog(userID, role, tenantID, "update", "notification_template", tpl.ID, c.IP())
+	if reviewedNow {
+		recordAuditLog(userID, role, tenantID, "review_swahili_template", "notification_template", tpl.ID, c.IP())
+	} else {
+		recordAuditLog(userID, role, tenantID, "update", "notification_template", tpl.ID, c.IP())
+	}
 	return c.JSON(tpl)
 }

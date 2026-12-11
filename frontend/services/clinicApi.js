@@ -229,4 +229,46 @@ export const clinicApi = {
     const res = await api.patch(`/t/${tenant}/admin/notification-templates/${templateId}`, payload)
     return res.data
   },
+
+  async getSettings(tenant) {
+    const res = await api.get(`/t/${tenant}/admin/settings`)
+    return res.data
+  },
+
+  async updateSettings(tenant, payload) {
+    const res = await api.patch(`/t/${tenant}/admin/settings`, payload)
+    return res.data
+  },
+
+  async testWhatsAppCloudConnection(tenant) {
+    const res = await api.post(`/t/${tenant}/admin/whatsapp/test`)
+    return res.data
+  },
+
+  async reviewSwahiliTemplate(tenant, templateId) {
+    const res = await api.post(`/t/${tenant}/admin/notification-templates/${templateId}/review`, {
+      reviewed: true,
+    })
+    return res.data
+  },
+
+  async acceptTemplateCategoryMismatch(tenant, templateId) {
+    const res = await api.post(`/t/${tenant}/admin/notification-templates/${templateId}/accept-category`)
+    return res.data
+  },
+
+  async submitWhatsAppTemplate(tenant, templateId) {
+    const res = await api.post(`/t/${tenant}/admin/notification-templates/${templateId}/submit`)
+    return res.data
+  },
+
+  async refreshWhatsAppTemplate(tenant, templateId) {
+    const res = await api.post(`/t/${tenant}/admin/notification-templates/${templateId}/refresh`)
+    return res.data
+  },
+
+  async refreshAllWhatsAppTemplates(tenant) {
+    const res = await api.post(`/t/${tenant}/admin/notification-templates/refresh`)
+    return res.data
+  },
 }

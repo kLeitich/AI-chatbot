@@ -338,6 +338,8 @@ func main() {
 
 	// Webhooks
 	app.Post("/webhooks/chatwoot", chatwootWebhookLimiter, chatwootWebhookHandler)
+	app.Get("/webhooks/meta/whatsapp", metaTemplateStatusWebhookHandler)
+	app.Post("/webhooks/meta/whatsapp", metaTemplateStatusWebhookHandler)
 	app.Post("/webhooks/payments/express/:token", darajaWebhookLimiter, darajaSTKCallbackHandler)
 	app.Post("/webhooks/payments/c2b/validation/:token", darajaWebhookLimiter, darajaC2BValidationHandler)
 	app.Post("/webhooks/payments/c2b/confirmation/:token", darajaWebhookLimiter, darajaC2BConfirmationHandler)
@@ -381,8 +383,14 @@ func main() {
 	admin.Put("/appointments/:id", updateAppointment)
 	admin.Delete("/appointments/:id", requirePermission(PermAppointmentsDelete), deleteAppointment)
 	admin.Get("/notifications", requirePermission(PermNotificationsSend), listNotificationsHandler)
+	admin.Post("/whatsapp/test", requirePermission(PermSettingsManage), testWhatsAppCloudConnectionHandler)
 	admin.Get("/notification-templates", requirePermission(PermSettingsManage), listNotificationTemplatesHandler)
+	admin.Post("/notification-templates/refresh", requirePermission(PermSettingsManage), refreshAllTenantWhatsAppTemplatesHandler)
 	admin.Patch("/notification-templates/:id", requirePermission(PermSettingsManage), updateNotificationTemplateHandler)
+	admin.Post("/notification-templates/:id/review", requirePermission(PermSettingsManage), reviewSwahiliTemplateHandler)
+	admin.Post("/notification-templates/:id/accept-category", requirePermission(PermSettingsManage), acceptTemplateCategoryMismatchHandler)
+	admin.Post("/notification-templates/:id/submit", requirePermission(PermSettingsManage), submitWhatsAppTemplateHandler)
+	admin.Post("/notification-templates/:id/refresh", requirePermission(PermSettingsManage), refreshSingleWhatsAppTemplateHandler)
 	admin.Get("/patients", requirePermission(PermPatientsView), listPatientsHandler)
 	admin.Get("/patients/:id", requirePermission(PermPatientsView), getPatientHandler)
 	admin.Post("/patients", requirePermission(PermPatientsManage), createPatientHandler)
@@ -449,10 +457,11 @@ func main() {
 	billing.Post("/ratiba", requirePermission(PermBillingManage), initiateDarajaRatibaHandler)
 	billing.Post("/c2b/register", requirePermission(PermBillingManage), registerDarajaC2BHandler)
 
-	// Start background reminder, pending-expiry, notification dispatch & daily billing schedulers
+	// Start background reminder, pending-expiry, notification dispatch, template status sync & daily billing schedulers
 	startAppointmentReminderWorker()
 	startPendingExpiryWorker()
 	startNotificationWorker()
+	startWhatsAppTemplateSyncWorker()
 	startDailyBillingWorker()
 
 	// Tenant admin user management endpoints (tenant_admin role strictly required)

@@ -34,6 +34,41 @@ const TEMPLATE_PARAM_COUNTS = {
   bulk_notice: 6,
 }
 
+const MARKETING_WORDS_RE = /\b(offer|offers|discount|discounts|promo|promotion|free|limited time)\b/i
+const ADJACENT_VARS_RE = /\{\{\d+\}\}\s*\{\{\d+\}\}/
+
+function lintTemplateGuardrailsClient(eventType, body) {
+  const placeholderErr = validateTemplatePlaceholdersClient(eventType, body)
+  if (placeholderErr) return placeholderErr
+  const clean = String(body || '').trim()
+  if (clean.startsWith('{{')) {
+    return 'Template body cannot start with a variable placeholder'
+  }
+  if (clean.endsWith('}}')) {
+    return 'Template body cannot end directly with a variable placeholder'
+  }
+  if (ADJACENT_VARS_RE.test(clean)) {
+    return 'Template body cannot contain adjacent variables'
+  }
+  const marketing = clean.match(MARKETING_WORDS_RE)
+  if (marketing) {
+    return `Utility templates cannot contain marketing words ("${marketing[0]}")`
+  }
+  if (/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u.test(clean)) {
+    return 'Utility templates cannot contain emojis'
+  }
+  return ''
+}
+
+function getStatusBadgeClass(status) {
+  const norm = String(status || 'draft').toUpperCase()
+  if (norm === 'APPROVED') return 'bg-emerald-100 text-emerald-800'
+  if (norm === 'PENDING' || norm === 'SUBMITTED') return 'bg-blue-100 text-blue-800'
+  if (norm === 'REJECTED' || norm === 'DISABLED') return 'bg-rose-100 text-rose-800'
+  if (norm === 'PAUSED') return 'bg-amber-100 text-amber-900'
+  return 'bg-slate-100 text-slate-700'
+}
+
 function validateTemplatePlaceholdersClient(eventType, body) {
   const expected = TEMPLATE_PARAM_COUNTS[eventType] || 0
   if (!body || !String(body).trim()) {
@@ -81,6 +116,20 @@ export default function NotificationsView({
   const [tplDraftReviewed, setTplDraftReviewed] = useState(false)
   const [tplMsg, setTplMsg] = useState({ error: '', success: '' })
 
+  const [waConn, setWaConn] = useState({
+    whatsapp_waba_id: '',
+    whatsapp_phone_number_id: '',
+    whatsapp_access_token: '',
+    whatsapp_access_token_masked: '',
+    whatsapp_access_token_configured: false,
+  })
+  const [editingWaConn, setEditingWaConn] = useState(false)
+  const [savingWaConn, setSavingWaConn] = useState(false)
+  const [testingWaConn, setTestingWaConn] = useState(false)
+  const [waConnMsg, setWaConnMsg] = useState({ error: '', success: '' })
+  const [busyTplId, setBusyTplId] = useState(null)
+  const [refreshingAll, setRefreshingAll] = useState(false)
+
   const loadNotifications = useCallback(async () => {
     if (!canViewNotifications) return
     setLoadingLog(true)
@@ -106,8 +155,20 @@ export default function NotificationsView({
     if (!canManageTemplates) return
     setLoadingTemplates(true)
     try {
-      const rows = await clinicApi.listNotificationTemplates(tenant)
+      const [rows, settingsRes] = await Promise.all([
+        clinicApi.listNotificationTemplates(tenant),
+        clinicApi.getSettings(tenant).catch(() => null),
+      ])
       setTemplates(rows)
+      if (settingsRes && typeof settingsRes === 'object') {
+        setWaConn({
+          whatsapp_waba_id: settingsRes.whatsapp_waba_id || '',
+          whatsapp_phone_number_id: settingsRes.whatsapp_phone_number_id || '',
+          whatsapp_access_token: '',
+          whatsapp_access_token_masked: settingsRes.whatsapp_access_token_masked || '',
+          whatsapp_access_token_configured: Boolean(settingsRes.whatsapp_access_token_configured),
+        })
+      }
     } catch {
       setTemplates([])
     } finally {
@@ -125,8 +186,146 @@ export default function NotificationsView({
 
   const validationError = useMemo(() => {
     if (!editingTpl) return ''
-    return validateTemplatePlaceholdersClient(editingTpl.event_type, tplDraftBody)
+    return lintTemplateGuardrailsClient(editingTpl.event_type, tplDraftBody)
   }, [editingTpl, tplDraftBody])
+
+  const handleSaveWaConnection = async (e) => {
+    e.preventDefault()
+    setSavingWaConn(true)
+    setWaConnMsg({ error: '', success: '' })
+    try {
+      const payload = {
+        whatsapp_waba_id: waConn.whatsapp_waba_id.trim(),
+        whatsapp_phone_number_id: waConn.whatsapp_phone_number_id.trim(),
+      }
+      if (waConn.whatsapp_access_token.trim()) {
+        payload.whatsapp_access_token = waConn.whatsapp_access_token.trim()
+      }
+      const updated = await clinicApi.updateSettings(tenant, payload)
+      setWaConn((prev) => ({
+        ...prev,
+        whatsapp_waba_id: updated?.whatsapp_waba_id ?? prev.whatsapp_waba_id,
+        whatsapp_phone_number_id: updated?.whatsapp_phone_number_id ?? prev.whatsapp_phone_number_id,
+        whatsapp_access_token: '',
+        whatsapp_access_token_masked: updated?.whatsapp_access_token_masked ?? prev.whatsapp_access_token_masked,
+        whatsapp_access_token_configured: Boolean(updated?.whatsapp_access_token_configured),
+      }))
+      setEditingWaConn(false)
+      setWaConnMsg({ error: '', success: 'WhatsApp Cloud API credentials saved and encrypted.' })
+    } catch (err) {
+      setWaConnMsg({ error: err?.response?.data?.message || 'Failed to save WhatsApp Cloud credentials', success: '' })
+    } finally {
+      setSavingWaConn(false)
+    }
+  }
+
+  const handleTestWaConnection = async () => {
+    setTestingWaConn(true)
+    setWaConnMsg({ error: '', success: '' })
+    try {
+      const res = await clinicApi.testWhatsAppCloudConnection(tenant)
+      setWaConnMsg({
+        error: '',
+        success: `Connected to WABA ${res?.waba_name || res?.waba_id || ''} (${res?.graph_version || 'Graph API'}).`,
+      })
+    } catch (err) {
+      setWaConnMsg({ error: err?.response?.data?.message || 'Connection test failed', success: '' })
+    } finally {
+      setTestingWaConn(false)
+    }
+  }
+
+  const handleReviewSwahili = async (tpl) => {
+    setBusyTplId(tpl.id)
+    setTplMsg({ error: '', success: '' })
+    try {
+      await clinicApi.reviewSwahiliTemplate(tenant, tpl.id)
+      setTplMsg({ error: '', success: `Marked ${tpl.event_type} (SW) as reviewed by a native speaker.` })
+      await loadTemplates()
+    } catch (err) {
+      setTplMsg({ error: err?.response?.data?.message || 'Failed to record native review', success: '' })
+    } finally {
+      setBusyTplId(null)
+    }
+  }
+
+  const handleSubmitMeta = async (tpl) => {
+    const guardrailErr = lintTemplateGuardrailsClient(tpl.event_type, tpl.body)
+    if (guardrailErr) {
+      setTplMsg({ error: guardrailErr, success: '' })
+      return
+    }
+    setBusyTplId(tpl.id)
+    setTplMsg({ error: '', success: '' })
+    try {
+      const res = await clinicApi.submitWhatsAppTemplate(tenant, tpl.id)
+      setTplMsg({
+        error: '',
+        success: `Submitted ${res?.whatsapp_template_name || tpl.event_type} to Meta (${res?.whatsapp_status || 'PENDING'}).`,
+      })
+      await loadTemplates()
+    } catch (err) {
+      setTplMsg({ error: err?.response?.data?.message || 'Failed to submit template to Meta', success: '' })
+    } finally {
+      setBusyTplId(null)
+    }
+  }
+
+  const handleRefreshMeta = async (tpl) => {
+    setBusyTplId(tpl.id)
+    setTplMsg({ error: '', success: '' })
+    try {
+      const res = await clinicApi.refreshWhatsAppTemplate(tenant, tpl.id)
+      setTplMsg({ error: '', success: `Synced ${tpl.event_type}: status is ${res?.whatsapp_status || 'updated'}.` })
+      await loadTemplates()
+    } catch (err) {
+      setTplMsg({ error: err?.response?.data?.message || 'Failed to refresh template status', success: '' })
+    } finally {
+      setBusyTplId(null)
+    }
+  }
+
+  const handleRefreshAllMeta = async () => {
+    setRefreshingAll(true)
+    setTplMsg({ error: '', success: '' })
+    try {
+      const res = await clinicApi.refreshAllWhatsAppTemplates(tenant)
+      setTplMsg({ error: '', success: `Refreshed ${res?.refreshed ?? 0} Meta template(s).` })
+      await loadTemplates()
+    } catch (err) {
+      setTplMsg({ error: err?.response?.data?.message || 'Failed to refresh templates', success: '' })
+    } finally {
+      setRefreshingAll(false)
+    }
+  }
+
+  const handleAcceptCategory = async (tpl) => {
+    setBusyTplId(tpl.id)
+    setTplMsg({ error: '', success: '' })
+    try {
+      await clinicApi.acceptTemplateCategoryMismatch(tenant, tpl.id)
+      setTplMsg({ error: '', success: `Accepted ${tpl.whatsapp_category || 'non-UTILITY'} billing category for ${tpl.event_type}.` })
+      await loadTemplates()
+    } catch (err) {
+      setTplMsg({ error: err?.response?.data?.message || 'Failed to accept category', success: '' })
+    } finally {
+      setBusyTplId(null)
+    }
+  }
+
+  const handleCopyForMetaManager = async (tpl) => {
+    const version = tpl.template_version && tpl.template_version > 0 ? tpl.template_version : 1
+    const name = tpl.whatsapp_template_name || `booka_${tpl.event_type}_${tpl.language}_v${version}`
+    const snippet = `Name: ${name}\nCategory: UTILITY\nLanguage: ${tpl.language}\nParameter format: POSITIONAL\nBody:\n${tpl.body}`
+    try {
+      if (navigator?.clipboard?.writeText) {
+        await navigator.clipboard.writeText(snippet)
+      }
+      setTplMsg({ error: '', success: `Copied ${name} details for Meta Business Manager.` })
+    } catch {
+      setTplMsg({ error: '', success: `Ready for Meta Business Manager: ${name}` })
+    }
+  }
 
   const handleSaveTemplate = async (e) => {
     e.preventDefault()
@@ -333,6 +532,117 @@ export default function NotificationsView({
 
       {subTab === 'templates' && canManageTemplates && (
         <div className="space-y-4">
+          {/* Meta WhatsApp Cloud API Connection Card */}
+          <div className="bg-white border border-[#E6E7EB] rounded-2xl p-5 shadow-card space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-bold text-[#171923]">Meta WhatsApp Cloud API Connection</h3>
+                <p className="text-xs text-[#707582]">
+                  Submit approved UTILITY templates outside the 24-hour session window. Tokens are encrypted at rest and never exposed after saving.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingWaConn((prev) => !prev)}
+                  className="px-3 py-1.5 rounded-xl border border-[#E6E7EB] text-xs font-semibold text-[#171923] hover:bg-[#F5F5F0]"
+                >
+                  {editingWaConn ? 'Close Credentials' : 'Configure Cloud API'}
+                </button>
+                <button
+                  type="button"
+                  disabled={testingWaConn || !waConn.whatsapp_waba_id || !waConn.whatsapp_access_token_configured}
+                  onClick={handleTestWaConnection}
+                  className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-semibold"
+                >
+                  {testingWaConn ? 'Testing...' : 'Test connection'}
+                </button>
+                <button
+                  type="button"
+                  disabled={refreshingAll}
+                  onClick={handleRefreshAllMeta}
+                  className="px-3 py-1.5 rounded-xl bg-[#304BFF] hover:bg-[#243CE0] disabled:opacity-50 text-white text-xs font-semibold"
+                >
+                  {refreshingAll ? 'Refreshing...' : 'Refresh All Statuses'}
+                </button>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-4 text-xs text-[#707582]">
+              <span>
+                WABA ID: <strong className="text-[#171923] font-mono">{waConn.whatsapp_waba_id || 'Not set'}</strong>
+              </span>
+              <span>
+                Phone Number ID:{' '}
+                <strong className="text-[#171923] font-mono">{waConn.whatsapp_phone_number_id || 'Optional (Chatwoot preferred)'}</strong>
+              </span>
+              <span>
+                System-User Token:{' '}
+                <strong className="text-[#171923] font-mono">
+                  {waConn.whatsapp_access_token_configured ? waConn.whatsapp_access_token_masked || 'Configured' : 'Not configured'}
+                </strong>
+              </span>
+            </div>
+
+            {waConnMsg.error && (
+              <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800">{waConnMsg.error}</div>
+            )}
+            {waConnMsg.success && (
+              <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-800">
+                {waConnMsg.success}
+              </div>
+            )}
+
+            {editingWaConn && (
+              <form onSubmit={handleSaveWaConnection} className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-2 border-t border-[#E6E7EB]">
+                <div>
+                  <label className="block text-[11px] font-semibold text-[#707582] mb-1">WABA ID</label>
+                  <input
+                    type="text"
+                    value={waConn.whatsapp_waba_id}
+                    onChange={(e) => setWaConn((prev) => ({ ...prev, whatsapp_waba_id: e.target.value }))}
+                    placeholder="e.g. 1029384756"
+                    className="w-full border border-[#E6E7EB] rounded-xl px-3 py-1.5 text-xs font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-[#707582] mb-1">Phone Number ID (Optional)</label>
+                  <input
+                    type="text"
+                    value={waConn.whatsapp_phone_number_id}
+                    onChange={(e) => setWaConn((prev) => ({ ...prev, whatsapp_phone_number_id: e.target.value }))}
+                    placeholder="e.g. 9876543210"
+                    className="w-full border border-[#E6E7EB] rounded-xl px-3 py-1.5 text-xs font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-[#707582] mb-1">System-User Access Token</label>
+                  <input
+                    type="password"
+                    value={waConn.whatsapp_access_token}
+                    onChange={(e) => setWaConn((prev) => ({ ...prev, whatsapp_access_token: e.target.value }))}
+                    placeholder={waConn.whatsapp_access_token_configured ? 'Leave blank to keep existing token' : 'EAAG...'}
+                    className="w-full border border-[#E6E7EB] rounded-xl px-3 py-1.5 text-xs font-mono"
+                  />
+                </div>
+                <div className="md:col-span-3 flex justify-end">
+                  <button
+                    type="submit"
+                    disabled={savingWaConn}
+                    className="px-4 py-1.5 rounded-xl bg-[#304BFF] hover:bg-[#243CE0] disabled:opacity-50 text-white text-xs font-semibold"
+                  >
+                    {savingWaConn ? 'Saving...' : 'Save Cloud API Credentials'}
+                  </button>
+                </div>
+              </form>
+            )}
+
+            <div className="rounded-xl bg-[#F5F5F0] border border-[#E6E7EB] p-3 text-[11px] text-[#707582]">
+              <strong className="text-[#171923]">Approval guide:</strong> Meta template approval usually takes a few minutes to 24 hours. Keep templates strictly{' '}
+              <strong className="text-[#171923]">UTILITY</strong> (no promotional words like discount/free/offer, no emojis, and no placeholders right at the start or end). Editing an approved template automatically increments its version (<code className="font-mono">v2</code>, <code className="font-mono">v3</code>) so your live template continues working until approved.
+            </div>
+          </div>
+
           {tplMsg.error && (
             <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800">{tplMsg.error}</div>
           )}
@@ -404,41 +714,140 @@ export default function NotificationsView({
             {loadingTemplates ? (
               <div className="text-xs text-[#707582]">Loading templates...</div>
             ) : (
-              templates.map((tpl) => (
-                <div key={tpl.id} className="bg-white border border-[#E6E7EB] rounded-2xl p-4 shadow-card space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="text-xs font-bold text-[#171923]">
-                      {EVENT_LABELS[tpl.event_type] || tpl.event_type} · {tpl.language.toUpperCase()}
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      {tpl.needs_native_review && (
-                        <span className="rounded-full bg-amber-100 text-amber-900 px-2 py-0.5 text-[10px] font-bold">
-                          Needs Native Review
+              templates.map((tpl) => {
+                const statusNorm = String(tpl.whatsapp_status || 'draft').toUpperCase()
+                const isSubmittedOrPending = statusNorm === 'PENDING' || statusNorm === 'SUBMITTED'
+                const isApproved = statusNorm === 'APPROVED'
+                const canSubmitMeta =
+                  tpl.enabled !== false &&
+                  !(tpl.language === 'sw' && tpl.needs_native_review) &&
+                  !isSubmittedOrPending &&
+                  !isApproved
+                const guardrailErr = lintTemplateGuardrailsClient(tpl.event_type, tpl.body)
+                return (
+                  <div key={tpl.id} className="bg-white border border-[#E6E7EB] rounded-2xl p-4 shadow-card space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <div className="text-xs font-bold text-[#171923]">
+                          {EVENT_LABELS[tpl.event_type] || tpl.event_type} · {tpl.language.toUpperCase()}
+                        </div>
+                        <div className="text-[10px] text-[#707582] font-mono">
+                          {tpl.whatsapp_template_name ||
+                            `booka_${tpl.event_type}_${tpl.language}_v${tpl.template_version || 1}`}
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {tpl.needs_native_review && (
+                          <span className="rounded-full bg-amber-100 text-amber-900 px-2 py-0.5 text-[10px] font-bold">
+                            Needs Native Review
+                          </span>
+                        )}
+                        <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${getStatusBadgeClass(tpl.whatsapp_status)}`}>
+                          {tpl.whatsapp_status || 'draft'}
                         </span>
-                      )}
-                      <span className="rounded-full bg-slate-100 text-slate-700 px-2 py-0.5 text-[10px] font-bold">
-                        {tpl.whatsapp_status || 'draft'}
-                      </span>
+                      </div>
+                    </div>
+
+                    <p className="text-xs text-[#707582] bg-[#F5F5F0] rounded-xl p-2.5">{tpl.body}</p>
+                    {editingTpl?.id !== tpl.id && (
+                      <p className="text-[11px] text-[#171923] bg-white border border-dashed border-[#E6E7EB] rounded-xl px-2.5 py-1.5">
+                        <span className="font-semibold text-[#707582]">Preview: </span>
+                        {renderSamplePreview(tpl.body)}
+                      </p>
+                    )}
+
+                    {guardrailErr && (
+                      <div className="text-[11px] font-semibold text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1.5">
+                        Variable / Guardrail Check: {guardrailErr}
+                      </div>
+                    )}
+
+                    {tpl.rejection_reason && (
+                      <div className="text-[11px] text-rose-800 bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1.5">
+                        <strong>Meta Rejection Reason:</strong> {tpl.rejection_reason}
+                      </div>
+                    )}
+
+                    {tpl.category_mismatch && !tpl.category_accepted && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">
+                        <span>
+                          Meta reclassified this template as <strong>{tpl.whatsapp_category || 'non-UTILITY'}</strong> (higher per-message cost). Sending is paused until accepted.
+                        </span>
+                        <button
+                          type="button"
+                          disabled={busyTplId === tpl.id}
+                          onClick={() => handleAcceptCategory(tpl)}
+                          className="px-2.5 py-1 rounded-lg bg-amber-700 text-white font-semibold hover:bg-amber-800 disabled:opacity-50"
+                        >
+                          Accept Category Cost
+                        </button>
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {tpl.language === 'sw' && tpl.needs_native_review && (
+                          <button
+                            type="button"
+                            disabled={busyTplId === tpl.id}
+                            onClick={() => handleReviewSwahili(tpl)}
+                            className="px-2.5 py-1 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-950 text-[11px] font-semibold"
+                          >
+                            Mark Native Reviewed
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleCopyForMetaManager(tpl)}
+                          className="px-2.5 py-1 rounded-lg border border-[#E6E7EB] text-[11px] font-semibold text-[#707582] hover:bg-[#F5F5F0]"
+                        >
+                          Copy for Meta Business Manager
+                        </button>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingTpl(tpl)
+                            setTplDraftBody(tpl.body || '')
+                            setTplDraftEnabled(tpl.enabled !== false)
+                            setTplDraftReviewed(!tpl.needs_native_review)
+                            setTplMsg({ error: '', success: '' })
+                          }}
+                          className="px-3 py-1 rounded-lg border border-[#E6E7EB] text-xs font-semibold text-[#304BFF] hover:bg-[#EEF1FF]"
+                        >
+                          Edit &amp; Preview
+                        </button>
+                        {tpl.whatsapp_template_id && (
+                          <button
+                            type="button"
+                            disabled={busyTplId === tpl.id}
+                            onClick={() => handleRefreshMeta(tpl)}
+                            className="px-2.5 py-1 rounded-lg border border-[#E6E7EB] text-xs font-semibold text-[#171923] hover:bg-[#F5F5F0] disabled:opacity-50"
+                          >
+                            Refresh
+                          </button>
+                        )}
+                        {!isApproved && (
+                          <button
+                            type="button"
+                            disabled={!canSubmitMeta || Boolean(guardrailErr) || busyTplId === tpl.id}
+                            onClick={() => handleSubmitMeta(tpl)}
+                            className="px-3 py-1 rounded-lg bg-[#304BFF] hover:bg-[#243CE0] disabled:opacity-50 text-white text-xs font-semibold"
+                          >
+                            {statusNorm === 'REJECTED' || statusNorm === 'PAUSED' || statusNorm === 'DISABLED'
+                              ? 'Resubmit'
+                              : isSubmittedOrPending
+                                ? 'Pending'
+                                : 'Submit'}
+                          </button>
+                        )}
+                      </div>
                     </div>
                   </div>
-                  <p className="text-xs text-[#707582] bg-[#F5F5F0] rounded-xl p-2.5">{tpl.body}</p>
-                  <div className="flex justify-end">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEditingTpl(tpl)
-                        setTplDraftBody(tpl.body || '')
-                        setTplDraftEnabled(tpl.enabled !== false)
-                        setTplDraftReviewed(!tpl.needs_native_review)
-                        setTplMsg({ error: '', success: '' })
-                      }}
-                      className="px-3 py-1 rounded-lg border border-[#E6E7EB] text-xs font-semibold text-[#304BFF] hover:bg-[#EEF1FF]"
-                    >
-                      Edit &amp; Preview
-                    </button>
-                  </div>
-                </div>
-              ))
+                )
+              })
             )}
           </div>
         </div>

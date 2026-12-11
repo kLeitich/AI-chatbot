@@ -60,6 +60,11 @@ type Tenant struct {
 	ClerkPublishableKey string `gorm:"size:255" json:"clerk_publishable_key,omitempty"`
 	ClerkSecretKey      string `gorm:"type:text" json:"-"`
 
+	// WhatsApp Business Cloud API Integration (Script 5 Part 3)
+	WhatsAppWABAID        string `gorm:"size:128" json:"whatsapp_waba_id,omitempty"`
+	WhatsAppPhoneNumberID string `gorm:"size:128" json:"whatsapp_phone_number_id,omitempty"`
+	WhatsAppAccessToken   string `gorm:"type:text" json:"-"`
+
 	// Consent & privacy defaults
 	WhatsAppConsentMode  string `gorm:"size:20;default:'notice'" json:"whatsapp_consent_mode,omitempty"`
 	ConsentPolicyVersion string `gorm:"size:40;default:'2026-12'" json:"consent_policy_version,omitempty"`
@@ -523,17 +528,25 @@ type RebookWaiverUse struct {
 
 // NotificationTemplate stores per-tenant event/language templates and Meta template metadata.
 type NotificationTemplate struct {
-	ID                   uint      `gorm:"primaryKey" json:"id"`
-	TenantID             uint      `gorm:"uniqueIndex:idx_notif_tpl_tenant_evt_lang;not null" json:"tenant_id"`
-	EventType            string    `gorm:"uniqueIndex:idx_notif_tpl_tenant_evt_lang;size:64;not null" json:"event_type"`
-	Language             string    `gorm:"uniqueIndex:idx_notif_tpl_tenant_evt_lang;size:8;not null" json:"language"`
-	Body                 string    `gorm:"type:text;not null" json:"body"`
-	Enabled              bool      `gorm:"default:true" json:"enabled"`
-	WhatsAppTemplateName string    `gorm:"size:128" json:"whatsapp_template_name,omitempty"`
-	WhatsAppStatus       string    `gorm:"size:32;default:'draft'" json:"whatsapp_status"` // draft|submitted|approved|rejected
-	NeedsNativeReview    bool      `gorm:"default:false" json:"needs_native_review"`
-	UpdatedAt            time.Time `json:"updated_at"`
-	CreatedAt            time.Time `json:"created_at"`
+	ID                   uint       `gorm:"primaryKey" json:"id"`
+	TenantID             uint       `gorm:"uniqueIndex:idx_notif_tpl_tenant_evt_lang;not null" json:"tenant_id"`
+	EventType            string     `gorm:"uniqueIndex:idx_notif_tpl_tenant_evt_lang;size:64;not null" json:"event_type"`
+	Language             string     `gorm:"uniqueIndex:idx_notif_tpl_tenant_evt_lang;size:8;not null" json:"language"`
+	Body                 string     `gorm:"type:text;not null" json:"body"`
+	Enabled              bool       `gorm:"default:true" json:"enabled"`
+	WhatsAppTemplateName string     `gorm:"size:128" json:"whatsapp_template_name,omitempty"`
+	WhatsAppTemplateID   string     `gorm:"size:128;index" json:"whatsapp_template_id,omitempty"`
+	WhatsAppStatus       string     `gorm:"size:32;default:'draft'" json:"whatsapp_status"` // draft|PENDING|APPROVED|REJECTED|PAUSED|DISABLED
+	WhatsAppCategory     string     `gorm:"size:32;default:'UTILITY'" json:"whatsapp_category,omitempty"`
+	CategoryMismatch     bool       `gorm:"default:false" json:"category_mismatch"`
+	CategoryAccepted     bool       `gorm:"default:false" json:"category_accepted"`
+	RejectionReason      string     `gorm:"type:text" json:"rejection_reason,omitempty"`
+	TemplateVersion      int        `gorm:"default:1" json:"template_version"`
+	NeedsNativeReview    bool       `gorm:"default:false" json:"needs_native_review"`
+	ReviewedByUserID     *uint      `gorm:"index" json:"reviewed_by_user_id,omitempty"`
+	ReviewedAt           *time.Time `json:"reviewed_at,omitempty"`
+	UpdatedAt            time.Time  `json:"updated_at"`
+	CreatedAt            time.Time  `json:"created_at"`
 }
 
 // NotificationBatch groups doctor_unavailable or bulk_notice notifications.

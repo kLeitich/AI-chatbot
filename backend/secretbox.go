@@ -374,7 +374,8 @@ func hasAnyStoredSecretOrEncryptedField() bool {
 			"COALESCE(chatwoot_webhook_prev_token, '') <> '' OR " +
 			"COALESCE(google_calendar_token, '') <> '' OR " +
 			"COALESCE(google_client_secret, '') <> '' OR " +
-			"COALESCE(clerk_secret_key, '') <> ''",
+			"COALESCE(clerk_secret_key, '') <> '' OR " +
+			"COALESCE(whats_app_access_token, '') <> ''",
 	).Count(&tCount).Error
 	if tCount > 0 {
 		return true
@@ -455,6 +456,7 @@ func migrateEncryptPlaintextSecrets() error {
 			checkCol("google_calendar_token", t.GoogleCalendarToken)
 			checkCol("google_client_secret", t.GoogleClientSecret)
 			checkCol("clerk_secret_key", t.ClerkSecretKey)
+			checkCol("whats_app_access_token", t.WhatsAppAccessToken)
 			if len(updates) > 0 {
 				if uErr := db.Model(&Tenant{}).Where("id = ?", t.ID).Updates(updates).Error; uErr != nil {
 					return uErr
@@ -558,6 +560,7 @@ func rotateAllStoredSecrets() (int, error) {
 			{"google_calendar_token", t.GoogleCalendarToken},
 			{"google_client_secret", t.GoogleClientSecret},
 			{"clerk_secret_key", t.ClerkSecretKey},
+			{"whats_app_access_token", t.WhatsAppAccessToken},
 		} {
 			if err := rotateCol(field.col, field.val); err != nil {
 				return rotatedFields, err
