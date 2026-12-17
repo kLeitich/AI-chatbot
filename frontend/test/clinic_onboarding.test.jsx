@@ -186,11 +186,11 @@ describe('Clinic Onboarding Process & Live Doctor Sync', () => {
       )
     })
 
-    // Step 5: Subscription & 7-Day Free Trial
-    await screen.findByText(/5\. Subscription Plan & 7-Day Free Trial/i)
-    expect(screen.getByText(/7-Day Free Trial Active/i)).toBeInTheDocument()
+    // Step 5: Subscription & 14-Day Free Trial
+    await screen.findByText(/5\. Subscription Plan & 14-Day Free Trial/i)
+    expect(screen.getByText(/14-Day Free Trial Active/i)).toBeInTheDocument()
     expect(screen.getByText('Starter')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: /Continue with 7-Day Free Trial/i }))
+    fireEvent.click(screen.getByRole('button', { name: /Continue with 14-Day Free Trial/i }))
 
     // Step 6: Launch
     await screen.findByText(/6\. Review & Launch Clinic Booking/i)

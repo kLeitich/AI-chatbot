@@ -1,16 +1,29 @@
 package main
 
-import "strings"
+import (
+	"strings"
+	"time"
+)
+
+var billingNow = func() time.Time {
+	return time.Now().UTC()
+}
 
 const (
-	SignupGrantCredits      = 5
+	SignupGrantCredits      = 10
 	SignupGrantExpiryMonths = 12
-	TrialPeriodDays         = 7
+	TrialPeriodDays         = 14
+	TrialMaxWaitDays        = 30
 	PackExpiryMonths        = 12
 	BookingGraceLimit       = 10
 	PastDueGraceDays        = 7
 	PackExpiryAlertDays     = 30
+	AnnualMonthsFree        = 2
 )
+
+func intPtr(v int) *int {
+	return &v
+}
 
 var AlertRemainingPercents = []int{20, 10, 0}
 
@@ -23,13 +36,16 @@ type CreditPack struct {
 	ExpiryMonths int    `json:"expiry_months"`
 }
 
-// BillingPlan defines a recurring monthly plan (prices are integer KES, VAT-exclusive).
+// BillingPlan defines a recurring plan (prices are integer KES, VAT-exclusive).
 type BillingPlan struct {
-	ID             string `json:"id"`
-	Name           string `json:"name"`
-	MonthlyCredits int    `json:"monthly_credits"`
-	PriceKES       int    `json:"price_kes"`
-	ManualOnly     bool   `json:"manual_only"`
+	ID              string `json:"id"`
+	Name            string `json:"name"`
+	MonthlyCredits  int    `json:"monthly_credits"`
+	PriceKES        int    `json:"price_kes"`
+	AnnualKES       int    `json:"annual_kes"`
+	IncludedDoctors int    `json:"included_doctors"`
+	ExtraDoctorKES  *int   `json:"extra_doctor_kes"`
+	ManualOnly      bool   `json:"manual_only"`
 }
 
 var CreditPackCatalog = []CreditPack{
@@ -40,10 +56,10 @@ var CreditPackCatalog = []CreditPack{
 }
 
 var BillingPlanCatalog = []BillingPlan{
-	{ID: "starter", Name: "Starter", MonthlyCredits: 50, PriceKES: 1000, ManualOnly: false},
-	{ID: "growth", Name: "Growth", MonthlyCredits: 150, PriceKES: 2500, ManualOnly: false},
-	{ID: "clinic", Name: "Clinic", MonthlyCredits: 400, PriceKES: 6000, ManualOnly: false},
-	{ID: "group", Name: "Group", MonthlyCredits: 0, PriceKES: 0, ManualOnly: true},
+	{ID: "starter", Name: "Starter", MonthlyCredits: 50, PriceKES: 1000, AnnualKES: 10000, IncludedDoctors: 1, ExtraDoctorKES: nil, ManualOnly: false},
+	{ID: "growth", Name: "Growth", MonthlyCredits: 150, PriceKES: 2500, AnnualKES: 25000, IncludedDoctors: 3, ExtraDoctorKES: intPtr(800), ManualOnly: false},
+	{ID: "clinic", Name: "Clinic", MonthlyCredits: 400, PriceKES: 6000, AnnualKES: 60000, IncludedDoctors: 8, ExtraDoctorKES: intPtr(600), ManualOnly: false},
+	{ID: "group", Name: "Group", MonthlyCredits: 0, PriceKES: 0, AnnualKES: 0, IncludedDoctors: 0, ExtraDoctorKES: nil, ManualOnly: true},
 }
 
 // FindCreditPack looks up a pack by ID.

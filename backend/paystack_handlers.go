@@ -18,10 +18,12 @@ import (
 )
 
 type paystackCheckoutRequest struct {
-	Kind    string `json:"kind"`              // pack | plan
-	Item    string `json:"item"`              // pack_20 | starter | ...
-	Channel string `json:"channel,omitempty"` // card | mobile_money | ""
-	Email   string `json:"email,omitempty"`
+	Kind            string `json:"kind"`                       // pack | plan | extra_doctor
+	Item            string `json:"item"`                       // pack_20 | starter | extra_doctor
+	BillingInterval string `json:"billing_interval,omitempty"` // monthly | annual
+	ExtraDoctors    int    `json:"extra_doctors,omitempty"`
+	Channel         string `json:"channel,omitempty"`          // card | mobile_money | ""
+	Email           string `json:"email,omitempty"`
 }
 
 type paystackWebhookEnvelope struct {
@@ -85,11 +87,22 @@ func initiatePaystackCheckoutHandler(c *fiber.Ctx) error {
 	kind := strings.ToLower(strings.TrimSpace(req.Kind))
 	item := strings.ToLower(strings.TrimSpace(req.Item))
 	channel := strings.ToLower(strings.TrimSpace(req.Channel))
+	interval := strings.ToLower(strings.TrimSpace(req.BillingInterval))
+	if interval == "" {
+		interval = BillingIntervalMonthly
+	}
+
+	now := billingNow()
+	pb, _ := GetActivePriceBookTx(db, now)
+	sub, _ := EnsureTenantSubscriptionTx(db, tenantID)
 
 	var amountKES int
 	var desc string
 	var channels []string
 	var planCode string
+	var priceVersionID uint
+	var extraDoctors int
+	var extraMonths int
 
 	provider := getPaystackProvider()
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
@@ -97,12 +110,17 @@ func initiatePaystackCheckoutHandler(c *fiber.Ctx) error {
 
 	switch kind {
 	case PaymentKindPack:
-		pack, okPack := FindCreditPack(item)
+		pack, okPack := FindPackInPriceBook(pb.Data, item)
 		if !okPack {
 			return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "invalid credit pack item")
 		}
+		packName := pack.Name
+		if packName == "" {
+			packName = pack.Key
+		}
 		amountKES = pack.PriceKES
-		desc = pack.Name
+		desc = packName
+		priceVersionID = pb.ID
 		switch channel {
 		case "card":
 			channels = []string{"card"}
@@ -118,24 +136,84 @@ func initiatePaystackCheckoutHandler(c *fiber.Ctx) error {
 		}
 
 	case PaymentKindPlan:
-		plan, okPlan := FindBillingPlan(item)
-		if !okPlan || plan.ManualOnly {
+		if interval != BillingIntervalMonthly && interval != BillingIntervalAnnual {
+			return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "billing_interval must be 'monthly' or 'annual'")
+		}
+		plan, okPlan := FindPlanInPriceBook(pb.Data, item)
+		if !okPlan {
 			return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "invalid or manual-only billing plan")
 		}
 		if channel == "mobile_money" {
 			return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "recurring M-Pesa plans use the M-Pesa Daraja flow; Paystack plans are card-only")
 		}
-		amountKES = plan.PriceKES
-		desc = plan.Name + " Plan"
+		priceVersionID = pb.ID
+		if strings.EqualFold(sub.Plan, plan.Key) && sub.PriceVersionID > 0 && sub.SnapshotMonthlyKES > 0 && sub.Status != SubStatusTrialing {
+			pendingDue := sub.PendingPriceVersionID != nil && sub.PendingPriceEffectiveAt != nil && !now.Before(*sub.PendingPriceEffectiveAt)
+			if !pendingDue {
+				plan, priceVersionID, _ = EffectivePlanSnapshot(db, sub, now)
+			}
+		}
+		if interval == BillingIntervalAnnual &&
+			strings.EqualFold(sub.Plan, plan.Key) &&
+			sub.Status == SubStatusActive &&
+			strings.EqualFold(sub.BillingInterval, BillingIntervalMonthly) &&
+			!sub.PeriodEnd.IsZero() &&
+			sub.PeriodEnd.Sub(now) > 3*24*time.Hour {
+			return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "monthly plans can only switch to annual at renewal or within 3 days before renewal")
+		}
+
+		planName := plan.Name
+		if planName == "" {
+			planName = strings.Title(plan.Key)
+		}
+		if interval == BillingIntervalAnnual {
+			amountKES = plan.AnnualKES
+			desc = planName + " Annual Plan"
+		} else {
+			amountKES = plan.MonthlyKES
+			activeDocs := CountActiveDoctorsTx(db, tenantID)
+			if plan.IncludedDoctors > 0 && activeDocs > plan.IncludedDoctors && plan.ExtraDoctorKES != nil {
+				extraDoctors = activeDocs - plan.IncludedDoctors
+				amountKES += extraDoctors * (*plan.ExtraDoctorKES)
+			}
+			desc = planName + " Plan"
+		}
 		channels = []string{"card"}
 		var pErr error
-		planCode, pErr = provider.EnsurePlan(ctx, plan)
+		planCode, pErr = provider.EnsurePlanWithInterval(ctx, plan, interval)
 		if pErr != nil {
 			return sendError(c, fiber.StatusBadGateway, ErrCodeExternalError, fmt.Sprintf("Failed to prepare Paystack plan: %v", pErr))
 		}
 
+	case PaymentKindExtraDoctor:
+		if strings.ToLower(strings.TrimSpace(sub.Plan)) == "" || sub.Plan == "free" || sub.Plan == "group" {
+			return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "active paid plan required for extra doctor checkout")
+		}
+		effPlan, verID, _ := EffectivePlanSnapshot(db, sub, now)
+		if effPlan.ExtraDoctorKES == nil || *effPlan.ExtraDoctorKES <= 0 {
+			return sendError(c, fiber.StatusForbidden, ErrCodeUpgradeRequired, "Your current plan does not support extra doctors; upgrade to Growth.")
+		}
+		qty := req.ExtraDoctors
+		if qty <= 0 {
+			qty = 1
+		}
+		termEnd := sub.PeriodEnd
+		if sub.AnnualPeriodEnd != nil {
+			termEnd = *sub.AnnualPeriodEnd
+		} else if sub.PaidUntil != nil {
+			termEnd = *sub.PaidUntil
+		}
+		months := WholeMonthsRemaining(termEnd, now)
+		extraDoctors = qty
+		extraMonths = months
+		amountKES = (*effPlan.ExtraDoctorKES) * qty * months
+		priceVersionID = verID
+		item = "extra_doctor"
+		desc = fmt.Sprintf("Extra doctor (%d mo)", months)
+		channels = []string{"card"}
+
 	default:
-		return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "kind must be 'pack' or 'plan'")
+		return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "kind must be 'pack', 'plan', or 'extra_doctor'")
 	}
 
 	var tenant Tenant
@@ -162,13 +240,17 @@ func initiatePaystackCheckoutHandler(c *fiber.Ctx) error {
 
 	ref := generatePaystackReference(tenantID)
 	payment := Payment{
-		TenantID:    tenantID,
-		Provider:    PaymentProviderPaystack,
-		Kind:        kind,
-		Item:        item,
-		AmountKES:   amountKES,
-		Status:      PaymentStatusPending,
-		ProviderRef: ref,
+		TenantID:        tenantID,
+		Provider:        PaymentProviderPaystack,
+		Kind:            kind,
+		Item:            item,
+		BillingInterval: interval,
+		PriceVersionID:  priceVersionID,
+		ExtraDoctors:    extraDoctors,
+		ExtraMonths:     extraMonths,
+		AmountKES:       amountKES,
+		Status:          PaymentStatusPending,
+		ProviderRef:     ref,
 	}
 	if err := db.Create(&payment).Error; err != nil {
 		return sendError(c, fiber.StatusInternalServerError, ErrCodeServerError, "failed to create pending payment")
@@ -266,7 +348,7 @@ func reconcilePaystackCharge(paymentID uint, reference, actor, ip string) error 
 		return nil
 	}
 
-	expectedKES, okPrice := lookupCatalogPriceKES(payment.Kind, payment.Item)
+	expectedKES, okPrice := lookupExpectedPaymentAmountKES(&payment)
 	if !okPrice {
 		expectedKES = payment.AmountKES
 	}
@@ -522,8 +604,13 @@ func handlePaystackRenewalCharge(ref string, env *paystackWebhookEnvelope, event
 		return nil
 	}
 
-	plan, okPlan := FindBillingPlan(sub.Plan)
-	if !okPlan || plan.ManualOnly {
+	effPlan, _, _ := EffectivePlanSnapshot(db, *sub, nowUTC)
+	expectedKES := effPlan.MonthlyKES
+	interval := strings.ToLower(strings.TrimSpace(sub.BillingInterval))
+	if interval == BillingIntervalAnnual {
+		expectedKES = effPlan.AnnualKES
+	}
+	if expectedKES <= 0 {
 		return nil
 	}
 
@@ -540,16 +627,17 @@ func handlePaystackRenewalCharge(ref string, env *paystackWebhookEnvelope, event
 		return nil
 	}
 
-	if strings.ToUpper(strings.TrimSpace(vRes.Currency)) != "KES" || !vRes.HasAmount || vRes.AmountKES != plan.PriceKES {
+	if strings.ToUpper(strings.TrimSpace(vRes.Currency)) != "KES" || !vRes.HasAmount || vRes.AmountKES != expectedKES {
 		pMismatch := Payment{
-			TenantID:    sub.TenantID,
-			Provider:    PaymentProviderPaystack,
-			Kind:        PaymentKindPlan,
-			Item:        plan.ID,
-			AmountKES:   vRes.AmountKES,
-			Status:      PaymentStatusAmountMismatch,
-			ProviderRef: ref,
-			ResultDesc:  fmt.Sprintf("Renewal mismatch: expected KES %d, got %s %d", plan.PriceKES, vRes.Currency, vRes.AmountKES),
+			TenantID:        sub.TenantID,
+			Provider:        PaymentProviderPaystack,
+			Kind:            PaymentKindPlan,
+			Item:            effPlan.Key,
+			BillingInterval: interval,
+			AmountKES:       vRes.AmountKES,
+			Status:          PaymentStatusAmountMismatch,
+			ProviderRef:     ref,
+			ResultDesc:      fmt.Sprintf("Renewal mismatch: expected KES %d, got %s %d", expectedKES, vRes.Currency, vRes.AmountKES),
 		}
 		_ = db.Create(&pMismatch).Error
 		recordAuditLog(0, "paystack_webhook", sub.TenantID, "amount_mismatch", "payment", pMismatch.ID, ip)
@@ -576,13 +664,15 @@ func handlePaystackRenewalCharge(ref string, env *paystackWebhookEnvelope, event
 		}
 
 		p := Payment{
-			TenantID:    sub.TenantID,
-			Provider:    PaymentProviderPaystack,
-			Kind:        PaymentKindPlan,
-			Item:        plan.ID,
-			AmountKES:   plan.PriceKES,
-			Status:      PaymentStatusPending,
-			ProviderRef: ref,
+			TenantID:        sub.TenantID,
+			Provider:        PaymentProviderPaystack,
+			Kind:            PaymentKindPlan,
+			Item:            effPlan.Key,
+			BillingInterval: interval,
+			PriceVersionID:  sub.PriceVersionID,
+			AmountKES:       expectedKES,
+			Status:          PaymentStatusPending,
+			ProviderRef:     ref,
 		}
 		if err := tx.Create(&p).Error; err != nil {
 			return err
@@ -680,6 +770,13 @@ func cancelTenantSubscriptionHandler(c *fiber.Ctx) error {
 	actorID, actorRole := getActorInfo(c)
 	recordAuditLog(actorID, actorRole, tenantID, "cancel", "subscription", sub.ID, c.IP())
 
+	if strings.EqualFold(sub.BillingInterval, BillingIntervalAnnual) {
+		return c.JSON(fiber.Map{
+			"status":  SubStatusCancelled,
+			"plan":    sub.Plan,
+			"message": "Annual subscription cancelled; no mid-year refund is issued automatically (contact support/platform admin for adjustments). Remaining credit balance remains usable until expiry.",
+		})
+	}
 	return c.JSON(fiber.Map{
 		"status":  SubStatusCancelled,
 		"plan":    sub.Plan,

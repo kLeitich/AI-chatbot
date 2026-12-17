@@ -20,6 +20,7 @@ func setupBillingTestApp(t *testing.T) (*fiber.App, uint, string, string, string
 	t.Helper()
 	t.Setenv("APP_ENV", "development")
 	t.Setenv("BILLING_ENABLED", "true")
+	t.Setenv("JWT_SECRET", "test-billing-jwt-secret-key-1234567890")
 	setupTestDB(t)
 
 	var tenant Tenant
@@ -68,6 +69,8 @@ func setupBillingTestApp(t *testing.T) (*fiber.App, uint, string, string, string
 	billing.Get("/catalog", requirePermission(PermBillingView), getBillingCatalogHandler)
 	billing.Get("/payments", requirePermission(PermBillingView), listTenantPaymentsHandler)
 	billing.Get("/invoices", requirePermission(PermBillingView), listTenantInvoicesHandler)
+	billing.Post("/interval", requirePermission(PermBillingManage), switchBillingIntervalHandler)
+	billing.Post("/price-notice/dismiss", requirePermission(PermBillingView), dismissPriceChangeNoticeHandler)
 
 	return app, tenant.ID, tenant.Slug, adminTok, platTok
 }
@@ -109,7 +112,7 @@ func TestBillingCatalogueIntegrityAndVATMath(t *testing.T) {
 		}
 	}
 
-	if SignupGrantCredits != 5 || BookingGraceLimit != 10 {
+	if SignupGrantCredits != 10 || BookingGraceLimit != 10 {
 		t.Fatalf("unexpected signup/grace constants: signup=%d grace=%d", SignupGrantCredits, BookingGraceLimit)
 	}
 

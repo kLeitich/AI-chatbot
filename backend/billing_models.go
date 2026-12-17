@@ -27,8 +27,16 @@ const (
 	PaymentProviderDaraja   = "mpesa_daraja"
 	PaymentProviderPaystack = "paystack"
 
-	PaymentKindPack = "pack"
-	PaymentKindPlan = "plan"
+	PaymentKindPack        = "pack"
+	PaymentKindPlan        = "plan"
+	PaymentKindExtraDoctor = "extra_doctor"
+
+	BillingIntervalMonthly = "monthly"
+	BillingIntervalAnnual  = "annual"
+
+	PriceBookStatusActive    = "active"
+	PriceBookStatusScheduled = "scheduled"
+	PriceBookStatusArchived  = "archived"
 
 	PaymentStatusPending        = "pending"
 	PaymentStatusSucceeded      = "succeeded"
@@ -39,25 +47,100 @@ const (
 )
 
 type Subscription struct {
-	ID              uint       `gorm:"primaryKey" json:"id"`
-	TenantID        uint       `gorm:"uniqueIndex;not null" json:"tenant_id"`
-	Plan            string     `gorm:"size:50;default:'free'" json:"plan"`
-	Status          string     `gorm:"size:30;default:'active';not null" json:"status"`
-	PeriodStart          time.Time  `json:"period_start"`
-	PeriodEnd            time.Time  `json:"period_end"`
-	TrialEndsAt          *time.Time `json:"trial_ends_at,omitempty"`
-	PaidUntil            *time.Time `json:"paid_until,omitempty"`
-	GraceDebt            int        `gorm:"default:0" json:"grace_debt"`
-	PastDueSince         *time.Time `json:"past_due_since,omitempty"`
-	RenewalAttempts      int        `gorm:"default:0" json:"renewal_attempts"`
-	LastRenewalAttemptAt *time.Time `json:"last_renewal_attempt_at,omitempty"`
-	RatibaActive         bool       `gorm:"default:false" json:"ratiba_active"`
-	Provider             string     `gorm:"size:30" json:"provider,omitempty"`
-	ProviderRef          string     `gorm:"size:120" json:"provider_ref,omitempty"`
-	EmailToken           string     `gorm:"size:120" json:"-"`
-	CustomerCode         string     `gorm:"size:120" json:"customer_code,omitempty"`
-	CreatedAt            time.Time  `json:"created_at"`
-	UpdatedAt            time.Time  `json:"updated_at"`
+	ID                       uint       `gorm:"primaryKey" json:"id"`
+	TenantID                 uint       `gorm:"uniqueIndex;not null" json:"tenant_id"`
+	Plan                     string     `gorm:"size:50;default:'free'" json:"plan"`
+	Status                   string     `gorm:"size:30;default:'active';not null" json:"status"`
+	BillingInterval          string     `gorm:"size:20;default:'monthly';not null" json:"billing_interval"`
+	PendingBillingInterval   string     `gorm:"size:20" json:"pending_billing_interval,omitempty"`
+	PeriodStart              time.Time  `json:"period_start"`
+	PeriodEnd                time.Time  `json:"period_end"`
+	AnnualPeriodEnd          *time.Time `json:"annual_period_end,omitempty"`
+	TrialStartedAt           *time.Time `json:"trial_started_at,omitempty"`
+	TrialEndsAt              *time.Time `json:"trial_ends_at,omitempty"`
+	TrialFlagReason          string     `gorm:"size:255" json:"trial_flag_reason,omitempty"`
+	TrialFlagReviewed        bool       `gorm:"default:false" json:"trial_flag_reviewed"`
+	PaidUntil                *time.Time `json:"paid_until,omitempty"`
+	GraceDebt                int        `gorm:"default:0" json:"grace_debt"`
+	PastDueSince             *time.Time `json:"past_due_since,omitempty"`
+	RenewalAttempts          int        `gorm:"default:0" json:"renewal_attempts"`
+	LastRenewalAttemptAt     *time.Time `json:"last_renewal_attempt_at,omitempty"`
+	NextRenewalAttemptAt     *time.Time `json:"next_renewal_attempt_at,omitempty"`
+	RatibaActive             bool       `gorm:"default:false" json:"ratiba_active"`
+	RatibaRef                string     `gorm:"size:120" json:"ratiba_ref,omitempty"`
+	RatibaInterval           string     `gorm:"size:20" json:"ratiba_interval,omitempty"`
+	Provider                 string     `gorm:"size:30" json:"provider,omitempty"`
+	ProviderRef              string     `gorm:"size:120" json:"provider_ref,omitempty"`
+	EmailToken               string     `gorm:"size:120" json:"-"`
+	CustomerCode             string     `gorm:"size:120" json:"customer_code,omitempty"`
+	PriceVersionID           uint       `gorm:"default:1" json:"price_version_id"`
+	SnapshotMonthlyKES       int        `gorm:"default:0" json:"snapshot_monthly_kes"`
+	SnapshotAnnualKES        int        `gorm:"default:0" json:"snapshot_annual_kes"`
+	SnapshotCreditsPerMonth  int        `gorm:"default:0" json:"snapshot_credits_per_month"`
+	SnapshotIncludedDoctors  int        `gorm:"default:0" json:"snapshot_included_doctors"`
+	SnapshotExtraDoctorKES   *int       `json:"snapshot_extra_doctor_kes,omitempty"`
+	SnapshotAppliedFrom      *time.Time `json:"snapshot_applied_from,omitempty"`
+	PendingPriceVersionID    *uint      `json:"pending_price_version_id,omitempty"`
+	PendingPriceEffectiveAt  *time.Time `json:"pending_price_effective_at,omitempty"`
+	PendingPriceNoticeSeen   bool       `gorm:"default:false" json:"pending_price_notice_seen"`
+	LastExtraDoctorsBilled   int        `gorm:"default:0" json:"last_extra_doctors_billed"`
+	AnnualReminderDaysSent   string     `gorm:"size:100" json:"-"`
+	CreatedAt                time.Time  `json:"created_at"`
+	UpdatedAt                time.Time  `json:"updated_at"`
+}
+
+type PriceBookPlan struct {
+	Key             string `json:"key"`
+	Name            string `json:"name,omitempty"`
+	MonthlyKES      int    `json:"monthly_kes"`
+	AnnualKES       int    `json:"annual_kes"`
+	CreditsPerMonth int    `json:"credits_per_month"`
+	IncludedDoctors int    `json:"included_doctors"`
+	ExtraDoctorKES  *int   `json:"extra_doctor_kes"`
+}
+
+type PriceBookPack struct {
+	Key      string `json:"key"`
+	Name     string `json:"name,omitempty"`
+	Credits  int    `json:"credits"`
+	PriceKES int    `json:"price_kes"`
+}
+
+type PriceBookTrial struct {
+	Days        int `json:"days"`
+	Credits     int `json:"credits"`
+	MaxWaitDays int `json:"max_wait_days"`
+}
+
+type PriceBookData struct {
+	Plans            []PriceBookPlan `json:"plans"`
+	Packs            []PriceBookPack `json:"packs"`
+	Trial            PriceBookTrial  `json:"trial"`
+	GraceCredits     int             `json:"grace_credits"`
+	AnnualMonthsFree int             `json:"annual_months_free"`
+}
+
+type PriceBookVersion struct {
+	ID              uint          `gorm:"primaryKey" json:"id"`
+	EffectiveFrom   time.Time     `gorm:"index;not null" json:"effective_from"`
+	Status          string        `gorm:"index;size:20;not null;default:'active'" json:"status"`
+	CreatedBy       uint          `gorm:"not null" json:"created_by"`
+	Note            string        `gorm:"size:500" json:"note"`
+	ApplyToExisting bool          `gorm:"default:false" json:"apply_to_existing"`
+	DataJSON        string        `gorm:"type:text;not null" json:"-"`
+	Data            PriceBookData `gorm:"-" json:"data"`
+	CreatedAt       time.Time     `json:"created_at"`
+	UpdatedAt       time.Time     `json:"updated_at"`
+}
+
+// BillingMetricEvent records conversion / limit-hit / upgrade funnel events with zero PII.
+type BillingMetricEvent struct {
+	ID        uint      `gorm:"primaryKey" json:"id"`
+	TenantID  uint      `gorm:"index;not null" json:"tenant_id"`
+	EventType string    `gorm:"index;size:50;not null" json:"event_type"`
+	Plan      string    `gorm:"size:50" json:"plan,omitempty"`
+	Detail    string    `gorm:"size:120" json:"detail,omitempty"`
+	CreatedAt time.Time `gorm:"index" json:"created_at"`
 }
 
 // ProviderPlan caches idempotent external billing plan mappings (e.g., Paystack plan_code) created from BillingPlanCatalog.
@@ -97,18 +180,24 @@ type CreditLedger struct {
 }
 
 type Payment struct {
-	ID            uint      `gorm:"primaryKey" json:"id"`
-	TenantID      uint      `gorm:"index;not null" json:"tenant_id"`
-	Provider      string    `gorm:"size:30;not null" json:"provider"`
-	Kind          string    `gorm:"size:20;not null" json:"kind"`
-	Item          string    `gorm:"size:50;not null" json:"item"`
-	AmountKES     int       `gorm:"not null" json:"amount_kes"`
+	ID              uint      `gorm:"primaryKey" json:"id"`
+	TenantID        uint      `gorm:"index;not null" json:"tenant_id"`
+	Provider        string    `gorm:"size:30;not null" json:"provider"`
+	Kind            string    `gorm:"size:20;not null" json:"kind"`
+	Item            string    `gorm:"size:50;not null" json:"item"`
+	BillingInterval string    `gorm:"size:20;default:'monthly'" json:"billing_interval,omitempty"`
+	PriceVersionID  uint      `gorm:"default:0" json:"price_version_id,omitempty"`
+	ExtraDoctors    int       `gorm:"default:0" json:"extra_doctors,omitempty"`
+	ExtraMonths     int       `gorm:"default:0" json:"extra_months,omitempty"`
+	MetaNote        string    `gorm:"size:255" json:"meta_note,omitempty"`
+	AmountKES       int       `gorm:"not null" json:"amount_kes"`
 	Status        string    `gorm:"size:30;not null;default:'pending'" json:"status"`
 	ProviderRef   string    `gorm:"index;size:120" json:"provider_ref,omitempty"`
 	ReceiptNumber *string   `gorm:"uniqueIndex;size:120" json:"receipt_number,omitempty"`
-	ResultCode    string    `gorm:"size:50" json:"result_code,omitempty"`
-	ResultDesc    string    `gorm:"size:255" json:"result_desc,omitempty"`
-	MaskedPhone   string    `gorm:"size:30" json:"masked_phone,omitempty"`
+	ResultCode            string  `gorm:"size:50" json:"result_code,omitempty"`
+	ResultDesc            string  `gorm:"size:255" json:"result_desc,omitempty"`
+	MaskedPhone           string  `gorm:"size:30" json:"masked_phone,omitempty"`
+	RenewalIdempotencyKey *string `gorm:"uniqueIndex;size:120" json:"renewal_idempotency_key,omitempty"`
 	CreatedAt     time.Time `json:"created_at"`
 	UpdatedAt     time.Time `json:"updated_at"`
 }

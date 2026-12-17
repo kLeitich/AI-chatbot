@@ -21,6 +21,7 @@ func setupDarajaTestEnv(t *testing.T, serverURL string) (*fiber.App, uint, strin
 	t.Helper()
 	t.Setenv("APP_ENV", "development")
 	t.Setenv("BILLING_ENABLED", "true")
+	t.Setenv("JWT_SECRET", "test-daraja-jwt-secret-key-1234567890")
 	t.Setenv("DARAJA_ENABLED", "true")
 	t.Setenv("DARAJA_ENV", "sandbox")
 	t.Setenv("DARAJA_BASE_URL", serverURL)
@@ -67,6 +68,7 @@ func setupDarajaTestEnv(t *testing.T, serverURL string) (*fiber.App, uint, strin
 	app := fiber.New(fiber.Config{ErrorHandler: customErrorHandler})
 	registerPlatformRoutes(app)
 	app.Post("/webhooks/payments/express/:token", darajaSTKCallbackHandler)
+	app.Post("/webhooks/payments/ratiba/:token", darajaRatibaCallbackHandler)
 	app.Post("/webhooks/payments/c2b/validation/:token", darajaC2BValidationHandler)
 	app.Post("/webhooks/payments/c2b/confirmation/:token", darajaC2BConfirmationHandler)
 	app.Post("/webhooks/mpesa/stk/:token", darajaSTKCallbackHandler)
@@ -627,11 +629,18 @@ func TestDarajaRatibaFallbackAndSTKRenewalAttempts(t *testing.T) {
 		t.Fatalf("expected stk_renewal fallback, got %+v", ratOut)
 	}
 
-	// Simulate 4 renewal passes on distinct calendar days; max 3 STK attempts should be created
+	// Simulate renewal passes on daytime EAT (10:00 Nairobi) at due date (+0), +1d, +3d, +5d; max 3 STK attempts should be created
+	loc := getAppLocation()
+	baseDay := time.Date(2026, 6, 15, 10, 0, 0, 0, loc).UTC()
+	db.Model(&Subscription{}).Where("tenant_id = ?", tenantID).Updates(map[string]interface{}{
+		"period_start": baseDay.AddDate(0, -1, 0),
+		"period_end":   baseDay,
+		"paid_until":   baseDay,
+	})
 	provider := getDarajaProvider()
-	for i := 0; i < 4; i++ {
-		if err := RunDarajaSubscriptionRenewals(now.Add(time.Duration(i*25)*time.Hour), provider); err != nil {
-			t.Fatalf("renewal pass %d failed: %v", i, err)
+	for _, offsetDays := range []int{0, 1, 3, 5} {
+		if err := RunDarajaSubscriptionRenewals(baseDay.AddDate(0, 0, offsetDays), provider); err != nil {
+			t.Fatalf("renewal pass +%dd failed: %v", offsetDays, err)
 		}
 	}
 	var attempts int64

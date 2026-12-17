@@ -725,17 +725,19 @@ func deleteAppointment(c *fiber.Ctx) error {
 }
 
 type createDoctorRequest struct {
-	Name             string  `json:"name"`
-	Specialty        string  `json:"specialty"`
-	Bio              string  `json:"bio"`
-	WorkDays         string  `json:"work_days"`
-	WorkStart        string  `json:"work_start"`
-	WorkEnd          string  `json:"work_end"`
-	SlotMinutes      int     `json:"slot_minutes"`
-	ConsultationFee  float64 `json:"consultation_fee"`
-	BranchID         *uint   `json:"branch_id"`
-	BranchName       string  `json:"branch_name"`
-	GoogleCalendarID string  `json:"google_calendar_id"`
+	Name               string  `json:"name"`
+	Specialty          string  `json:"specialty"`
+	Bio                string  `json:"bio"`
+	WorkDays           string  `json:"work_days"`
+	WorkStart          string  `json:"work_start"`
+	WorkEnd            string  `json:"work_end"`
+	SlotMinutes        int     `json:"slot_minutes"`
+	ConsultationFee    float64 `json:"consultation_fee"`
+	BranchID           *uint   `json:"branch_id"`
+	BranchName         string  `json:"branch_name"`
+	GoogleCalendarID   string  `json:"google_calendar_id"`
+	ConfirmExtraDoctor bool    `json:"confirm_extra_doctor"`
+	ExtraPaymentID     uint    `json:"extra_payment_id"`
 }
 
 type createReasonRequest struct {
@@ -771,18 +773,20 @@ func listDoctors(c *fiber.Ctx) error {
 }
 
 type patchDoctorRequest struct {
-	Name             *string  `json:"name"`
-	Specialty        *string  `json:"specialty"`
-	Bio              *string  `json:"bio"`
-	WorkDays         *string  `json:"work_days"`
-	WorkStart        *string  `json:"work_start"`
-	WorkEnd          *string  `json:"work_end"`
-	SlotMinutes      *int     `json:"slot_minutes"`
-	Active           *bool    `json:"active"`
-	ConsultationFee  *float64 `json:"consultation_fee"`
-	BranchID         *uint    `json:"branch_id"`
-	BranchName       *string  `json:"branch_name"`
-	GoogleCalendarID *string  `json:"google_calendar_id"`
+	Name               *string  `json:"name"`
+	Specialty          *string  `json:"specialty"`
+	Bio                *string  `json:"bio"`
+	WorkDays           *string  `json:"work_days"`
+	WorkStart          *string  `json:"work_start"`
+	WorkEnd            *string  `json:"work_end"`
+	SlotMinutes        *int     `json:"slot_minutes"`
+	Active             *bool    `json:"active"`
+	ConsultationFee    *float64 `json:"consultation_fee"`
+	BranchID           *uint    `json:"branch_id"`
+	BranchName         *string  `json:"branch_name"`
+	GoogleCalendarID   *string  `json:"google_calendar_id"`
+	ConfirmExtraDoctor bool     `json:"confirm_extra_doctor"`
+	ExtraPaymentID     uint     `json:"extra_payment_id"`
 }
 
 type patchReasonRequest struct {
@@ -878,8 +882,27 @@ func patchDoctor(c *fiber.Ctx) error {
 		doc.SlotMinutes = *req.SlotMinutes
 	}
 
+	prevActive := doc.Active
 	if req.Active != nil {
 		doc.Active = *req.Active
+	}
+
+	if !prevActive && doc.Active {
+		chk, cErr := CheckExtraDoctorAdditionTx(db, tenantID, req.ConfirmExtraDoctor, req.ExtraPaymentID, billingNow())
+		if cErr != nil {
+			return sendError(c, fiber.StatusInternalServerError, ErrCodeServerError, "failed to verify plan doctor limit")
+		}
+		if !chk.Allowed {
+			status := fiber.StatusConflict
+			if chk.Code == ErrCodeUpgradeRequired {
+				status = fiber.StatusForbidden
+			}
+			return c.Status(status).JSON(fiber.Map{
+				"code":         chk.Code,
+				"message":      chk.Message,
+				"extra_doctor": chk,
+			})
+		}
 	}
 
 	if req.ConsultationFee != nil && *req.ConsultationFee >= 0 {
@@ -902,6 +925,10 @@ func patchDoctor(c *fiber.Ctx) error {
 
 	if err := db.Save(&doc).Error; err != nil {
 		return sendError(c, fiber.StatusInternalServerError, ErrCodeServerError, "failed to update doctor")
+	}
+
+	if doc.Active {
+		_, _ = MaybeActivateTenantTrialTx(db, tenantID, billingNow(), false)
 	}
 
 	return c.JSON(doc)
@@ -974,9 +1001,26 @@ func createDoctor(c *fiber.Ctx) error {
 		GoogleCalendarID: strings.TrimSpace(req.GoogleCalendarID),
 	}
 
+	chk, cErr := CheckExtraDoctorAdditionTx(db, tenantID, req.ConfirmExtraDoctor, req.ExtraPaymentID, billingNow())
+	if cErr != nil {
+		return sendError(c, fiber.StatusInternalServerError, ErrCodeServerError, "failed to verify plan doctor limit")
+	}
+	if !chk.Allowed {
+		status := fiber.StatusConflict
+		if chk.Code == ErrCodeUpgradeRequired {
+			status = fiber.StatusForbidden
+		}
+		return c.Status(status).JSON(fiber.Map{
+			"code":         chk.Code,
+			"message":      chk.Message,
+			"extra_doctor": chk,
+		})
+	}
+
 	if err := db.Create(&doctor).Error; err != nil {
 		return sendError(c, fiber.StatusInternalServerError, ErrCodeServerError, "failed to create doctor")
 	}
+	_, _ = MaybeActivateTenantTrialTx(db, tenantID, billingNow(), false)
 	return c.Status(fiber.StatusCreated).JSON(doctor)
 }
 
@@ -1218,19 +1262,20 @@ type TenantSettingsRequest struct {
 	WhatsAppAccessToken   *string `json:"whatsapp_access_token"`
 
 	// Provider Profile & Omnichannel AI Preferences
-	ProviderType          *string `json:"provider_type"`
-	Description           *string `json:"description"`
-	LogoURL               *string `json:"logo_url"`
-	Address               *string `json:"address"`
-	Phone                 *string `json:"phone"`
-	WhatsAppNumber        *string `json:"whatsapp_number"`
-	BusinessHours         *string `json:"business_hours"`
-	CancellationPolicy    *string `json:"cancellation_policy"`
-	ReschedulingPolicy    *string `json:"rescheduling_policy"`
-	Timezone              *string `json:"timezone"`
-	AIReceptionistEnabled *bool   `json:"ai_receptionist_enabled"`
-	MarketplaceEnabled    *bool   `json:"marketplace_enabled"`
-	HandoffKeywords       *string `json:"handoff_keywords"`
+	ProviderType          *string  `json:"provider_type"`
+	Description           *string  `json:"description"`
+	LogoURL               *string  `json:"logo_url"`
+	Address               *string  `json:"address"`
+	Phone                 *string  `json:"phone"`
+	WhatsAppNumber        *string  `json:"whatsapp_number"`
+	BusinessHours         *string  `json:"business_hours"`
+	CancellationPolicy    *string  `json:"cancellation_policy"`
+	ReschedulingPolicy    *string  `json:"rescheduling_policy"`
+	Timezone              *string  `json:"timezone"`
+	AIReceptionistEnabled *bool    `json:"ai_receptionist_enabled"`
+	MarketplaceEnabled    *bool    `json:"marketplace_enabled"`
+	HandoffKeywords       *string  `json:"handoff_keywords"`
+	BaselineNoShowPercent *float64 `json:"baseline_no_show_percent"`
 }
 
 type TenantSettingsResponse struct {
@@ -1299,8 +1344,9 @@ type TenantSettingsResponse struct {
 	RebookCreditWaiverDays        int    `json:"rebook_credit_waiver_days"`
 	WhatsAppWABAID                string `json:"whatsapp_waba_id,omitempty"`
 	WhatsAppPhoneNumberID         string `json:"whatsapp_phone_number_id,omitempty"`
-	WhatsAppAccessTokenMasked     string `json:"whatsapp_access_token_masked,omitempty"`
-	WhatsAppAccessTokenConfigured bool   `json:"whatsapp_access_token_configured"`
+	WhatsAppAccessTokenMasked     string   `json:"whatsapp_access_token_masked,omitempty"`
+	WhatsAppAccessTokenConfigured bool     `json:"whatsapp_access_token_configured"`
+	BaselineNoShowPercent         *float64 `json:"baseline_no_show_percent,omitempty"`
 }
 
 type TenantPublicConfigResponse struct {
@@ -1545,6 +1591,7 @@ func buildTenantSettingsResponse(tenant Tenant) TenantSettingsResponse {
 		WhatsAppPhoneNumberID:         tenant.WhatsAppPhoneNumberID,
 		WhatsAppAccessTokenMasked:     maskSecretLast4(tenant.WhatsAppAccessToken),
 		WhatsAppAccessTokenConfigured: strings.TrimSpace(decryptSecretOrPlaintext(tenant.WhatsAppAccessToken)) != "",
+		BaselineNoShowPercent:         tenant.BaselineNoShowPercent,
 	}
 }
 
@@ -1784,6 +1831,13 @@ func updateTenantSettingsHandler(c *fiber.Ctx) error {
 	if req.HandoffKeywords != nil {
 		tenant.HandoffKeywords = strings.TrimSpace(*req.HandoffKeywords)
 	}
+	if req.BaselineNoShowPercent != nil {
+		if *req.BaselineNoShowPercent < 0 || *req.BaselineNoShowPercent > 100 {
+			return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "baseline_no_show_percent must be between 0 and 100")
+		}
+		v := *req.BaselineNoShowPercent
+		tenant.BaselineNoShowPercent = &v
+	}
 	if req.WhatsAppConsentMode != nil {
 		mode := strings.ToLower(strings.TrimSpace(*req.WhatsAppConsentMode))
 		if mode != "" && mode != "notice" && mode != "explicit" {
@@ -1859,6 +1913,9 @@ func updateTenantSettingsHandler(c *fiber.Ctx) error {
 
 	if err := db.Save(&tenant).Error; err != nil {
 		return sendError(c, fiber.StatusInternalServerError, ErrCodeServerError, "failed to update settings")
+	}
+	if tenant.BookingLinkEnabled {
+		_, _ = MaybeActivateTenantTrialTx(db, tenant.ID, billingNow(), false)
 	}
 
 	recordAuditLog(userID, role, tenant.ID, "update", "settings", tenant.ID, c.IP())
@@ -2072,8 +2129,9 @@ func buildOnboardingStatusPayload(tenant Tenant) fiber.Map {
 		"whatsapp_connected":   whatsappReady,
 		"subscription_plan":    sub.Plan,
 		"subscription_status":  sub.Status,
-		"trial_ends_at":        sub.TrialEndsAt,
-		"trial_days_remaining": trialDaysRemaining,
+		"trial_ends_at":            sub.TrialEndsAt,
+		"trial_days_remaining":     trialDaysRemaining,
+		"baseline_no_show_percent": tenant.BaselineNoShowPercent,
 		"checklist": fiber.Map{
 			"clinic_profile":       profileReady,
 			"has_doctor":           doctorCount > 0,
@@ -2127,6 +2185,9 @@ func updateClinicOnboardingHandler(c *fiber.Ctx) error {
 
 	if err := db.Save(&tenant).Error; err != nil {
 		return sendError(c, fiber.StatusInternalServerError, ErrCodeServerError, "failed to update onboarding state")
+	}
+	if tenant.BookingLinkEnabled {
+		_, _ = MaybeActivateTenantTrialTx(db, tenant.ID, billingNow(), false)
 	}
 
 	userID, _ := c.Locals("user_id").(uint)

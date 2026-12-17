@@ -21,8 +21,10 @@ const (
 	ErrCodeBookingDisabled  = "BOOKING_DISABLED"
 	ErrCodeNoCredits        = "NO_CREDITS"
 	ErrCodeTenantSuspended  = "TENANT_SUSPENDED"
-	ErrCodeBillingSuspended = "BILLING_SUSPENDED"
-	ErrCodeHasAppointments  = "HAS_APPOINTMENTS"
+	ErrCodeBillingSuspended   = "BILLING_SUSPENDED"
+	ErrCodeHasAppointments    = "HAS_APPOINTMENTS"
+	ErrCodeUpgradeRequired    = "UPGRADE_REQUIRED"
+	ErrCodeExtraDoctorConfirm = "EXTRA_DOCTOR_CONFIRM_REQUIRED"
 )
 
 // AppError is a structured error carrying an HTTP status code, message, and machine-readable error code

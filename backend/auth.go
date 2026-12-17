@@ -40,6 +40,23 @@ type companyRegisterRequest struct {
 	CompanyName   string `json:"company_name"`
 	AdminEmail    string `json:"admin_email"`
 	AdminPassword string `json:"admin_password"`
+	Phone         string `json:"phone,omitempty"`
+}
+
+func canonicalEmailKey(raw string) string {
+	email := strings.ToLower(strings.TrimSpace(raw))
+	parts := strings.SplitN(email, "@", 2)
+	if len(parts) != 2 {
+		return email
+	}
+	local, domain := parts[0], parts[1]
+	if plusIdx := strings.Index(local, "+"); plusIdx >= 0 {
+		local = local[:plusIdx]
+	}
+	if domain == "gmail.com" || domain == "googlemail.com" {
+		local = strings.ReplaceAll(local, ".", "")
+	}
+	return local + "@" + domain
 }
 
 type companyRegisterResponse struct {
@@ -408,9 +425,43 @@ func companyRegisterHandler(c *fiber.Ctx) error {
 		return fiber.NewError(fiber.StatusConflict, "company name already registered")
 	}
 
+	phoneTrim := strings.TrimSpace(req.Phone)
+	normPhone := phoneTrim
+	if norm, pErr := NormalizeKenyanPhone(phoneTrim); pErr == nil {
+		normPhone = norm
+	}
+
+	var flagReasons []string
+	// Check duplicate canonical email against existing users across other tenants
+	canonEmail := canonicalEmailKey(req.AdminEmail)
+	var existingUsers []User
+	_ = db.Select("email").Find(&existingUsers).Error
+	for _, eu := range existingUsers {
+		if canonicalEmailKey(eu.Email) == canonEmail {
+			flagReasons = append(flagReasons, "duplicate_email")
+			break
+		}
+	}
+	// Check duplicate phone against existing tenants
+	if normPhone != "" {
+		var existingTenants []Tenant
+		_ = db.Select("phone").Where("TRIM(phone) <> ''").Find(&existingTenants).Error
+		for _, et := range existingTenants {
+			etPhone := strings.TrimSpace(et.Phone)
+			if normET, pErr := NormalizeKenyanPhone(etPhone); pErr == nil {
+				etPhone = normET
+			}
+			if etPhone != "" && etPhone == normPhone {
+				flagReasons = append(flagReasons, "duplicate_phone")
+				break
+			}
+		}
+	}
+
 	tenant := Tenant{
 		Slug:                           tenantSlug,
 		Name:                           req.CompanyName,
+		Phone:                          normPhone,
 		BookingLinkEnabled:             true,
 		AllowedEmbedOrigins:            "[]",
 		OnboardingCompleted:            false,
@@ -447,7 +498,14 @@ func companyRegisterHandler(c *fiber.Ctx) error {
 		if err := assignUserPermissions(tx, adminUser.ID, AllPermissions); err != nil {
 			return err
 		}
-		return GrantSignupCreditsIfEnabledTx(tx, tenant.ID, "system:signup")
+		if err := GrantSignupCreditsIfEnabledTx(tx, tenant.ID, "system:signup"); err != nil {
+			return err
+		}
+		if len(flagReasons) > 0 {
+			_ = tx.Model(&Subscription{}).Where("tenant_id = ?", tenant.ID).
+				Update("trial_flag_reason", strings.Join(flagReasons, ",")).Error
+		}
+		return nil
 	}); err != nil {
 		return fiber.NewError(fiber.StatusConflict, "admin email already registered")
 	}

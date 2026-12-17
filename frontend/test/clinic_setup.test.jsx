@@ -175,6 +175,7 @@ describe('ClinicSetup Component', () => {
 
     renderWithAdmin(<ClinicSetup tenant="test-clinic" />)
 
+    await screen.findByDisplayValue('+254711223344')
     const nameInput = await screen.findByLabelText(/Clinic Name/i)
     fireEvent.change(nameInput, { target: { value: 'Westlands Heart Centre' } })
 

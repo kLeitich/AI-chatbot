@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"time"
@@ -86,9 +87,14 @@ func computeBillingWarningLadder(tenantID uint, sub *Subscription, lotRem int, e
 		})
 	}
 
-	if sub != nil && !sub.PeriodEnd.IsZero() {
+	if sub != nil && !sub.PeriodEnd.IsZero() && sub.Plan != "" && sub.Plan != "free" {
 		pe := sub.PeriodEnd
-		checkExpiry("period", "Subscription period", &pe)
+		if strings.EqualFold(sub.BillingInterval, BillingIntervalAnnual) && sub.AnnualPeriodEnd != nil {
+			ae := *sub.AnnualPeriodEnd
+			checkExpiry("period", "Annual subscription period", &ae)
+		} else {
+			checkExpiry("period", "Subscription period", &pe)
+		}
 	}
 	if sub != nil && sub.Status == SubStatusTrialing && sub.TrialEndsAt != nil {
 		checkExpiry("trial", "Free trial", sub.TrialEndsAt)
@@ -142,8 +148,11 @@ func requireBillingActiveWrite(c *fiber.Ctx) error {
 	return c.Next()
 }
 
-// getBillingCatalogHandler returns the single source of truth billing catalogue and enabled payment providers.
+// getBillingCatalogHandler returns the single source of truth billing catalogue from the active PriceBookVersion.
 func getBillingCatalogHandler(c *fiber.Ctx) error {
+	now := billingNow()
+	pb, _ := GetActivePriceBookTx(db, now)
+
 	daraja := isDarajaEnabled()
 	paystack := isPaystackEnabled()
 
@@ -158,12 +167,81 @@ func getBillingCatalogHandler(c *fiber.Ctx) error {
 		mpesaProvider = PaymentProviderPaystack
 	}
 
+	plansOut := make([]fiber.Map, 0, len(pb.Data.Plans)+1)
+	for _, pl := range pb.Data.Plans {
+		name := pl.Name
+		if strings.TrimSpace(name) == "" {
+			name = strings.Title(pl.Key)
+		}
+		plansOut = append(plansOut, fiber.Map{
+			"id":                pl.Key,
+			"key":               pl.Key,
+			"name":              name,
+			"monthly_credits":   pl.CreditsPerMonth,
+			"credits_per_month": pl.CreditsPerMonth,
+			"price_kes":         pl.MonthlyKES,
+			"monthly_kes":       pl.MonthlyKES,
+			"annual_kes":        pl.AnnualKES,
+			"included_doctors":  pl.IncludedDoctors,
+			"extra_doctor_kes":  pl.ExtraDoctorKES,
+			"manual_only":       false,
+		})
+	}
+	plansOut = append(plansOut, fiber.Map{
+		"id":                "group",
+		"key":               "group",
+		"name":              "Group",
+		"monthly_credits":   0,
+		"credits_per_month": 0,
+		"price_kes":         0,
+		"monthly_kes":       0,
+		"annual_kes":        0,
+		"included_doctors":  0,
+		"extra_doctor_kes":  nil,
+		"manual_only":       true,
+	})
+
+	packsOut := make([]fiber.Map, 0, len(pb.Data.Packs))
+	for _, pk := range pb.Data.Packs {
+		name := pk.Name
+		if strings.TrimSpace(name) == "" {
+			name = fmt.Sprintf("%d Credits Pack", pk.Credits)
+		}
+		packsOut = append(packsOut, fiber.Map{
+			"id":            pk.Key,
+			"key":           pk.Key,
+			"name":          name,
+			"credits":       pk.Credits,
+			"price_kes":     pk.PriceKES,
+			"expiry_months": PackExpiryMonths,
+		})
+	}
+
+	trialDays := pb.Data.Trial.Days
+	if trialDays <= 0 {
+		trialDays = TrialPeriodDays
+	}
+	trialCredits := pb.Data.Trial.Credits
+	if trialCredits <= 0 {
+		trialCredits = SignupGrantCredits
+	}
+	maxWait := pb.Data.Trial.MaxWaitDays
+	if maxWait <= 0 {
+		maxWait = TrialMaxWaitDays
+	}
+	graceLimit := pb.Data.GraceCredits
+	if graceLimit <= 0 {
+		graceLimit = BookingGraceLimit
+	}
+
 	return c.JSON(fiber.Map{
 		"billing_enabled":  isBillingEnabled(),
 		"vat_registered":   isVATRegistered(),
 		"vat_rate":         getVATRate(),
 		"daraja_enabled":   daraja,
 		"paystack_enabled": paystack,
+		"price_version_id": pb.ID,
+		"annual_months_free": pb.Data.AnnualMonthsFree,
 		"payment_options": fiber.Map{
 			"card":           paystack,
 			"mpesa":          daraja || paystack,
@@ -171,31 +249,47 @@ func getBillingCatalogHandler(c *fiber.Ctx) error {
 			"mpesa_provider": mpesaProvider,
 		},
 		"signup_grant": fiber.Map{
-			"credits":       SignupGrantCredits,
+			"credits":       trialCredits,
 			"expiry_months": SignupGrantExpiryMonths,
-			"trial_days":    TrialPeriodDays,
+			"trial_days":    trialDays,
+			"max_wait_days": maxWait,
 		},
-		"trial_days":             TrialPeriodDays,
-		"grace_limit":            BookingGraceLimit,
+		"trial":                  pb.Data.Trial,
+		"trial_days":             trialDays,
+		"grace_limit":            graceLimit,
 		"alert_percents":         AlertRemainingPercents,
 		"pack_expiry_alert_days": PackExpiryAlertDays,
 		"past_due_grace_days":    PastDueGraceDays,
-		"packs":                  CreditPackCatalog,
-		"plans":                  BillingPlanCatalog,
+		"packs":                  packsOut,
+		"plans":                  plansOut,
 	})
 }
 
-// getTenantBillingHandler returns current subscription, credit balance, lots, expiries, alerts, and usage ledger.
+// getTenantBillingHandler returns current subscription, credit balance, lots, expiries, alerts, doctors & price snapshot.
 func getTenantBillingHandler(c *fiber.Ctx) error {
 	tenantID, ok := c.Locals("tenant_id").(uint)
 	if !ok || tenantID == 0 {
 		return sendError(c, fiber.StatusUnauthorized, ErrCodeTokenExpired, "tenant not found in token")
 	}
 
-	now := time.Now().UTC()
+	now := billingNow()
 	lotRem, graceDebt, netBal, sub, err := ComputeTenantBalanceTx(db, tenantID, now)
 	if err != nil {
 		return sendError(c, fiber.StatusInternalServerError, ErrCodeServerError, "failed to compute billing balance")
+	}
+
+	pb, _ := GetActivePriceBookTx(db, now)
+	trialDays := pb.Data.Trial.Days
+	if trialDays <= 0 {
+		trialDays = TrialPeriodDays
+	}
+	trialCredits := pb.Data.Trial.Credits
+	if trialCredits <= 0 {
+		trialCredits = SignupGrantCredits
+	}
+	maxWait := pb.Data.Trial.MaxWaitDays
+	if maxWait <= 0 {
+		maxWait = TrialMaxWaitDays
 	}
 
 	var lots []CreditLot
@@ -241,34 +335,331 @@ func getTenantBillingHandler(c *fiber.Ctx) error {
 	}
 
 	warningLadder := computeBillingWarningLadder(tenantID, &sub, lotRem, earliestExpiry, now)
+	docSummary := ComputeExtraDoctorSummaryTx(db, tenantID, sub, now)
+	effPlan, snapVer, _ := EffectivePlanSnapshot(db, sub, now)
+
+	var priceChangeNotice string
+	if sub.PendingPriceVersionID != nil && sub.PendingPriceEffectiveAt != nil && !sub.PendingPriceNoticeSeen {
+		var pVer PriceBookVersion
+		if db.First(&pVer, *sub.PendingPriceVersionID).Error == nil {
+			hydratePriceBookVersion(&pVer)
+			if newPl, okPl := FindPlanInPriceBook(pVer.Data, sub.Plan); okPl {
+				priceChangeNotice = fmt.Sprintf(
+					"Upcoming pricing update: %s moves from KES %d/mo to KES %d/mo on your first renewal on or after %s.",
+					strings.Title(sub.Plan),
+					effPlan.MonthlyKES,
+					newPl.MonthlyKES,
+					sub.PendingPriceEffectiveAt.Format("2006-01-02"),
+				)
+			}
+		}
+	}
+
+	billingInterval := strings.ToLower(strings.TrimSpace(sub.BillingInterval))
+	if billingInterval == "" {
+		billingInterval = BillingIntervalMonthly
+	}
 
 	return c.JSON(fiber.Map{
-		"billing_enabled":      isBillingEnabled(),
-		"vat_registered":       isVATRegistered(),
-		"vat_rate":             getVATRate(),
-		"daraja_enabled":       isDarajaEnabled(),
-		"paystack_enabled":     isPaystackEnabled(),
-		"subscription":         sub,
-		"plan":                 sub.Plan,
-		"status":               sub.Status,
-		"is_suspended":         IsTenantDashboardReadOnly(tenantID),
-		"warning_ladder":       warningLadder,
-		"trial_ends_at":        sub.TrialEndsAt,
-		"trial_active":         trialActive,
-		"trial_expired":        trialExpired,
-		"trial_days_remaining": trialDaysRemaining,
-		"trial_days":           TrialPeriodDays,
-		"balance":              netBal,
-		"lot_remaining":    lotRem,
-		"grace_debt":       graceDebt,
-		"grace_limit":      BookingGraceLimit,
-		"grace_remaining":  graceRemaining,
-		"earliest_expiry":  earliestExpiry,
-		"lots":             lots,
-		"expiries":         expiringSoon,
-		"alerts":           alerts,
-		"ledger":           ledger,
-		"invoices_count":   invoiceCount,
+		"billing_enabled":            isBillingEnabled(),
+		"vat_registered":             isVATRegistered(),
+		"vat_rate":                   getVATRate(),
+		"daraja_enabled":             isDarajaEnabled(),
+		"paystack_enabled":           isPaystackEnabled(),
+		"subscription":               sub,
+		"plan":                       sub.Plan,
+		"status":                     sub.Status,
+		"billing_interval":           billingInterval,
+		"pending_billing_interval":   sub.PendingBillingInterval,
+		"annual_period_end":          sub.AnnualPeriodEnd,
+		"is_suspended":               IsTenantDashboardReadOnly(tenantID),
+		"warning_ladder":             warningLadder,
+		"trial_started":              sub.TrialStartedAt != nil,
+		"trial_started_at":           sub.TrialStartedAt,
+		"trial_ends_at":              sub.TrialEndsAt,
+		"trial_active":               trialActive,
+		"trial_expired":              trialExpired,
+		"trial_days_remaining":       trialDaysRemaining,
+		"trial_days":                 trialDays,
+		"trial_credits":              trialCredits,
+		"trial_max_wait_days":        maxWait,
+		"doctors":                    docSummary,
+		"price_version_id":           snapVer,
+		"price_snapshot":             effPlan,
+		"pending_price_effective_at": sub.PendingPriceEffectiveAt,
+		"price_change_notice":        priceChangeNotice,
+		"balance":                    netBal,
+		"lot_remaining":              lotRem,
+		"grace_debt":                 graceDebt,
+		"grace_limit":                BookingGraceLimit,
+		"grace_remaining":            graceRemaining,
+		"earliest_expiry":            earliestExpiry,
+		"lots":                       lots,
+		"expiries":                   expiringSoon,
+		"alerts":                     alerts,
+		"ledger":                     ledger,
+		"invoices_count":             invoiceCount,
+	})
+}
+
+type switchIntervalRequest struct {
+	BillingInterval string `json:"billing_interval"` // monthly | annual
+	When            string `json:"when,omitempty"`   // now | renewal | period_end
+}
+
+// POST /admin/billing/interval
+func switchBillingIntervalHandler(c *fiber.Ctx) error {
+	tenantID, ok := c.Locals("tenant_id").(uint)
+	if !ok || tenantID == 0 {
+		return sendError(c, fiber.StatusUnauthorized, ErrCodeTokenExpired, "tenant not found in token")
+	}
+	var req switchIntervalRequest
+	if err := c.BodyParser(&req); err != nil {
+		return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "invalid request body")
+	}
+	target := strings.ToLower(strings.TrimSpace(req.BillingInterval))
+	when := strings.ToLower(strings.TrimSpace(req.When))
+	if target != BillingIntervalMonthly && target != BillingIntervalAnnual {
+		return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "billing_interval must be 'monthly' or 'annual'")
+	}
+
+	now := billingNow()
+	sub, err := EnsureTenantSubscriptionTx(db, tenantID)
+	if err != nil {
+		return sendError(c, fiber.StatusInternalServerError, ErrCodeServerError, "failed to load subscription")
+	}
+	planKey := strings.ToLower(strings.TrimSpace(sub.Plan))
+	if planKey == "" || planKey == "free" || planKey == "group" {
+		return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "choose Starter, Growth, or Clinic plan at checkout to set billing interval")
+	}
+
+	curInterval := strings.ToLower(strings.TrimSpace(sub.BillingInterval))
+	if curInterval == "" {
+		curInterval = BillingIntervalMonthly
+	}
+	if curInterval == target {
+		_ = db.Model(&Subscription{}).Where("id = ?", sub.ID).Update("pending_billing_interval", "").Error
+		return c.JSON(fiber.Map{"billing_interval": curInterval, "pending_billing_interval": ""})
+	}
+
+	if curInterval == BillingIntervalAnnual && target == BillingIntervalMonthly {
+		if when == "now" && sub.AnnualPeriodEnd != nil && sub.AnnualPeriodEnd.After(now) {
+			return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "annual plans can only switch to monthly at period end (no mid-year refunds)")
+		}
+		if err := db.Model(&Subscription{}).Where("id = ?", sub.ID).Update("pending_billing_interval", BillingIntervalMonthly).Error; err != nil {
+			return sendError(c, fiber.StatusInternalServerError, ErrCodeServerError, "failed to schedule interval change")
+		}
+		return c.JSON(fiber.Map{
+			"billing_interval":         curInterval,
+			"pending_billing_interval": BillingIntervalMonthly,
+			"effective_at":             sub.AnnualPeriodEnd,
+			"message":                  "Scheduled switch to monthly at the end of your annual term.",
+		})
+	}
+
+	// Monthly -> Annual: immediate allowed only within 3 days before renewal (or past due / expired); otherwise scheduled for renewal
+	within3Days := sub.PeriodEnd.IsZero() || sub.PeriodEnd.Sub(now) <= 3*24*time.Hour
+	if when == "now" && !within3Days {
+		return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "monthly plans can only switch to annual at renewal or within 3 days before renewal")
+	}
+	if when == "now" && within3Days {
+		effPlan, _, _ := EffectivePlanSnapshot(db, sub, now)
+		return c.JSON(fiber.Map{
+			"billing_interval":   curInterval,
+			"eligible_now":       true,
+			"checkout_required":  true,
+			"amount_kes":         effPlan.AnnualKES,
+			"target_interval":    BillingIntervalAnnual,
+			"message":            "Proceed to checkout to activate annual billing.",
+		})
+	}
+	if err := db.Model(&Subscription{}).Where("id = ?", sub.ID).Update("pending_billing_interval", BillingIntervalAnnual).Error; err != nil {
+		return sendError(c, fiber.StatusInternalServerError, ErrCodeServerError, "failed to schedule annual switch")
+	}
+	return c.JSON(fiber.Map{
+		"billing_interval":         curInterval,
+		"pending_billing_interval": BillingIntervalAnnual,
+		"effective_at":             sub.PeriodEnd,
+		"message":                  "Scheduled switch to annual billing at next renewal.",
+	})
+}
+
+// POST /admin/billing/price-notice/dismiss
+func dismissPriceChangeNoticeHandler(c *fiber.Ctx) error {
+	tenantID, ok := c.Locals("tenant_id").(uint)
+	if !ok || tenantID == 0 {
+		return sendError(c, fiber.StatusUnauthorized, ErrCodeTokenExpired, "tenant not found in token")
+	}
+	_ = db.Model(&Subscription{}).Where("tenant_id = ?", tenantID).Update("pending_price_notice_seen", true).Error
+	return c.JSON(fiber.Map{"dismissed": true})
+}
+
+// POST /admin/billing/renew-now initiates an early/on-time renewal for the current subscription, preserving remaining days from current PeriodEnd.
+func renewNowHandler(c *fiber.Ctx) error {
+	if !isBillingEnabled() {
+		return sendError(c, fiber.StatusServiceUnavailable, ErrCodeExternalError, "Billing is disabled")
+	}
+	tenantID, ok := c.Locals("tenant_id").(uint)
+	if !ok || tenantID == 0 {
+		return sendError(c, fiber.StatusUnauthorized, ErrCodeTokenExpired, "tenant not found in token")
+	}
+	var req struct {
+		Provider string `json:"provider,omitempty"`
+		Phone    string `json:"phone,omitempty"`
+		Email    string `json:"email,omitempty"`
+	}
+	_ = c.BodyParser(&req)
+
+	now := billingNow()
+	sub, err := EnsureTenantSubscriptionTx(db, tenantID)
+	if err != nil {
+		return sendError(c, fiber.StatusInternalServerError, ErrCodeServerError, "failed to load subscription")
+	}
+	planKey := strings.ToLower(strings.TrimSpace(sub.Plan))
+	if planKey == "" || planKey == "free" || planKey == "group" {
+		return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "an active paid plan is required to renew")
+	}
+
+	effPlan, verID, _ := EffectivePlanSnapshot(db, sub, now)
+	interval := strings.ToLower(strings.TrimSpace(sub.BillingInterval))
+	if interval != BillingIntervalAnnual {
+		interval = BillingIntervalMonthly
+	}
+	amountKES := effPlan.MonthlyKES
+	extraDocs := 0
+	if interval == BillingIntervalAnnual {
+		amountKES = effPlan.AnnualKES
+	} else {
+		activeDocs := CountActiveDoctorsTx(db, tenantID)
+		if effPlan.IncludedDoctors > 0 && activeDocs > effPlan.IncludedDoctors && effPlan.ExtraDoctorKES != nil {
+			extraDocs = activeDocs - effPlan.IncludedDoctors
+			amountKES += extraDocs * (*effPlan.ExtraDoctorKES)
+		}
+	}
+
+	var tenant Tenant
+	if err := db.First(&tenant, tenantID).Error; err != nil {
+		return sendError(c, fiber.StatusNotFound, ErrCodeNotFound, "tenant not found")
+	}
+
+	chosen := strings.ToLower(strings.TrimSpace(req.Provider))
+	if chosen == "" {
+		if sub.Provider == PaymentProviderPaystack && isPaystackEnabled() {
+			chosen = PaymentProviderPaystack
+		} else if isDarajaEnabled() {
+			chosen = PaymentProviderDaraja
+		} else if isPaystackEnabled() {
+			chosen = PaymentProviderPaystack
+		}
+	}
+
+	extendsFrom := now
+	if interval == BillingIntervalAnnual && sub.AnnualPeriodEnd != nil && sub.AnnualPeriodEnd.After(now) {
+		extendsFrom = *sub.AnnualPeriodEnd
+	} else if !sub.PeriodEnd.IsZero() && sub.PeriodEnd.After(now) {
+		extendsFrom = sub.PeriodEnd
+	}
+
+	if chosen == PaymentProviderPaystack {
+		if !isPaystackEnabled() {
+			return sendError(c, fiber.StatusServiceUnavailable, ErrCodeExternalError, "Paystack payments are not enabled")
+		}
+		email := strings.TrimSpace(req.Email)
+		if email == "" {
+			email, _ = c.Locals("email").(string)
+		}
+		if email == "" {
+			email = fmt.Sprintf("billing+%s@booka.co.ke", tenant.Slug)
+		}
+		ref := generatePaystackReference(tenantID)
+		payment := Payment{
+			TenantID:        tenantID,
+			Provider:        PaymentProviderPaystack,
+			Kind:            PaymentKindPlan,
+			Item:            effPlan.Key,
+			BillingInterval: interval,
+			PriceVersionID:  verID,
+			ExtraDoctors:    extraDocs,
+			AmountKES:       amountKES,
+			Status:          PaymentStatusPending,
+			ProviderRef:     ref,
+		}
+		if err := db.Create(&payment).Error; err != nil {
+			return sendError(c, fiber.StatusInternalServerError, ErrCodeServerError, "failed to create payment")
+		}
+		provider := getPaystackProvider()
+		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+		planCode, _ := provider.EnsurePlanWithInterval(ctx, effPlan, interval)
+		initRes, err := provider.Initiate(ctx, InitiateCheckoutInput{
+			Tenant:      tenant,
+			Payment:     payment,
+			Email:       email,
+			Description: fmt.Sprintf("%s Plan Renewal", strings.Title(effPlan.Key)),
+			PlanCode:    planCode,
+			Channels:    []string{"card"},
+		})
+		cancel()
+		if err != nil {
+			_ = db.Model(&Payment{}).Where("id = ?", payment.ID).Updates(map[string]interface{}{"status": PaymentStatusFailed, "result_desc": err.Error()}).Error
+			return sendError(c, fiber.StatusBadGateway, ErrCodeExternalError, fmt.Sprintf("Failed to initiate renewal: %v", err))
+		}
+		return c.Status(fiber.StatusCreated).JSON(fiber.Map{
+			"payment_id":        payment.ID,
+			"provider":          PaymentProviderPaystack,
+			"reference":         ref,
+			"authorization_url": initRes.AuthorizationURL,
+			"amount_kes":        amountKES,
+			"extends_from":      extendsFrom,
+		})
+	}
+
+	if !isDarajaEnabled() {
+		return sendError(c, fiber.StatusServiceUnavailable, ErrCodeExternalError, "M-Pesa Daraja payments are not enabled")
+	}
+	rawPhone := strings.TrimSpace(req.Phone)
+	if rawPhone == "" {
+		rawPhone = tenant.Phone
+	}
+	normPhone, err := NormalizeKenyanPhone(rawPhone)
+	if err != nil {
+		return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, err.Error())
+	}
+	payment := Payment{
+		TenantID:        tenantID,
+		Provider:        PaymentProviderDaraja,
+		Kind:            PaymentKindPlan,
+		Item:            effPlan.Key,
+		BillingInterval: interval,
+		PriceVersionID:  verID,
+		ExtraDoctors:    extraDocs,
+		AmountKES:       amountKES,
+		Status:          PaymentStatusPending,
+		MaskedPhone:     MaskPhoneNumber(normPhone),
+	}
+	if err := db.Create(&payment).Error; err != nil {
+		return sendError(c, fiber.StatusInternalServerError, ErrCodeServerError, "failed to create payment")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	initRes, err := getDarajaProvider().Initiate(ctx, InitiateCheckoutInput{
+		Tenant:      tenant,
+		Payment:     payment,
+		Phone:       normPhone,
+		Description: strings.Title(effPlan.Key) + " Renew",
+	})
+	cancel()
+	if err != nil {
+		_ = db.Model(&Payment{}).Where("id = ?", payment.ID).Updates(map[string]interface{}{"status": PaymentStatusFailed, "result_desc": err.Error()}).Error
+		return sendError(c, fiber.StatusBadGateway, ErrCodeExternalError, fmt.Sprintf("Failed to initiate M-Pesa renewal: %v", err))
+	}
+	_ = db.Model(&Payment{}).Where("id = ?", payment.ID).Update("provider_ref", initRes.ProviderRef).Error
+	return c.Status(fiber.StatusCreated).JSON(fiber.Map{
+		"payment_id":          payment.ID,
+		"provider":            PaymentProviderDaraja,
+		"checkout_request_id": initRes.ProviderRef,
+		"masked_phone":        payment.MaskedPhone,
+		"amount_kes":          amountKES,
+		"extends_from":        extendsFrom,
+		"message":             initRes.CustomerMessage,
 	})
 }
 
@@ -324,16 +715,21 @@ type PlatformBillingTenantSummary struct {
 	Slug                string     `json:"slug"`
 	Name                string     `json:"name"`
 	Plan                string     `json:"plan"`
+	BillingInterval     string     `json:"billing_interval,omitempty"`
 	Status              string     `json:"status"`
 	Provider            string     `json:"provider,omitempty"`
 	ProviderRef         string     `json:"provider_ref,omitempty"`
 	Balance             int        `json:"balance"`
 	GraceDebt           int        `json:"grace_debt"`
 	PeriodEnd           *time.Time `json:"period_end,omitempty"`
+	TrialStartedAt      *time.Time `json:"trial_started_at,omitempty"`
 	TrialEndsAt         *time.Time `json:"trial_ends_at,omitempty"`
+	TrialFlagReason     string     `json:"trial_flag_reason,omitempty"`
 	PaidUntil           *time.Time `json:"paid_until,omitempty"`
 	PastDueSince        *time.Time `json:"past_due_since,omitempty"`
 	ExpiringSoonCredits int        `json:"expiring_soon_credits"`
+	DoctorsUsed         int        `json:"doctors_used"`
+	PriceVersionID      uint       `json:"price_version_id"`
 	OnboardingCompleted bool       `json:"onboarding_completed"`
 	WhatsappConnected   bool       `json:"whatsapp_connected"`
 }
@@ -341,6 +737,9 @@ type PlatformBillingTenantSummary struct {
 func listPlatformBillingPlansHandler(c *fiber.Ctx) error {
 	actorID, actorRole := getActorInfo(c)
 	defer recordAuditLog(actorID, actorRole, 0, "read", "platform_billing_plans", 0, c.IP())
+
+	now := billingNow()
+	pb, _ := GetActivePriceBookTx(db, now)
 
 	var subs []Subscription
 	_ = db.Find(&subs).Error
@@ -356,33 +755,61 @@ func listPlatformBillingPlansHandler(c *fiber.Ctx) error {
 		statusCounts[s.Status]++
 	}
 
-	plansOut := make([]fiber.Map, 0, len(BillingPlanCatalog)+1)
-	plansOut = append(plansOut, fiber.Map{
-		"id":               "free",
-		"name":             "7-Day Free Trial / Pay-as-you-go",
-		"monthly_credits":  SignupGrantCredits,
-		"price_kes":        0,
-		"manual_only":      false,
-		"trial_days":       TrialPeriodDays,
-		"subscriber_count": counts["free"],
-	})
-	for _, pl := range BillingPlanCatalog {
-		plansOut = append(plansOut, fiber.Map{
-			"id":               pl.ID,
-			"name":             pl.Name,
-			"monthly_credits":  pl.MonthlyCredits,
-			"price_kes":        pl.PriceKES,
-			"manual_only":      pl.ManualOnly,
-			"subscriber_count": counts[pl.ID],
-		})
+	trialDays := pb.Data.Trial.Days
+	if trialDays <= 0 {
+		trialDays = TrialPeriodDays
+	}
+	trialCredits := pb.Data.Trial.Credits
+	if trialCredits <= 0 {
+		trialCredits = SignupGrantCredits
 	}
 
+	plansOut := make([]fiber.Map, 0, len(pb.Data.Plans)+2)
+	plansOut = append(plansOut, fiber.Map{
+		"id":               "free",
+		"name":             fmt.Sprintf("%d-Day Free Trial / Pay-as-you-go", trialDays),
+		"monthly_credits":  trialCredits,
+		"price_kes":        0,
+		"annual_kes":       0,
+		"manual_only":      false,
+		"trial_days":       trialDays,
+		"subscriber_count": counts["free"],
+	})
+	for _, pl := range pb.Data.Plans {
+		name := pl.Name
+		if strings.TrimSpace(name) == "" {
+			name = strings.Title(pl.Key)
+		}
+		plansOut = append(plansOut, fiber.Map{
+			"id":               pl.Key,
+			"name":             name,
+			"monthly_credits":  pl.CreditsPerMonth,
+			"price_kes":        pl.MonthlyKES,
+			"annual_kes":       pl.AnnualKES,
+			"included_doctors": pl.IncludedDoctors,
+			"extra_doctor_kes": pl.ExtraDoctorKES,
+			"manual_only":      false,
+			"subscriber_count": counts[pl.Key],
+		})
+	}
+	plansOut = append(plansOut, fiber.Map{
+		"id":               "group",
+		"name":             "Group",
+		"monthly_credits":  0,
+		"price_kes":        0,
+		"annual_kes":       0,
+		"manual_only":      true,
+		"subscriber_count": counts["group"],
+	})
+
 	return c.JSON(fiber.Map{
-		"billing_enabled": isBillingEnabled(),
-		"trial_days":      TrialPeriodDays,
-		"plans":           plansOut,
-		"packs":           CreditPackCatalog,
-		"status_counts":   statusCounts,
+		"billing_enabled":  isBillingEnabled(),
+		"trial_days":       trialDays,
+		"trial_credits":    trialCredits,
+		"price_version_id": pb.ID,
+		"plans":            plansOut,
+		"packs":            pb.Data.Packs,
+		"status_counts":    statusCounts,
 	})
 }
 
@@ -423,16 +850,21 @@ func listPlatformBillingTenantsHandler(c *fiber.Ctx) error {
 			Slug:                t.Slug,
 			Name:                t.Name,
 			Plan:                sub.Plan,
+			BillingInterval:     sub.BillingInterval,
 			Status:              sub.Status,
 			Provider:            sub.Provider,
 			ProviderRef:         sub.ProviderRef,
 			Balance:             netBal,
 			GraceDebt:           graceDebt,
 			PeriodEnd:           pEnd,
+			TrialStartedAt:      sub.TrialStartedAt,
 			TrialEndsAt:         sub.TrialEndsAt,
+			TrialFlagReason:     sub.TrialFlagReason,
 			PaidUntil:           sub.PaidUntil,
 			PastDueSince:        sub.PastDueSince,
 			ExpiringSoonCredits: int(expCredits),
+			DoctorsUsed:         CountActiveDoctorsTx(db, t.ID),
+			PriceVersionID:      sub.PriceVersionID,
 			OnboardingCompleted: t.OnboardingCompleted,
 			WhatsappConnected:   waConnected,
 		})
@@ -533,14 +965,30 @@ func platformBillingAdjustHandler(c *fiber.Ctx) error {
 			}
 
 			periodEnd := now.AddDate(0, 1, 0)
+			pb, _ := GetActivePriceBookTx(tx, now)
+			if pbPlan, okPb := FindPlanInPriceBook(pb.Data, planObj.ID); okPb {
+				SnapshotPlanIntoSubscription(&sub, pb.ID, pbPlan, now)
+				if req.Quantity <= 0 {
+					creditsToGrant = pbPlan.CreditsPerMonth
+				}
+			}
 			if err := tx.Model(&Subscription{}).Where("id = ?", sub.ID).Updates(map[string]interface{}{
-				"plan":           planObj.ID,
-				"status":         SubStatusActive,
-				"period_start":   now,
-				"period_end":     periodEnd,
-				"paid_until":     &periodEnd,
-				"past_due_since": nil,
-				"provider":       "manual",
+				"plan":                       planObj.ID,
+				"status":                     SubStatusActive,
+				"billing_interval":           BillingIntervalMonthly,
+				"period_start":               now,
+				"period_end":                 periodEnd,
+				"annual_period_end":          nil,
+				"paid_until":                 &periodEnd,
+				"past_due_since":             nil,
+				"provider":                   "manual",
+				"price_version_id":           sub.PriceVersionID,
+				"snapshot_monthly_kes":       sub.SnapshotMonthlyKES,
+				"snapshot_annual_kes":        sub.SnapshotAnnualKES,
+				"snapshot_credits_per_month": sub.SnapshotCreditsPerMonth,
+				"snapshot_included_doctors":  sub.SnapshotIncludedDoctors,
+				"snapshot_extra_doctor_kes":  sub.SnapshotExtraDoctorKES,
+				"snapshot_applied_from":      sub.SnapshotAppliedFrom,
 			}).Error; err != nil {
 				return err
 			}
@@ -600,20 +1048,27 @@ func platformBillingAdjustHandler(c *fiber.Ctx) error {
 			}
 			trialEnd := now.AddDate(0, 0, days)
 			if err := tx.Model(&Subscription{}).Where("id = ?", sub.ID).Updates(map[string]interface{}{
-				"plan":           "free",
-				"status":         SubStatusTrialing,
-				"period_start":   now,
-				"period_end":     trialEnd,
-				"trial_ends_at":  &trialEnd,
-				"past_due_since": nil,
-				"provider":       "trial",
+				"plan":             "free",
+				"status":           SubStatusTrialing,
+				"billing_interval": BillingIntervalMonthly,
+				"period_start":     now,
+				"period_end":       trialEnd,
+				"trial_started_at": &now,
+				"trial_ends_at":    &trialEnd,
+				"past_due_since":   nil,
+				"provider":         "trial",
 			}).Error; err != nil {
 				return err
 			}
-			// Ensure a depleted tenant granted a fresh trial gets SignupGrantCredits (5) if remaining is 0.
+			// Ensure a depleted tenant granted a fresh trial gets price-book trial credits if remaining is 0.
 			if rem, remErr := activeLotRemainingTx(tx, tenantID, now); remErr == nil && rem <= 0 {
+				pb, _ := GetActivePriceBookTx(tx, now)
+				grantQty := pb.Data.Trial.Credits
+				if grantQty <= 0 {
+					grantQty = SignupGrantCredits
+				}
 				grantKey := fmt.Sprintf("adjust:trial:grant:%d:%d", tenantID, now.UnixNano())
-				_, _ = GrantCreditsTx(tx, tenantID, LotSourceSignup, SignupGrantCredits, now.AddDate(0, SignupGrantExpiryMonths, 0), grantKey, actorEmail, fmt.Sprintf("Granted %d trial credits on trial reset", SignupGrantCredits))
+				_, _ = GrantCreditsTx(tx, tenantID, LotSourceSignup, grantQty, now.AddDate(0, SignupGrantExpiryMonths, 0), grantKey, actorEmail, fmt.Sprintf("Granted %d trial credits on trial reset", grantQty))
 			}
 			adjKey := fmt.Sprintf("adjust:trial:%d:%d", tenantID, now.UnixNano())
 			_ = tx.Create(&CreditLedger{
