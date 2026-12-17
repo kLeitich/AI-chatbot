@@ -918,7 +918,7 @@ export default function AdminDashboard({ tenant = 'default' }) {
           <div>
             <span className="font-bold">Account Suspended (Read-Only):</span>{' '}
             {billingSummary?.trial_expired
-              ? 'Your free trial has ended (7 days or 5 trial credits reached). Subscribe to a plan under Billing to restore full access.'
+              ? 'Your free trial has ended (14 days or 10 trial credits reached). Subscribe to a plan under Billing to restore full access.'
               : 'Your clinic subscription is suspended due to non-payment. Dashboard actions are read-only until settled.'}
           </div>
           <div className="flex flex-wrap items-center gap-2">

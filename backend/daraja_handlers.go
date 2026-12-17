@@ -49,12 +49,14 @@ func verifyDarajaCallbackToken(c *fiber.Ctx) bool {
 }
 
 type mpesaCheckoutRequest struct {
-	Kind  string `json:"kind"`  // pack | plan
-	Item  string `json:"item"`  // e.g. pack_20 | starter
-	Phone string `json:"phone"` // e.g. 0712345678 | 254712345678
+	Kind            string `json:"kind"`                       // pack | plan | extra_doctor
+	Item            string `json:"item"`                       // e.g. pack_20 | starter | extra_doctor
+	BillingInterval string `json:"billing_interval,omitempty"` // monthly | annual
+	ExtraDoctors    int    `json:"extra_doctors,omitempty"`    // count of extra doctors (default 1)
+	Phone           string `json:"phone"`                      // e.g. 0712345678 | 254712345678
 }
 
-// initiateMpesaCheckoutHandler triggers an M-Pesa Express STK Push checkout for a credit pack or monthly plan.
+// initiateMpesaCheckoutHandler triggers an M-Pesa Express STK Push checkout for a credit pack, plan, or extra doctor proration.
 func initiateMpesaCheckoutHandler(c *fiber.Ctx) error {
 	if !isBillingEnabled() || !isDarajaEnabled() {
 		return sendError(c, fiber.StatusServiceUnavailable, ErrCodeExternalError, "M-Pesa Daraja payments are not enabled")
@@ -72,31 +74,107 @@ func initiateMpesaCheckoutHandler(c *fiber.Ctx) error {
 
 	kind := strings.ToLower(strings.TrimSpace(req.Kind))
 	item := strings.ToLower(strings.TrimSpace(req.Item))
+	interval := strings.ToLower(strings.TrimSpace(req.BillingInterval))
+	if interval == "" {
+		interval = BillingIntervalMonthly
+	}
 
 	normPhone, err := NormalizeKenyanPhone(req.Phone)
 	if err != nil {
 		return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, err.Error())
 	}
 
+	now := billingNow()
+	pb, _ := GetActivePriceBookTx(db, now)
+	sub, _ := EnsureTenantSubscriptionTx(db, tenantID)
+
 	var amountKES int
 	var desc string
+	var priceVersionID uint
+	var extraDoctors int
+	var extraMonths int
+
 	switch kind {
 	case PaymentKindPack:
-		pack, ok := FindCreditPack(item)
+		pack, ok := FindPackInPriceBook(pb.Data, item)
 		if !ok {
 			return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "invalid credit pack item")
 		}
+		packName := pack.Name
+		if packName == "" {
+			packName = pack.Key
+		}
 		amountKES = pack.PriceKES
-		desc = pack.Name
+		desc = packName
+		priceVersionID = pb.ID
 	case PaymentKindPlan:
-		plan, ok := FindBillingPlan(item)
-		if !ok || plan.ManualOnly {
+		if interval != BillingIntervalMonthly && interval != BillingIntervalAnnual {
+			return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "billing_interval must be 'monthly' or 'annual'")
+		}
+		plan, ok := FindPlanInPriceBook(pb.Data, item)
+		if !ok {
 			return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "invalid or manual-only billing plan")
 		}
-		amountKES = plan.PriceKES
-		desc = plan.Name + " Plan"
+		priceVersionID = pb.ID
+		if strings.EqualFold(sub.Plan, plan.Key) && sub.PriceVersionID > 0 && sub.SnapshotMonthlyKES > 0 && sub.Status != SubStatusTrialing {
+			pendingDue := sub.PendingPriceVersionID != nil && sub.PendingPriceEffectiveAt != nil && !now.Before(*sub.PendingPriceEffectiveAt)
+			if !pendingDue {
+				plan, priceVersionID, _ = EffectivePlanSnapshot(db, sub, now)
+			}
+		}
+		// Enforce monthly->annual switch timing if currently active on same paid monthly plan
+		if interval == BillingIntervalAnnual &&
+			strings.EqualFold(sub.Plan, plan.Key) &&
+			sub.Status == SubStatusActive &&
+			strings.EqualFold(sub.BillingInterval, BillingIntervalMonthly) &&
+			!sub.PeriodEnd.IsZero() &&
+			sub.PeriodEnd.Sub(now) > 3*24*time.Hour {
+			return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "monthly plans can only switch to annual at renewal or within 3 days before renewal")
+		}
+
+		planName := plan.Name
+		if planName == "" {
+			planName = strings.Title(plan.Key)
+		}
+		if interval == BillingIntervalAnnual {
+			amountKES = plan.AnnualKES
+			desc = planName + " Annual Plan"
+		} else {
+			amountKES = plan.MonthlyKES
+			activeDocs := CountActiveDoctorsTx(db, tenantID)
+			if plan.IncludedDoctors > 0 && activeDocs > plan.IncludedDoctors && plan.ExtraDoctorKES != nil {
+				extraDoctors = activeDocs - plan.IncludedDoctors
+				amountKES += extraDoctors * (*plan.ExtraDoctorKES)
+			}
+			desc = planName + " Plan"
+		}
+	case PaymentKindExtraDoctor:
+		if strings.ToLower(strings.TrimSpace(sub.Plan)) == "" || sub.Plan == "free" || sub.Plan == "group" {
+			return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "active paid plan required for extra doctor checkout")
+		}
+		effPlan, verID, _ := EffectivePlanSnapshot(db, sub, now)
+		if effPlan.ExtraDoctorKES == nil || *effPlan.ExtraDoctorKES <= 0 {
+			return sendError(c, fiber.StatusForbidden, ErrCodeUpgradeRequired, "Your current plan does not support extra doctors; upgrade to Growth.")
+		}
+		qty := req.ExtraDoctors
+		if qty <= 0 {
+			qty = 1
+		}
+		termEnd := sub.PeriodEnd
+		if sub.AnnualPeriodEnd != nil {
+			termEnd = *sub.AnnualPeriodEnd
+		} else if sub.PaidUntil != nil {
+			termEnd = *sub.PaidUntil
+		}
+		months := WholeMonthsRemaining(termEnd, now)
+		extraDoctors = qty
+		extraMonths = months
+		amountKES = (*effPlan.ExtraDoctorKES) * qty * months
+		priceVersionID = verID
+		item = "extra_doctor"
+		desc = fmt.Sprintf("Extra doctor (%d mo)", months)
 	default:
-		return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "kind must be 'pack' or 'plan'")
+		return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "kind must be 'pack', 'plan', or 'extra_doctor'")
 	}
 
 	var tenant Tenant
@@ -106,13 +184,17 @@ func initiateMpesaCheckoutHandler(c *fiber.Ctx) error {
 
 	masked := MaskPhoneNumber(normPhone)
 	payment := Payment{
-		TenantID:    tenantID,
-		Provider:    PaymentProviderDaraja,
-		Kind:        kind,
-		Item:        item,
-		AmountKES:   amountKES,
-		Status:      PaymentStatusPending,
-		MaskedPhone: masked,
+		TenantID:        tenantID,
+		Provider:        PaymentProviderDaraja,
+		Kind:            kind,
+		Item:            item,
+		BillingInterval: interval,
+		PriceVersionID:  priceVersionID,
+		ExtraDoctors:    extraDoctors,
+		ExtraMonths:     extraMonths,
+		AmountKES:       amountKES,
+		Status:          PaymentStatusPending,
+		MaskedPhone:     masked,
 	}
 	if err := db.Create(&payment).Error; err != nil {
 		return sendError(c, fiber.StatusInternalServerError, ErrCodeServerError, "failed to create payment record")

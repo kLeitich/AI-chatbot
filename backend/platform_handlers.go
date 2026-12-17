@@ -42,6 +42,10 @@ type PlatformUnsignedWebhookRow struct {
 }
 
 func recordAuditLog(actorUserID uint, actorRole string, tenantID uint, action, entity string, entityID uint, ip string) {
+	recordAuditLogWithDetails(actorUserID, actorRole, tenantID, action, entity, entityID, "", ip)
+}
+
+func recordAuditLogWithDetails(actorUserID uint, actorRole string, tenantID uint, action, entity string, entityID uint, details, ip string) {
 	entry := AuditLog{
 		At:          time.Now(),
 		ActorUserID: actorUserID,
@@ -50,6 +54,7 @@ func recordAuditLog(actorUserID uint, actorRole string, tenantID uint, action, e
 		Action:      action,
 		Entity:      entity,
 		EntityID:    entityID,
+		Details:     details,
 		IP:          ip,
 	}
 	_ = db.Create(&entry).Error

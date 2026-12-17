@@ -150,23 +150,62 @@ func (p *PaystackProvider) VerifySignature(rawBody []byte, headerSig string) boo
 	return hmac.Equal([]byte(provided), []byte(expectedHex))
 }
 
-// EnsurePlan guarantees a Paystack Plan exists for the catalogue BillingPlan, storing its plan_code idempotently.
+// EnsurePlan guarantees a Paystack Plan exists for the catalogue BillingPlan (monthly), storing its plan_code idempotently.
 func (p *PaystackProvider) EnsurePlan(ctx context.Context, plan BillingPlan) (string, error) {
-	if plan.ManualOnly || plan.PriceKES <= 0 {
-		return "", fmt.Errorf("plan %s cannot be auto-created on Paystack", plan.ID)
+	var extraPtr *int
+	if plan.ExtraDoctorKES != nil {
+		v := *plan.ExtraDoctorKES
+		extraPtr = &v
+	}
+	return p.EnsurePlanWithInterval(ctx, PriceBookPlan{
+		Key:             plan.ID,
+		Name:            plan.Name,
+		MonthlyKES:      plan.PriceKES,
+		AnnualKES:       plan.AnnualKES,
+		CreditsPerMonth: plan.MonthlyCredits,
+		IncludedDoctors: plan.IncludedDoctors,
+		ExtraDoctorKES:  extraPtr,
+	}, BillingIntervalMonthly)
+}
+
+// EnsurePlanWithInterval guarantees a Paystack Plan exists for the PriceBookPlan and billing interval.
+func (p *PaystackProvider) EnsurePlanWithInterval(ctx context.Context, plan PriceBookPlan, interval string) (string, error) {
+	intNorm := strings.ToLower(strings.TrimSpace(interval))
+	if intNorm == "" {
+		intNorm = BillingIntervalMonthly
+	}
+	amountKES := plan.MonthlyKES
+	paystackInterval := "monthly"
+	cacheKey := plan.Key
+	labelSuffix := "Plan"
+	if intNorm == BillingIntervalAnnual {
+		amountKES = plan.AnnualKES
+		if amountKES <= 0 {
+			amountKES = plan.MonthlyKES * 10
+		}
+		paystackInterval = "annually"
+		cacheKey = plan.Key + "_annual"
+		labelSuffix = "Annual Plan"
+	}
+	if amountKES <= 0 {
+		return "", fmt.Errorf("plan %s cannot be auto-created on Paystack", plan.Key)
 	}
 
 	// 1. Check local cache first so repeated checkouts remain completely idempotent
 	if db != nil {
 		var cached ProviderPlan
-		if err := db.Where("provider = ? AND plan_id = ? AND amount_kes = ?", PaymentProviderPaystack, plan.ID, plan.PriceKES).
+		if err := db.Where("provider = ? AND plan_id = ? AND amount_kes = ?", PaymentProviderPaystack, cacheKey, amountKES).
 			First(&cached).Error; err == nil && strings.TrimSpace(cached.ProviderPlanCode) != "" {
 			return cached.ProviderPlanCode, nil
 		}
 	}
 
-	planName := fmt.Sprintf("Booka %s Plan (KES %d)", plan.Name, plan.PriceKES)
-	subunitAmt := KESToSubunit(plan.PriceKES)
+	nameDisplay := plan.Name
+	if strings.TrimSpace(nameDisplay) == "" {
+		nameDisplay = strings.Title(plan.Key)
+	}
+	planName := fmt.Sprintf("Booka %s %s (KES %d)", nameDisplay, labelSuffix, amountKES)
+	subunitAmt := KESToSubunit(amountKES)
 
 	// 2. Check existing Paystack plans via GET /plan before creating
 	if respBytes, status, err := p.doRequest(ctx, http.MethodGet, "/plan", nil); err == nil && status >= 200 && status < 300 {
@@ -184,9 +223,9 @@ func (p *PaystackProvider) EnsurePlan(ctx context.Context, plan BillingPlan) (st
 			for _, existing := range listRes.Data {
 				if strings.EqualFold(strings.TrimSpace(existing.Name), planName) &&
 					existing.Amount == subunitAmt &&
-					strings.EqualFold(existing.Interval, "monthly") &&
+					strings.EqualFold(existing.Interval, paystackInterval) &&
 					existing.PlanCode != "" {
-					cacheProviderPlan(PaymentProviderPaystack, plan.ID, existing.PlanCode, plan.PriceKES)
+					cacheProviderPlan(PaymentProviderPaystack, cacheKey, existing.PlanCode, amountKES)
 					return existing.PlanCode, nil
 				}
 			}
@@ -197,7 +236,7 @@ func (p *PaystackProvider) EnsurePlan(ctx context.Context, plan BillingPlan) (st
 	payload := map[string]interface{}{
 		"name":     planName,
 		"amount":   subunitAmt,
-		"interval": "monthly",
+		"interval": paystackInterval,
 		"currency": "KES",
 	}
 	respBytes, status, err := p.doRequest(ctx, http.MethodPost, "/plan", payload)
@@ -220,7 +259,7 @@ func (p *PaystackProvider) EnsurePlan(ctx context.Context, plan BillingPlan) (st
 	}
 
 	code := strings.TrimSpace(createRes.Data.PlanCode)
-	cacheProviderPlan(PaymentProviderPaystack, plan.ID, code, plan.PriceKES)
+	cacheProviderPlan(PaymentProviderPaystack, cacheKey, code, amountKES)
 	return code, nil
 }
 

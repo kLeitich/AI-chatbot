@@ -144,14 +144,22 @@ func EnsureTenantSubscriptionTx(tx *gorm.DB, tenantID uint) (Subscription, error
 	}
 
 	nowUTC := time.Now().UTC()
-	trialEnd := nowUTC.AddDate(0, 0, TrialPeriodDays)
+	pb, _ := GetActivePriceBookTx(tx, nowUTC)
+	trialDays := pb.Data.Trial.Days
+	if trialDays <= 0 {
+		trialDays = TrialPeriodDays
+	}
+	trialEnd := nowUTC.AddDate(0, 0, trialDays)
 	sub = Subscription{
-		TenantID:    tenantID,
-		Plan:        "free",
-		Status:      SubStatusTrialing,
-		PeriodStart: nowUTC,
-		PeriodEnd:   trialEnd,
-		TrialEndsAt: &trialEnd,
+		TenantID:        tenantID,
+		Plan:            "free",
+		Status:          SubStatusTrialing,
+		BillingInterval: BillingIntervalMonthly,
+		PeriodStart:     nowUTC,
+		PeriodEnd:       trialEnd,
+		TrialStartedAt:  nil,
+		TrialEndsAt:     nil,
+		PriceVersionID:  pb.ID,
 	}
 	if err := tx.Create(&sub).Error; err != nil {
 		if err2 := tx.Where("tenant_id = ?", tenantID).First(&sub).Error; err2 == nil {
@@ -229,24 +237,94 @@ func GrantCreditsTx(tx *gorm.DB, tenantID uint, source string, qty int, expiresA
 	return lot, nil
 }
 
-// GrantSignupCreditsIfEnabledTx grants 5 free 12-month trial credits on signup idempotently when BILLING_ENABLED=true.
+// GrantSignupCreditsIfEnabledTx grants active price-book trial credits on signup idempotently when BILLING_ENABLED=true.
+// Enforces one trial per tenant.
 func GrantSignupCreditsIfEnabledTx(tx *gorm.DB, tenantID uint, actor string) error {
 	if !isBillingEnabled() || tenantID == 0 {
 		return nil
 	}
 	now := time.Now().UTC()
+	sub, err := EnsureTenantSubscriptionTx(tx, tenantID)
+	if err != nil {
+		return err
+	}
+	// One trial per tenant: never re-grant signup credits if a trial has already started or been granted.
+	if sub.TrialStartedAt != nil {
+		return nil
+	}
+	pb, _ := GetActivePriceBookTx(tx, now)
+	grantQty := pb.Data.Trial.Credits
+	if grantQty <= 0 {
+		grantQty = SignupGrantCredits
+	}
 	idemKey := fmt.Sprintf("grant:signup:tenant:%d", tenantID)
-	_, err := GrantCreditsTx(
+	_, err = GrantCreditsTx(
 		tx,
 		tenantID,
 		LotSourceSignup,
-		SignupGrantCredits,
+		grantQty,
 		now.AddDate(0, SignupGrantExpiryMonths, 0),
 		idemKey,
 		actor,
-		"Initial 5 free signup credits",
+		fmt.Sprintf("Initial %d free trial credits", grantQty),
 	)
 	return err
+}
+
+// MaybeActivateTenantTrialTx starts the trial clock once when the clinic has >= 1 active doctor with working hours and booking link enabled (or after max_wait_days).
+// One trial per tenant: if trial_started_at is already set, this is a no-op.
+func MaybeActivateTenantTrialTx(tx *gorm.DB, tenantID uint, now time.Time, forceMaxWait bool) (bool, error) {
+	if tx == nil || tenantID == 0 {
+		return false, nil
+	}
+	nowUTC := now.UTC()
+	sub, err := EnsureTenantSubscriptionTx(tx, tenantID)
+	if err != nil {
+		return false, err
+	}
+	if sub.Status != SubStatusTrialing || (sub.Plan != "" && sub.Plan != "free") {
+		return false, nil
+	}
+	if sub.TrialStartedAt != nil {
+		return false, nil // Already started once
+	}
+
+	var tenant Tenant
+	if err := tx.First(&tenant, tenantID).Error; err != nil {
+		return false, err
+	}
+
+	if !forceMaxWait {
+		if !tenant.BookingLinkEnabled {
+			return false, nil
+		}
+		var docCount int64
+		if err := tx.Model(&Doctor{}).
+			Where("tenant_id = ? AND active = ? AND TRIM(work_days) <> '' AND TRIM(work_start) <> '' AND TRIM(work_end) <> ''", tenantID, true).
+			Count(&docCount).Error; err != nil {
+			return false, err
+		}
+		if docCount == 0 {
+			return false, nil
+		}
+	}
+
+	pb, _ := GetActivePriceBookTx(tx, nowUTC)
+	trialDays := pb.Data.Trial.Days
+	if trialDays <= 0 {
+		trialDays = TrialPeriodDays
+	}
+	startAt := nowUTC
+	endAt := nowUTC.AddDate(0, 0, trialDays)
+	if err := tx.Model(&Subscription{}).Where("id = ? AND trial_started_at IS NULL", sub.ID).Updates(map[string]interface{}{
+		"trial_started_at": &startAt,
+		"trial_ends_at":    &endAt,
+		"period_start":     startAt,
+		"period_end":       endAt,
+	}).Error; err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func activeLotRemainingTx(tx *gorm.DB, tenantID uint, nowUTC time.Time) (int, error) {
@@ -379,11 +457,13 @@ func SpendCreditForBookingTx(tx *gorm.DB, tenantID uint, app *Appointment, actor
 			return res.Error
 		}
 		if res.RowsAffected == 0 {
+			_ = RecordBillingMetricEventTx(tx, tenantID, "limit_hit", sub.Plan, ErrCodeNoCredits)
 			return &InsufficientCreditsError{
 				Code:    ErrCodeNoCredits,
 				Message: "Online booking is unavailable, please call the clinic.",
 			}
 		}
+		_ = RecordBillingMetricEventTx(tx, tenantID, "limit_hit", sub.Plan, "grace_use")
 		note = "grace_credit"
 	}
 
@@ -402,7 +482,7 @@ func SpendCreditForBookingTx(tx *gorm.DB, tenantID uint, app *Appointment, actor
 		return err
 	}
 
-	// If a trialing clinic just used its final trial credit before 7 days, end the trial immediately.
+	// If a trialing clinic just used its final trial credit before trial_ends_at, end the trial immediately.
 	if sub.Status == SubStatusTrialing {
 		if remAfter, remErr := activeLotRemainingTx(tx, tenantID, nowUTC); remErr == nil && remAfter <= 0 {
 			_ = tx.Model(&Subscription{}).Where("id = ?", sub.ID).Updates(map[string]interface{}{
@@ -411,10 +491,11 @@ func SpendCreditForBookingTx(tx *gorm.DB, tenantID uint, app *Appointment, actor
 				"period_end":     nowUTC,
 				"past_due_since": &nowUTC,
 			}).Error
+			_ = RecordBillingMetricEventTx(tx, tenantID, "limit_hit", sub.Plan, ErrCodeTenantSuspended)
 			if billingNotifier != nil {
 				key := fmt.Sprintf("trial_expired_credits:%d:%s", tenantID, nowUTC.Format("2006-01-02"))
 				_ = billingNotifier.Notify(tx, tenantID, "trial_expired", key,
-					"Your 5 free trial credits have been used, so your free trial has ended. Subscribe to a plan or purchase credits to reactivate online booking.")
+					"Your free trial credits have been used, so your free trial has ended. Subscribe to a plan or purchase credits to reactivate online booking.")
 			}
 		}
 	}
@@ -740,6 +821,51 @@ func RunDailyBillingJob(now time.Time) error {
 		}
 	}
 
+	// 2b. Activate lazy trials that exceeded max_wait_days (default 30) since tenant creation
+	pbActive, _ := GetActivePriceBookTx(db, nowUTC)
+	maxWaitDays := pbActive.Data.Trial.MaxWaitDays
+	if maxWaitDays <= 0 {
+		maxWaitDays = TrialMaxWaitDays
+	}
+	var waitingTrials []Subscription
+	if err := db.Where("status = ? AND (plan = '' OR plan = 'free') AND trial_started_at IS NULL", SubStatusTrialing).
+		Find(&waitingTrials).Error; err == nil {
+		for _, sub := range waitingTrials {
+			var ten Tenant
+			if err := db.First(&ten, sub.TenantID).Error; err != nil {
+				continue
+			}
+			waitCutoff := ten.CreatedAt.UTC().AddDate(0, 0, maxWaitDays)
+			if !nowUTC.Before(waitCutoff) {
+				unlock := acquireTenantBillingLock(sub.TenantID)
+				_ = db.Transaction(func(tx *gorm.DB) error {
+					_, mErr := MaybeActivateTenantTrialTx(tx, sub.TenantID, nowUTC, true)
+					return mErr
+				})
+				unlock()
+			}
+		}
+	}
+
+	// 2c. Annual renewal reminders (30, 14, 7, 3, 1 days before annual_period_end)
+	var annualSubs []Subscription
+	if err := db.Where("status = ? AND billing_interval = ? AND annual_period_end IS NOT NULL", SubStatusActive, BillingIntervalAnnual).
+		Find(&annualSubs).Error; err == nil && billingNotifier != nil {
+		for _, sub := range annualSubs {
+			if sub.AnnualPeriodEnd == nil || !sub.AnnualPeriodEnd.After(nowUTC) {
+				continue
+			}
+			daysLeft := int((sub.AnnualPeriodEnd.Sub(nowUTC).Hours() + 23.999) / 24)
+			for _, step := range []int{30, 14, 7, 3, 1} {
+				if daysLeft == step {
+					key := fmt.Sprintf("annual_renewal_%dd:%d:%s", step, sub.TenantID, sub.AnnualPeriodEnd.Format("2006-01-02"))
+					msg := fmt.Sprintf("Your annual %s plan renews in %d day(s) on %s.", strings.Title(sub.Plan), step, sub.AnnualPeriodEnd.Format("2006-01-02"))
+					_ = billingNotifier.Notify(db, sub.TenantID, fmt.Sprintf("annual_renewal_%dd", step), key, msg)
+				}
+			}
+		}
+	}
+
 	// 3. Process active paid subscriptions at period end -> renew if pre-paid, else past_due
 	var activeSubs []Subscription
 	if err := db.Where("status = ? AND plan IN ?", SubStatusActive, []string{"starter", "growth", "clinic", "group"}).
@@ -759,12 +885,36 @@ func RunDailyBillingJob(now time.Time) error {
 			// Expire any remaining monthly plan credits at period end
 			expireRemainingPlanLotsTx(tx, cur.TenantID, cur.PeriodEnd)
 
+			// Apply pending price-book version if scheduled >= 30d notice has elapsed
+			if cur.PendingPriceVersionID != nil && cur.PendingPriceEffectiveAt != nil && !nowUTC.Before(*cur.PendingPriceEffectiveAt) {
+				var pVer PriceBookVersion
+				if tx.First(&pVer, *cur.PendingPriceVersionID).Error == nil {
+					hydratePriceBookVersion(&pVer)
+					if newPl, okPl := FindPlanInPriceBook(pVer.Data, cur.Plan); okPl {
+						SnapshotPlanIntoSubscription(&cur, pVer.ID, newPl, nowUTC)
+						_ = tx.Model(&Subscription{}).Where("id = ?", cur.ID).Updates(map[string]interface{}{
+							"price_version_id":          cur.PriceVersionID,
+							"snapshot_monthly_kes":      cur.SnapshotMonthlyKES,
+							"snapshot_annual_kes":       cur.SnapshotAnnualKES,
+							"snapshot_credits_per_month": cur.SnapshotCreditsPerMonth,
+							"snapshot_included_doctors": cur.SnapshotIncludedDoctors,
+							"snapshot_extra_doctor_kes": cur.SnapshotExtraDoctorKES,
+							"snapshot_applied_from":     cur.SnapshotAppliedFrom,
+							"pending_price_version_id":  nil,
+							"pending_price_effective_at": nil,
+						}).Error
+					}
+				}
+			}
+
+			effPlan, _, _ := EffectivePlanSnapshot(tx, cur, nowUTC)
+
 			if cur.PaidUntil != nil && cur.PaidUntil.After(cur.PeriodEnd) {
-				// Funded for next period: renew plan credits
+				// Funded for next monthly period (e.g., annual plan monthly credit grant): renew 1 month of credits
 				newStart := cur.PeriodEnd
 				newEnd := cur.PeriodEnd.AddDate(0, 1, 0)
-				if cur.PaidUntil.After(newEnd) {
-					// keep advancing cleanly
+				if cur.PaidUntil.Before(newEnd) {
+					newEnd = *cur.PaidUntil
 				}
 				if err := tx.Model(&Subscription{}).Where("id = ?", cur.ID).Updates(map[string]interface{}{
 					"period_start": newStart,
@@ -772,17 +922,23 @@ func RunDailyBillingJob(now time.Time) error {
 				}).Error; err != nil {
 					return err
 				}
-				if plan, ok := FindBillingPlan(cur.Plan); ok && plan.MonthlyCredits > 0 {
+				if effPlan.CreditsPerMonth > 0 {
 					idemKey := fmt.Sprintf("grant:plan:%d:%s", cur.TenantID, newStart.Format("2006-01-02"))
-					_, _ = GrantCreditsTx(tx, cur.TenantID, LotSourcePlan, plan.MonthlyCredits, newEnd, idemKey, "system:daily_job", fmt.Sprintf("Monthly %s renewal", plan.Name))
+					_, _ = GrantCreditsTx(tx, cur.TenantID, LotSourcePlan, effPlan.CreditsPerMonth, newEnd, idemKey, "system:daily_job", fmt.Sprintf("Monthly %s renewal", effPlan.Key))
 				}
 			} else {
-				// Unpaid at period end -> past_due
-				pdTime := nowUTC
-				if err := tx.Model(&Subscription{}).Where("id = ?", cur.ID).Updates(map[string]interface{}{
+				// Unpaid at period end -> past_due (apply pending interval switch if scheduled for period end)
+				updates := map[string]interface{}{
 					"status":         SubStatusPastDue,
-					"past_due_since": &pdTime,
-				}).Error; err != nil {
+					"past_due_since": &nowUTC,
+				}
+				if cur.PendingBillingInterval == BillingIntervalMonthly && cur.BillingInterval == BillingIntervalAnnual {
+					updates["billing_interval"] = BillingIntervalMonthly
+					updates["pending_billing_interval"] = ""
+					updates["annual_period_end"] = nil
+					updates["last_extra_doctors_billed"] = 0
+				}
+				if err := tx.Model(&Subscription{}).Where("id = ?", cur.ID).Updates(updates).Error; err != nil {
 					return err
 				}
 				if billingNotifier != nil {
@@ -802,7 +958,7 @@ func RunDailyBillingJob(now time.Time) error {
 		unlock()
 	}
 
-	// 4. Move past_due to suspended after 7 days past due, and suspend expired 7-day trials without paid subscription
+	// 4. Move past_due to suspended after 7 days past due, and suspend expired trials without paid subscription
 	var expiredTrials []Subscription
 	if err := db.Where("status = ? AND trial_ends_at IS NOT NULL AND trial_ends_at <= ?", SubStatusTrialing, nowUTC).
 		Find(&expiredTrials).Error; err == nil {
@@ -829,7 +985,7 @@ func RunDailyBillingJob(now time.Time) error {
 				if billingNotifier != nil {
 					key := fmt.Sprintf("trial_expired:%d:%s", cur.TenantID, dayStr)
 					_ = billingNotifier.Notify(tx, cur.TenantID, "trial_expired", key,
-						"Your 7-day free trial has ended. Subscribe to a plan or purchase credits to reactivate online booking.")
+						"Your free trial has ended. Subscribe to a plan or purchase credits to reactivate online booking.")
 				}
 				return nil
 			})
@@ -985,11 +1141,16 @@ func FulfillSucceededPaymentTx(tx *gorm.DB, paymentID uint, receiptNumber string
 
 	switch payment.Kind {
 	case PaymentKindPack:
-		pack, ok := FindCreditPack(payment.Item)
+		pb, _ := GetActivePriceBookTx(tx, nowUTC)
+		pack, ok := FindPackInPriceBook(pb.Data, payment.Item)
 		if !ok {
 			return payment, Invoice{}, fmt.Errorf("unknown pack item %q", payment.Item)
 		}
-		if _, err := GrantCreditsTx(tx, payment.TenantID, LotSourcePack, pack.Credits, nowUTC.AddDate(0, pack.ExpiryMonths, 0), idemKey, actor, fmt.Sprintf("Purchased %s", pack.Name)); err != nil {
+		packName := pack.Name
+		if strings.TrimSpace(packName) == "" {
+			packName = pack.Key
+		}
+		if _, err := GrantCreditsTx(tx, payment.TenantID, LotSourcePack, pack.Credits, nowUTC.AddDate(0, PackExpiryMonths, 0), idemKey, actor, fmt.Sprintf("Purchased %s", packName)); err != nil {
 			return payment, Invoice{}, err
 		}
 		if curSub, sErr := EnsureTenantSubscriptionTx(tx, payment.TenantID); sErr == nil {
@@ -1001,53 +1162,168 @@ func FulfillSucceededPaymentTx(tx *gorm.DB, paymentID uint, receiptNumber string
 			}
 		}
 		lines = []InvoiceLine{{
-			Description: pack.Name,
+			Description: packName,
 			Quantity:    1,
 			UnitKES:     pack.PriceKES,
 			TotalKES:    pack.PriceKES,
 		}}
 
 	case PaymentKindPlan:
-		plan, ok := FindBillingPlan(payment.Item)
-		if !ok || plan.ManualOnly {
-			return payment, Invoice{}, fmt.Errorf("invalid online plan item %q", payment.Item)
-		}
 		sub, err := EnsureTenantSubscriptionTx(tx, payment.TenantID)
 		if err != nil {
 			return payment, Invoice{}, err
 		}
+		wasFree := sub.Plan == "" || sub.Plan == "free" || sub.Status == SubStatusTrialing
+
+		pb, _ := GetActivePriceBookTx(tx, nowUTC)
+		plan, ok := FindPlanInPriceBook(pb.Data, payment.Item)
+		if !ok {
+			return payment, Invoice{}, fmt.Errorf("invalid online plan item %q", payment.Item)
+		}
+		snapVer := pb.ID
+		// Preserve subscriber's existing price snapshot on same-plan renewal unless a scheduled price update is due.
+		if !wasFree && strings.EqualFold(sub.Plan, plan.Key) && sub.PriceVersionID > 0 && sub.SnapshotMonthlyKES > 0 {
+			pendingDue := sub.PendingPriceVersionID != nil && sub.PendingPriceEffectiveAt != nil && !nowUTC.Before(*sub.PendingPriceEffectiveAt)
+			if pendingDue {
+				var pVer PriceBookVersion
+				if tx.First(&pVer, *sub.PendingPriceVersionID).Error == nil {
+					hydratePriceBookVersion(&pVer)
+					if newPl, okPl := FindPlanInPriceBook(pVer.Data, plan.Key); okPl {
+						plan = newPl
+						snapVer = pVer.ID
+					}
+				}
+			} else {
+				plan, snapVer, _ = EffectivePlanSnapshot(tx, sub, nowUTC)
+			}
+		}
+
+		interval := strings.ToLower(strings.TrimSpace(payment.BillingInterval))
+		if interval == "" {
+			if sub.PendingBillingInterval == BillingIntervalAnnual {
+				interval = BillingIntervalAnnual
+			} else {
+				interval = BillingIntervalMonthly
+			}
+		}
 		expireRemainingPlanLotsTx(tx, payment.TenantID, nowUTC)
 
-		periodEnd := nowUTC.AddDate(0, 1, 0)
+		baseStart := nowUTC
+		if !wasFree && strings.EqualFold(sub.Plan, plan.Key) && sub.Status == SubStatusActive && sub.PeriodEnd.After(nowUTC) {
+			if interval == BillingIntervalAnnual && sub.AnnualPeriodEnd != nil && sub.AnnualPeriodEnd.After(nowUTC) {
+				baseStart = *sub.AnnualPeriodEnd
+			} else if interval == BillingIntervalMonthly {
+				baseStart = sub.PeriodEnd
+			}
+		}
+		periodEnd := baseStart.AddDate(0, 1, 0)
+		var annualEndPtr *time.Time
+		paidUntil := &periodEnd
+		extraBilled := payment.ExtraDoctors
+		if interval == BillingIntervalAnnual {
+			ae := baseStart.AddDate(1, 0, 0)
+			annualEndPtr = &ae
+			paidUntil = &ae
+			periodEnd = nowUTC.AddDate(0, 1, 0)
+		}
+
 		providerRef := sub.ProviderRef
 		if !(payment.Provider == PaymentProviderPaystack && strings.HasPrefix(providerRef, "SUB_")) {
 			providerRef = payment.ProviderRef
 		}
-		if err := tx.Model(&Subscription{}).Where("id = ?", sub.ID).Updates(map[string]interface{}{
-			"plan":             plan.ID,
-			"status":           SubStatusActive,
-			"period_start":     nowUTC,
-			"period_end":       periodEnd,
-			"paid_until":       &periodEnd,
-			"past_due_since":   nil,
-			"renewal_attempts": 0,
-			"provider":         payment.Provider,
-			"provider_ref":     providerRef,
-		}).Error; err != nil {
+
+		SnapshotPlanIntoSubscription(&sub, snapVer, plan, nowUTC)
+		updates := map[string]interface{}{
+			"plan":                       plan.Key,
+			"status":                     SubStatusActive,
+			"billing_interval":           interval,
+			"pending_billing_interval":   "",
+			"period_start":               nowUTC,
+			"period_end":                 periodEnd,
+			"annual_period_end":          annualEndPtr,
+			"paid_until":                 paidUntil,
+			"past_due_since":             nil,
+			"renewal_attempts":           0,
+			"provider":                   payment.Provider,
+			"provider_ref":               providerRef,
+			"price_version_id":           sub.PriceVersionID,
+			"snapshot_monthly_kes":       sub.SnapshotMonthlyKES,
+			"snapshot_annual_kes":        sub.SnapshotAnnualKES,
+			"snapshot_credits_per_month": sub.SnapshotCreditsPerMonth,
+			"snapshot_included_doctors":  sub.SnapshotIncludedDoctors,
+			"snapshot_extra_doctor_kes":  sub.SnapshotExtraDoctorKES,
+			"snapshot_applied_from":      sub.SnapshotAppliedFrom,
+			"pending_price_version_id":   nil,
+			"pending_price_effective_at": nil,
+		}
+		if interval == BillingIntervalAnnual {
+			updates["last_extra_doctors_billed"] = extraBilled
+		}
+		if err := tx.Model(&Subscription{}).Where("id = ?", sub.ID).Updates(updates).Error; err != nil {
 			return payment, Invoice{}, err
 		}
 
-		if plan.MonthlyCredits > 0 {
-			if _, err := GrantCreditsTx(tx, payment.TenantID, LotSourcePlan, plan.MonthlyCredits, periodEnd, idemKey, actor, fmt.Sprintf("%s monthly plan credits", plan.Name)); err != nil {
+		planDisplay := plan.Name
+		if strings.TrimSpace(planDisplay) == "" {
+			planDisplay = strings.Title(plan.Key)
+		}
+		// Annual subscriptions ALSO grant credits monthly (one month at a time, never all 12 months at once).
+		if plan.CreditsPerMonth > 0 {
+			if _, err := GrantCreditsTx(tx, payment.TenantID, LotSourcePlan, plan.CreditsPerMonth, periodEnd, idemKey, actor, fmt.Sprintf("%s monthly plan credits", planDisplay)); err != nil {
 				return payment, Invoice{}, err
 			}
 		}
+		if wasFree {
+			_ = RecordBillingMetricEventTx(tx, payment.TenantID, "trial_converted", plan.Key, interval)
+		}
+		if interval == BillingIntervalAnnual {
+			lines = []InvoiceLine{{
+				Description: fmt.Sprintf("%s Plan (Annual)", planDisplay),
+				Quantity:    1,
+				UnitKES:     plan.AnnualKES,
+				TotalKES:    plan.AnnualKES,
+			}}
+		} else {
+			lines = []InvoiceLine{{
+				Description: fmt.Sprintf("%s Plan (Monthly)", planDisplay),
+				Quantity:    1,
+				UnitKES:     plan.MonthlyKES,
+				TotalKES:    plan.MonthlyKES,
+			}}
+			if payment.ExtraDoctors > 0 && plan.ExtraDoctorKES != nil && *plan.ExtraDoctorKES > 0 {
+				lines = append(lines, InvoiceLine{
+					Description: "Extra active doctor seats",
+					Quantity:    payment.ExtraDoctors,
+					UnitKES:     *plan.ExtraDoctorKES,
+					TotalKES:    payment.ExtraDoctors * (*plan.ExtraDoctorKES),
+				})
+			}
+		}
+
+	case PaymentKindExtraDoctor:
+		sub, err := EnsureTenantSubscriptionTx(tx, payment.TenantID)
+		if err != nil {
+			return payment, Invoice{}, err
+		}
+		qty := payment.ExtraDoctors
+		if qty <= 0 {
+			qty = 1
+		}
+		months := payment.ExtraMonths
+		if months <= 0 {
+			months = 1
+		}
+		_ = tx.Model(&Subscription{}).Where("id = ?", sub.ID).
+			Update("last_extra_doctors_billed", gorm.Expr("last_extra_doctors_billed + ?", qty)).Error
+		_ = RecordBillingMetricEventTx(tx, payment.TenantID, "extra_doctor_paid", sub.Plan, fmt.Sprintf("doctors=%d;months=%d", qty, months))
+		unitKES := payment.AmountKES / qty
 		lines = []InvoiceLine{{
-			Description: fmt.Sprintf("%s Plan (Monthly)", plan.Name),
-			Quantity:    1,
-			UnitKES:     plan.PriceKES,
-			TotalKES:    plan.PriceKES,
+			Description: fmt.Sprintf("Extra doctor seat(s) (%d mo remaining)", months),
+			Quantity:    qty,
+			UnitKES:     unitKES,
+			TotalKES:    payment.AmountKES,
 		}}
+
 	default:
 		return payment, Invoice{}, fmt.Errorf("unsupported payment kind %q", payment.Kind)
 	}
@@ -1200,8 +1476,25 @@ func RunDarajaSubscriptionRenewals(now time.Time, provider PaymentProvider) erro
 			continue
 		}
 
-		plan, ok := FindBillingPlan(sub.Plan)
-		if !ok || plan.PriceKES <= 0 {
+		effPlan, verID, _ := EffectivePlanSnapshot(db, sub, nowUTC)
+		targetInterval := sub.BillingInterval
+		if sub.PendingBillingInterval == BillingIntervalAnnual {
+			targetInterval = BillingIntervalAnnual
+		} else if sub.PendingBillingInterval == BillingIntervalMonthly {
+			targetInterval = BillingIntervalMonthly
+		}
+		amountKES := effPlan.MonthlyKES
+		extraDocs := 0
+		if targetInterval == BillingIntervalAnnual {
+			amountKES = effPlan.AnnualKES
+		} else {
+			activeDocs := CountActiveDoctorsTx(db, sub.TenantID)
+			if effPlan.IncludedDoctors > 0 && activeDocs > effPlan.IncludedDoctors && effPlan.ExtraDoctorKES != nil {
+				extraDocs = activeDocs - effPlan.IncludedDoctors
+				amountKES += extraDocs * (*effPlan.ExtraDoctorKES)
+			}
+		}
+		if amountKES <= 0 {
 			continue
 		}
 
@@ -1215,13 +1508,16 @@ func RunDarajaSubscriptionRenewals(now time.Time, provider PaymentProvider) erro
 		}
 
 		payment := Payment{
-			TenantID:    sub.TenantID,
-			Provider:    PaymentProviderDaraja,
-			Kind:        PaymentKindPlan,
-			Item:        plan.ID,
-			AmountKES:   plan.PriceKES,
-			Status:      PaymentStatusPending,
-			MaskedPhone: MaskPhoneNumber(normPhone),
+			TenantID:        sub.TenantID,
+			Provider:        PaymentProviderDaraja,
+			Kind:            PaymentKindPlan,
+			Item:            effPlan.Key,
+			BillingInterval: targetInterval,
+			PriceVersionID:  verID,
+			ExtraDoctors:    extraDocs,
+			AmountKES:       amountKES,
+			Status:          PaymentStatusPending,
+			MaskedPhone:     MaskPhoneNumber(normPhone),
 		}
 		if err := db.Create(&payment).Error; err != nil {
 			continue
@@ -1232,7 +1528,7 @@ func RunDarajaSubscriptionRenewals(now time.Time, provider PaymentProvider) erro
 			Tenant:      tenant,
 			Payment:     payment,
 			Phone:       normPhone,
-			Description: plan.Name + " Renew",
+			Description: strings.Title(effPlan.Key) + " Renew",
 		})
 		cancel()
 
@@ -1254,4 +1550,225 @@ func RunDarajaSubscriptionRenewals(now time.Time, provider PaymentProvider) erro
 	}
 
 	return nil
+}
+
+// RecordBillingMetricEventTx stores an anonymized billing funnel event (no personal data).
+func RecordBillingMetricEventTx(tx *gorm.DB, tenantID uint, eventType, plan, detail string) error {
+	if tx == nil || tenantID == 0 || strings.TrimSpace(eventType) == "" {
+		return nil
+	}
+	return tx.Create(&BillingMetricEvent{
+		TenantID:  tenantID,
+		EventType: strings.TrimSpace(eventType),
+		Plan:      strings.TrimSpace(plan),
+		Detail:    strings.TrimSpace(detail),
+	}).Error
+}
+
+// CountActiveDoctorsTx returns the number of active doctors for a tenant.
+func CountActiveDoctorsTx(tx *gorm.DB, tenantID uint) int {
+	if tx == nil || tenantID == 0 {
+		return 0
+	}
+	var cnt int64
+	_ = tx.Model(&Doctor{}).Where("tenant_id = ? AND active = ?", tenantID, true).Count(&cnt).Error
+	return int(cnt)
+}
+
+// WholeMonthsRemaining computes whole months remaining until end (rounded up, min 1, max 12).
+func WholeMonthsRemaining(end time.Time, now time.Time) int {
+	if !end.After(now) {
+		return 1
+	}
+	cur := now.UTC()
+	months := 0
+	for cur.Before(end.UTC()) && months < 12 {
+		cur = cur.AddDate(0, 1, 0)
+		months++
+	}
+	if months < 1 {
+		months = 1
+	}
+	return months
+}
+
+type ExtraDoctorSummary struct {
+	Plan             string `json:"plan"`
+	BillingInterval  string `json:"billing_interval"`
+	DoctorsUsed      int    `json:"doctors_used"`
+	IncludedDoctors  int    `json:"included_doctors"`
+	ExtraDoctors     int    `json:"extra_doctors"`
+	ExtraDoctorKES   *int   `json:"extra_doctor_kes"`
+	ExtraMonthlyKES  int    `json:"extra_monthly_kes"`
+	CanAddWithoutPay bool   `json:"can_add_without_checkout"`
+}
+
+func ComputeExtraDoctorSummaryTx(tx *gorm.DB, tenantID uint, sub Subscription, now time.Time) ExtraDoctorSummary {
+	used := CountActiveDoctorsTx(tx, tenantID)
+	effPlan, _, _ := EffectivePlanSnapshot(tx, sub, now)
+	included := effPlan.IncludedDoctors
+	extra := 0
+	if included > 0 && used > included {
+		extra = used - included
+	}
+	monthlyExtraCost := 0
+	if extra > 0 && effPlan.ExtraDoctorKES != nil {
+		monthlyExtraCost = extra * (*effPlan.ExtraDoctorKES)
+	}
+	interval := strings.ToLower(strings.TrimSpace(sub.BillingInterval))
+	if interval == "" {
+		interval = BillingIntervalMonthly
+	}
+	return ExtraDoctorSummary{
+		Plan:             strings.ToLower(strings.TrimSpace(sub.Plan)),
+		BillingInterval:  interval,
+		DoctorsUsed:      used,
+		IncludedDoctors:  included,
+		ExtraDoctors:     extra,
+		ExtraDoctorKES:   effPlan.ExtraDoctorKES,
+		ExtraMonthlyKES:  monthlyExtraCost,
+		CanAddWithoutPay: interval != BillingIntervalAnnual || used < included+sub.LastExtraDoctorsBilled,
+	}
+}
+
+type ExtraDoctorCheckResult struct {
+	Allowed              bool   `json:"allowed"`
+	Code                 string `json:"code,omitempty"`
+	Message              string `json:"message,omitempty"`
+	Plan                 string `json:"plan"`
+	DoctorsUsed          int    `json:"doctors_used"`
+	IncludedDoctors      int    `json:"included_doctors"`
+	ExtraDoctorKES       *int   `json:"extra_doctor_kes,omitempty"`
+	BillingInterval      string `json:"billing_interval"`
+	RequiresConfirmation bool   `json:"requires_confirmation,omitempty"`
+	RequiresCheckout     bool   `json:"requires_checkout,omitempty"`
+	RemainingMonths      int    `json:"remaining_months,omitempty"`
+	ProratedKES          int    `json:"prorated_kes,omitempty"`
+}
+
+// CheckExtraDoctorAdditionTx evaluates plan limits when adding or reactivating a doctor.
+// Never blocks free/trial or group plans, and never affects booking availability.
+func CheckExtraDoctorAdditionTx(tx *gorm.DB, tenantID uint, confirmExtra bool, extraPaymentID uint, now time.Time) (ExtraDoctorCheckResult, error) {
+	sub, err := EnsureTenantSubscriptionTx(tx, tenantID)
+	if err != nil {
+		return ExtraDoctorCheckResult{Allowed: true}, err
+	}
+	used := CountActiveDoctorsTx(tx, tenantID)
+	planKey := strings.ToLower(strings.TrimSpace(sub.Plan))
+	if planKey == "" || planKey == "free" || planKey == "group" {
+		return ExtraDoctorCheckResult{Allowed: true, Plan: planKey, DoctorsUsed: used}, nil
+	}
+
+	effPlan, _, err := EffectivePlanSnapshot(tx, sub, now)
+	if err != nil || effPlan.IncludedDoctors <= 0 {
+		return ExtraDoctorCheckResult{Allowed: true, Plan: planKey, DoctorsUsed: used}, nil
+	}
+
+	if used < effPlan.IncludedDoctors {
+		return ExtraDoctorCheckResult{
+			Allowed:         true,
+			Plan:            planKey,
+			DoctorsUsed:     used,
+			IncludedDoctors: effPlan.IncludedDoctors,
+			ExtraDoctorKES:  effPlan.ExtraDoctorKES,
+		}, nil
+	}
+
+	// Exceeds included_doctors
+	if effPlan.ExtraDoctorKES == nil {
+		_ = RecordBillingMetricEventTx(tx, tenantID, "limit_hit", planKey, ErrCodeUpgradeRequired)
+		return ExtraDoctorCheckResult{
+			Allowed:         false,
+			Code:            ErrCodeUpgradeRequired,
+			Message:         fmt.Sprintf("%s includes %d doctor(s). Upgrade to Growth to add more doctors.", strings.Title(planKey), effPlan.IncludedDoctors),
+			Plan:            planKey,
+			DoctorsUsed:     used,
+			IncludedDoctors: effPlan.IncludedDoctors,
+		}, nil
+	}
+
+	extraPerMo := *effPlan.ExtraDoctorKES
+	interval := strings.ToLower(strings.TrimSpace(sub.BillingInterval))
+	if interval == "" {
+		interval = BillingIntervalMonthly
+	}
+
+	if interval == BillingIntervalAnnual {
+		// Check if already covered by paid extra doctor seats
+		if used < effPlan.IncludedDoctors+sub.LastExtraDoctorsBilled {
+			return ExtraDoctorCheckResult{
+				Allowed:         true,
+				Plan:            planKey,
+				BillingInterval: interval,
+				DoctorsUsed:     used,
+				IncludedDoctors: effPlan.IncludedDoctors,
+				ExtraDoctorKES:  effPlan.ExtraDoctorKES,
+			}, nil
+		}
+		termEnd := sub.PeriodEnd
+		if sub.AnnualPeriodEnd != nil {
+			termEnd = *sub.AnnualPeriodEnd
+		} else if sub.PaidUntil != nil {
+			termEnd = *sub.PaidUntil
+		}
+		remMonths := WholeMonthsRemaining(termEnd, now)
+		proratedKES := extraPerMo * remMonths
+
+		if extraPaymentID > 0 {
+			var p Payment
+			if err := tx.Where("id = ? AND tenant_id = ? AND kind = ? AND status = ?",
+				extraPaymentID, tenantID, PaymentKindExtraDoctor, PaymentStatusSucceeded).First(&p).Error; err == nil && p.AmountKES >= proratedKES {
+				return ExtraDoctorCheckResult{
+					Allowed:         true,
+					Plan:            planKey,
+					BillingInterval: interval,
+					DoctorsUsed:     used,
+					IncludedDoctors: effPlan.IncludedDoctors,
+					ExtraDoctorKES:  effPlan.ExtraDoctorKES,
+					RemainingMonths: remMonths,
+					ProratedKES:     proratedKES,
+				}, nil
+			}
+		}
+
+		return ExtraDoctorCheckResult{
+			Allowed:              false,
+			Code:                 ErrCodeExtraDoctorConfirm,
+			Message:              fmt.Sprintf("Adding an extra doctor on your annual plan costs KES %d (KES %d/mo x %d remaining month(s)). Complete checkout to add this doctor.", proratedKES, extraPerMo, remMonths),
+			Plan:                 planKey,
+			BillingInterval:      interval,
+			DoctorsUsed:          used,
+			IncludedDoctors:      effPlan.IncludedDoctors,
+			ExtraDoctorKES:       effPlan.ExtraDoctorKES,
+			RequiresConfirmation: true,
+			RequiresCheckout:     true,
+			RemainingMonths:      remMonths,
+			ProratedKES:          proratedKES,
+		}, nil
+	}
+
+	// Monthly plan: confirm extra monthly line item at next renewal
+	if !confirmExtra {
+		return ExtraDoctorCheckResult{
+			Allowed:              false,
+			Code:                 ErrCodeExtraDoctorConfirm,
+			Message:              fmt.Sprintf("Adding an extra doctor adds KES %d/month at your next renewal.", extraPerMo),
+			Plan:                 planKey,
+			BillingInterval:      interval,
+			DoctorsUsed:          used,
+			IncludedDoctors:      effPlan.IncludedDoctors,
+			ExtraDoctorKES:       effPlan.ExtraDoctorKES,
+			RequiresConfirmation: true,
+			RequiresCheckout:     false,
+		}, nil
+	}
+
+	return ExtraDoctorCheckResult{
+		Allowed:         true,
+		Plan:            planKey,
+		BillingInterval: interval,
+		DoctorsUsed:     used,
+		IncludedDoctors: effPlan.IncludedDoctors,
+		ExtraDoctorKES:  effPlan.ExtraDoctorKES,
+	}, nil
 }

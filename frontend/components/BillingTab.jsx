@@ -30,7 +30,8 @@ export default function BillingTab({ tenant = 'default', pollIntervalMs = POLL_I
   const [subActionBusy, setSubActionBusy] = useState(false)
 
   // Checkout & Polling State (Daraja M-Pesa STK Push + Paystack Card/Mobile Money)
-  const [checkoutTarget, setCheckoutTarget] = useState(null) // { kind: 'pack'|'plan', item: object, providerMode: 'mpesa_daraja'|'paystack', channel: 'card'|'mobile_money' }
+  const [planInterval, setPlanInterval] = useState('monthly') // 'monthly' | 'annual'
+  const [checkoutTarget, setCheckoutTarget] = useState(null) // { kind: 'pack'|'plan'|'extra_doctor', item: object, providerMode: 'mpesa_daraja'|'paystack', channel: 'card'|'mobile_money', billingInterval?: 'monthly'|'annual' }
   const [mpesaPhone, setMpesaPhone] = useState('')
   const [checkoutState, setCheckoutState] = useState('form') // 'form' | 'waiting' | 'succeeded' | 'failed' | 'timeout'
   const [checkoutError, setCheckoutError] = useState('')
@@ -129,26 +130,32 @@ export default function BillingTab({ tenant = 'default', pollIntervalMs = POLL_I
     [tenant, clearPollTimer, loadBilling, pollIntervalMs, pollTimeoutMs]
   )
 
-  const openDarajaCheckout = (kind, itemObj) => {
+  const openDarajaCheckout = (kind, itemObj, billingIntervalOverride) => {
     clearPollTimer()
-    setCheckoutTarget({ kind, item: itemObj, providerMode: 'mpesa_daraja', channel: 'mpesa' })
+    const interval = kind === 'plan' ? billingIntervalOverride || planInterval : undefined
+    setCheckoutTarget({ kind, item: itemObj, providerMode: 'mpesa_daraja', channel: 'mpesa', billingInterval: interval })
     setCheckoutState('form')
     setCheckoutError('')
     setActivePayment(null)
   }
 
-  const startPaystackCheckout = async (kind, itemObj, channel) => {
+  const startPaystackCheckout = async (kind, itemObj, channel, billingIntervalOverride) => {
     clearPollTimer()
-    setCheckoutTarget({ kind, item: itemObj, providerMode: 'paystack', channel })
+    const interval = kind === 'plan' ? billingIntervalOverride || planInterval : undefined
+    setCheckoutTarget({ kind, item: itemObj, providerMode: 'paystack', channel, billingInterval: interval })
     setCheckoutState('waiting')
     setCheckoutError('')
     setActivePayment(null)
     try {
-      const res = await api.post(`/t/${tenant}/admin/billing/checkout/paystack`, {
+      const payload = {
         kind,
         item: itemObj.id,
         channel,
-      })
+      }
+      if (kind === 'plan' && interval) {
+        payload.billing_interval = interval
+      }
+      const res = await api.post(`/t/${tenant}/admin/billing/checkout/paystack`, payload)
       const data = res?.data || {}
       setActivePayment(data)
       if (data.authorization_url && typeof window !== 'undefined' && window.open) {
@@ -191,11 +198,15 @@ export default function BillingTab({ tenant = 'default', pollIntervalMs = POLL_I
 
     setCheckoutState('waiting')
     try {
-      const res = await api.post(`/t/${tenant}/admin/billing/checkout/mpesa`, {
+      const payload = {
         kind: checkoutTarget.kind,
         item: checkoutTarget.item.id,
         phone: cleanPhone,
-      })
+      }
+      if (checkoutTarget.kind === 'plan' && checkoutTarget.billingInterval) {
+        payload.billing_interval = checkoutTarget.billingInterval
+      }
+      const res = await api.post(`/t/${tenant}/admin/billing/checkout/mpesa`, payload)
       const data = res?.data || {}
       setActivePayment(data)
       if (data.payment_id) {
@@ -222,6 +233,32 @@ export default function BillingTab({ tenant = 'default', pollIntervalMs = POLL_I
       setSubActionMsg(url ? `Card management link ready: ${url}` : 'Card management link retrieved.')
     } catch (err) {
       setSubActionMsg(err?.response?.data?.message || 'Unable to generate card management link.')
+    } finally {
+      setSubActionBusy(false)
+    }
+  }
+
+  const dismissPriceNotice = async () => {
+    try {
+      await api.post(`/t/${tenant}/admin/billing/price-notice/dismiss`)
+      setBilling((prev) => (prev ? { ...prev, price_change_notice: '' } : prev))
+    } catch {
+      // ignore
+    }
+  }
+
+  const handleScheduleIntervalSwitch = async (targetInterval) => {
+    setSubActionMsg('')
+    setSubActionBusy(true)
+    try {
+      const res = await api.post(`/t/${tenant}/admin/billing/interval`, {
+        billing_interval: targetInterval,
+        when: targetInterval === 'monthly' ? 'period_end' : 'renewal',
+      })
+      setSubActionMsg(res?.data?.message || `Scheduled switch to ${targetInterval}.`)
+      await loadBilling()
+    } catch (err) {
+      setSubActionMsg(err?.response?.data?.message || 'Unable to change billing interval.')
     } finally {
       setSubActionBusy(false)
     }
@@ -305,6 +342,19 @@ export default function BillingTab({ tenant = 'default', pollIntervalMs = POLL_I
         </div>
       )}
 
+      {billing?.price_change_notice && (
+        <div role="alert" className="rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-3 flex items-center justify-between gap-3 text-xs text-indigo-950">
+          <span className="font-medium">{billing.price_change_notice}</span>
+          <button
+            type="button"
+            onClick={dismissPriceNotice}
+            className="px-2 py-1 border border-indigo-200 rounded bg-white text-indigo-700 hover:bg-indigo-100 text-[11px] font-semibold shrink-0"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
       {alerts.map((al) => (
         <div
           key={al.id}
@@ -343,15 +393,55 @@ export default function BillingTab({ tenant = 'default', pollIntervalMs = POLL_I
 
         <div className="bg-white border rounded-xl p-5 shadow-sm space-y-2">
           <div className="text-xs font-semibold text-slate-500 uppercase">Current Plan & Status</div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
             <span className="text-xl font-bold text-slate-900 capitalize">{planName}</span>
             <span className={`px-2.5 py-0.5 rounded-full text-xs font-bold uppercase ${STATUS_BADGE[status] || STATUS_BADGE.active}`}>
               {status}
             </span>
+            {billing?.plan && billing.plan !== 'free' && (
+              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-slate-100 text-slate-700 border">
+                {billing?.billing_interval === 'annual' ? 'Annual' : 'Monthly'}
+              </span>
+            )}
           </div>
           {status === 'trialing' && billing?.trial_ends_at && (
             <div className="text-xs text-blue-700 font-medium">
-              7-Day Free Trial ends: {new Date(billing.trial_ends_at).toLocaleDateString()} ({billing?.trial_days_remaining ?? 0} days left)
+              14-Day Free Trial ends: {new Date(billing.trial_ends_at).toLocaleDateString()} ({billing?.trial_days_remaining ?? 0} days left)
+            </div>
+          )}
+          {status === 'trialing' && !billing?.trial_ends_at && (
+            <div className="text-xs text-blue-700 font-medium">
+              14-Day Free Trial ({billing?.trial_credits ?? 10} credits · clock starts once booking link &amp; first doctor are active)
+            </div>
+          )}
+          {billing?.doctors && (
+            <div className="text-xs text-slate-600" data-testid="billing-doctors-usage">
+              Doctors: <span className="font-semibold text-slate-900">{billing.doctors.doctors_used}</span>
+              {billing.doctors.included_doctors > 0 ? ` / ${billing.doctors.included_doctors} included` : ' active'}
+              {billing.doctors.extra_doctors > 0 && billing.doctors.extra_doctor_kes ? ` (+${billing.doctors.extra_doctors} extra · KES ${billing.doctors.extra_monthly_kes}/mo)` : ''}
+            </div>
+          )}
+          {canManageBilling && billing?.plan && billing.plan !== 'free' && billing.plan !== 'group' && status === 'active' && (
+            <div className="flex flex-wrap gap-2 pt-1">
+              {billing?.billing_interval === 'annual' ? (
+                <button
+                  type="button"
+                  disabled={subActionBusy || billing?.pending_billing_interval === 'monthly'}
+                  onClick={() => handleScheduleIntervalSwitch('monthly')}
+                  className="px-2.5 py-1 rounded border text-[11px] font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  {billing?.pending_billing_interval === 'monthly' ? 'Switching to Monthly at Period End' : 'Switch to Monthly at Period End'}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={subActionBusy || billing?.pending_billing_interval === 'annual'}
+                  onClick={() => handleScheduleIntervalSwitch('annual')}
+                  className="px-2.5 py-1 rounded border text-[11px] font-semibold text-indigo-700 border-indigo-200 hover:bg-indigo-50 disabled:opacity-50"
+                >
+                  {billing?.pending_billing_interval === 'annual' ? 'Annual Switch Scheduled' : 'Switch to Annual at Renewal (Save 2 Months)'}
+                </button>
+              )}
             </div>
           )}
           {subObj?.period_end && status !== 'trialing' && new Date(subObj.period_end).getFullYear() > 1970 && (
@@ -470,24 +560,60 @@ export default function BillingTab({ tenant = 'default', pollIntervalMs = POLL_I
         </div>
 
         <div className="bg-white border rounded-xl p-5 shadow-sm space-y-3">
-          <div className="flex items-center justify-between border-b pb-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-2">
             <div>
-              <h3 className="font-bold text-slate-900 text-sm">Monthly Plans</h3>
-              <p className="text-xs text-slate-500">Monthly credits reset at period end and spend first.</p>
+              <h3 className="font-bold text-slate-900 text-sm">
+                {planInterval === 'annual' ? 'Annual Plans (2 Months Free)' : 'Monthly Plans'}
+              </h3>
+              <p className="text-xs text-slate-500">
+                {planInterval === 'annual'
+                  ? 'Billed annually (10x monthly price). Credits grant each month & expire at month end.'
+                  : 'Monthly credits reset at period end and spend first.'}
+              </p>
+            </div>
+            <div className="inline-flex rounded-lg border bg-slate-100 p-0.5 text-xs font-semibold" role="group" aria-label="Billing Interval Toggle">
+              <button
+                type="button"
+                onClick={() => setPlanInterval('monthly')}
+                className={`px-2.5 py-1 rounded-md ${planInterval === 'monthly' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'}`}
+              >
+                Monthly
+              </button>
+              <button
+                type="button"
+                onClick={() => setPlanInterval('annual')}
+                className={`px-2.5 py-1 rounded-md ${planInterval === 'annual' ? 'bg-indigo-600 text-white shadow-xs' : 'text-slate-600'}`}
+              >
+                Annual · Save 2 mo
+              </button>
             </div>
           </div>
           <div className="space-y-2">
-            {plans.map((pl) => (
+            {plans.map((pl) => {
+              const monthlyPrice = pl.monthly_kes ?? pl.price_kes ?? 0
+              const annualPrice = pl.annual_kes || monthlyPrice * 10
+              const savingKES = Math.max(0, monthlyPrice * 12 - annualPrice)
+              const displayPrice = planInterval === 'annual' ? annualPrice : monthlyPrice
+              const includedDocs = pl.included_doctors || 0
+              const extraDocKes = pl.extra_doctor_kes
+              return (
               <div key={pl.id} className="border rounded-lg p-3 flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <div className="text-sm font-semibold text-slate-900">{pl.name}</div>
                   <div className="text-xs text-slate-500">
-                    {pl.manual_only ? 'Custom allocation (manual onboarding)' : `${pl.monthly_credits} booking credits / month`}
+                    {pl.manual_only
+                      ? 'Custom allocation (manual onboarding)'
+                      : `${pl.credits_per_month ?? pl.monthly_credits} credits / mo · ${includedDocs} included doctor(s)${extraDocKes ? ` (+KES ${extraDocKes}/mo extra)` : ''}`}
                   </div>
+                  {!pl.manual_only && planInterval === 'annual' && savingKES > 0 && (
+                    <div className="text-[11px] font-semibold text-emerald-700">
+                      Save KES {savingKES.toLocaleString()}/yr vs monthly
+                    </div>
+                  )}
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-sm font-bold text-slate-900 mr-1">
-                    {pl.manual_only ? 'Custom' : `KES ${pl.price_kes}/mo`}
+                    {pl.manual_only ? 'Custom' : `KES ${displayPrice}/${planInterval === 'annual' ? 'yr' : 'mo'}`}
                   </span>
                   {pl.manual_only ? (
                     <button
@@ -513,7 +639,7 @@ export default function BillingTab({ tenant = 'default', pollIntervalMs = POLL_I
                         <button
                           type="button"
                           disabled={!canManageBilling}
-                          onClick={() => openDarajaCheckout('plan', pl)}
+                          onClick={() => openDarajaCheckout('plan', { ...pl, price_kes: displayPrice }, planInterval)}
                           title={!canManageBilling ? 'Requires billing.manage permission' : 'Subscribe with M-Pesa'}
                           className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white disabled:bg-slate-200 disabled:text-slate-500 disabled:cursor-not-allowed"
                         >
@@ -524,7 +650,7 @@ export default function BillingTab({ tenant = 'default', pollIntervalMs = POLL_I
                         <button
                           type="button"
                           disabled={!canManageBilling}
-                          onClick={() => startPaystackCheckout('plan', pl, 'card')}
+                          onClick={() => startPaystackCheckout('plan', { ...pl, price_kes: displayPrice }, 'card', planInterval)}
                           title={!canManageBilling ? 'Requires billing.manage permission' : 'Subscribe by card (recurring)'}
                           className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white disabled:bg-slate-200 disabled:text-slate-500 disabled:cursor-not-allowed"
                         >
@@ -535,7 +661,8 @@ export default function BillingTab({ tenant = 'default', pollIntervalMs = POLL_I
                   )}
                 </div>
               </div>
-            ))}
+              )
+            })}
           </div>
         </div>
       </div>

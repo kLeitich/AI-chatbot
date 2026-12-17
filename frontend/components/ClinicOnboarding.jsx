@@ -29,7 +29,7 @@ const STEPS = [
   { id: 2, title: 'Doctors', subtitle: 'Practitioners & shifts' },
   { id: 3, title: 'Visit Reasons & Safety', subtitle: 'Booking types & emergency' },
   { id: 4, title: 'WhatsApp Setup', subtitle: 'Omnichannel reception' },
-  { id: 5, title: 'Subscription & Trial', subtitle: '7-day free trial & plans' },
+  { id: 5, title: 'Subscription & Trial', subtitle: '14-day free trial & plans' },
   { id: 6, title: 'Launch Booking', subtitle: 'Review & go live' },
 ]
 
@@ -401,7 +401,7 @@ export default function ClinicOnboarding({
         }
         setSuccess(
           url
-            ? `Paystack checkout ready for ${plan.name} Plan. Complete payment in the opened window or proceed with your 7-day trial.`
+            ? `Paystack checkout ready for ${plan.name} Plan. Complete payment in the opened window or proceed with your 14-day trial.`
             : `Checkout initiated for ${plan.name} Plan.`
         )
       } else {
@@ -1255,13 +1255,13 @@ export default function ClinicOnboarding({
           </form>
         )}
 
-        {/* STEP 5: SUBSCRIPTION & 7-DAY FREE TRIAL */}
+        {/* STEP 5: SUBSCRIPTION & 14-DAY FREE TRIAL */}
         {step === 5 && (
           <div className="space-y-5">
             <div>
-              <h3 className="text-base font-bold text-slate-900">5. Subscription Plan & 7-Day Free Trial</h3>
+              <h3 className="text-base font-bold text-slate-900">5. Subscription Plan & 14-Day Free Trial</h3>
               <p className="text-xs text-slate-500">
-                Every new clinic starts with 5 free trial booking credits or a 7-day free trial (whichever ends first). Select a monthly plan now or continue with your free trial.
+                Every new clinic starts with 10 free trial booking credits or a 14-day free trial (whichever ends first). The trial clock starts once your booking link and first doctor schedule are ready.
               </p>
             </div>
 
@@ -1273,11 +1273,13 @@ export default function ClinicOnboarding({
                 <div className="text-blue-900 mt-0.5">
                   {billingInfo?.status === 'active' && billingInfo?.plan && billingInfo.plan !== 'free'
                     ? `Active Plan: ${billingInfo.plan} (${billingInfo.balance ?? 0} credits remaining)`
-                    : `7-Day Free Trial Active (${billingInfo?.trial_days_remaining ?? 7} day(s) remaining · ${billingInfo?.balance ?? 5} credits available)`}
+                    : billingInfo?.trial_started === false
+                      ? `14-Day Free Trial Ready (${billingInfo?.balance ?? 10} credits available · clock starts at launch)`
+                      : `14-Day Free Trial Active (${billingInfo?.trial_days_remaining ?? 14} day(s) remaining · ${billingInfo?.balance ?? 10} credits available)`}
                 </div>
               </div>
               <span className="px-2.5 py-1 rounded-full bg-white border border-blue-200 text-blue-800 font-bold text-[11px]">
-                7-Day Trial Included
+                14-Day Trial Included
               </span>
             </div>
 
@@ -1384,7 +1386,7 @@ export default function ClinicOnboarding({
               >
                 {billingInfo?.status === 'active' && billingInfo?.plan && billingInfo.plan !== 'free'
                   ? 'Continue to Launch'
-                  : 'Continue with 7-Day Free Trial'}
+                  : 'Continue with 14-Day Free Trial'}
               </button>
             </div>
           </div>
@@ -1434,7 +1436,9 @@ export default function ClinicOnboarding({
                 <span className="font-bold text-blue-700 capitalize">
                   {billingInfo?.plan && billingInfo.plan !== 'free'
                     ? `${billingInfo.plan} (${billingInfo.status})`
-                    : `7-Day Free Trial (${billingInfo?.trial_days_remaining ?? 7}d left)`}
+                    : billingInfo?.trial_started === false
+                      ? '14-Day Free Trial (starts on launch)'
+                      : `14-Day Free Trial (${billingInfo?.trial_days_remaining ?? 14}d left)`}
                 </span>
               </div>
             </div>

@@ -305,6 +305,7 @@ type AuditLog struct {
 	Action      string    `gorm:"size:100;not null;index" json:"action"`
 	Entity      string    `gorm:"size:100;not null;index" json:"entity"`
 	EntityID    uint      `gorm:"index" json:"entity_id"`
+	Details     string    `gorm:"type:text" json:"details,omitempty"`
 	IP          string    `gorm:"size:100" json:"ip"`
 }
 

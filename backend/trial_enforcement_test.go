@@ -14,10 +14,10 @@ import (
 	"gorm.io/gorm"
 )
 
-func TestSevenDayTrialEnforcementAndPlatformManagement(t *testing.T) {
+func TestFourteenDayLazyTrialEnforcementAndPlatformManagement(t *testing.T) {
 	app, _, _, _, platTok := setupBillingTestApp(t)
 
-	// 1. Register new clinic -> starts in 7-day free trial with 5 signup credits
+	// 1. Register new clinic -> starts in lazy-clock free trial with 10 signup credits (clock does NOT tick until doctor + booking link enabled)
 	regBody := []byte(`{"company_name":"Kilimani Clinic","admin_email":"founder@kilimani.test","admin_password":"StrongPassword!123"}`)
 	regReq := httptest.NewRequest("POST", "/auth/register", bytes.NewReader(regBody))
 	regReq.Header.Set("Content-Type", "application/json")
@@ -39,24 +39,39 @@ func TestSevenDayTrialEnforcementAndPlatformManagement(t *testing.T) {
 	if err := db.Where("tenant_id = ?", kilimani.ID).First(&sub).Error; err != nil {
 		t.Fatalf("expected subscription created on signup: %v", err)
 	}
-	if sub.Status != SubStatusTrialing || sub.Plan != "free" || sub.TrialEndsAt == nil {
-		t.Fatalf("expected trialing subscription on free plan with trial_ends_at, got %+v", sub)
-	}
-	if diff := sub.TrialEndsAt.Sub(sub.PeriodStart); diff < 6*24*time.Hour || diff > 8*24*time.Hour {
-		t.Fatalf("expected ~7-day trial duration, got %v", diff)
+	if sub.Status != SubStatusTrialing || sub.Plan != "free" || sub.TrialStartedAt != nil || sub.TrialEndsAt != nil {
+		t.Fatalf("expected lazy trialing subscription on free plan with nil trial_started_at/trial_ends_at before doctor setup, got %+v", sub)
 	}
 	lotRem, _, netBal, _, _ := ComputeTenantBalanceTx(db, kilimani.ID, time.Now().UTC())
-	if lotRem != SignupGrantCredits || netBal != 5 {
-		t.Fatalf("expected %d (5) signup trial credits, got lotRem=%d netBal=%d", SignupGrantCredits, lotRem, netBal)
+	if lotRem != SignupGrantCredits || netBal != 10 {
+		t.Fatalf("expected %d (10) signup trial credits, got lotRem=%d netBal=%d", SignupGrantCredits, lotRem, netBal)
+	}
+
+	// Creating an active doctor with working hours + booking_link_enabled starts the 14-day clock
+	docAddReq := httptest.NewRequest("POST", fmt.Sprintf("/t/%s/admin/doctors", kilimani.Slug),
+		strings.NewReader(`{"name":"Dr. Trial Test","work_days":"Mon,Tue,Wed,Thu,Fri,Sat,Sun","work_start":"08:00","work_end":"18:00","slot_minutes":30}`))
+	docAddReq.Header.Set("Authorization", "Bearer "+regOut.Token)
+	docAddReq.Header.Set("Content-Type", "application/json")
+	docAddResp, _ := app.Test(docAddReq, 10000)
+	if docAddResp.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 creating first doctor, got %d", docAddResp.StatusCode)
+	}
+
+	db.Where("tenant_id = ?", kilimani.ID).First(&sub)
+	if sub.TrialStartedAt == nil || sub.TrialEndsAt == nil {
+		t.Fatalf("expected trial clock to start once active doctor + booking_link_enabled present, got %+v", sub)
+	}
+	if diff := sub.TrialEndsAt.Sub(*sub.TrialStartedAt); diff < 13*24*time.Hour || diff > 15*24*time.Hour {
+		t.Fatalf("expected ~14-day trial duration, got %v", diff)
 	}
 
 	// Verify active trial allows online booking
 	allowed, _, _ := CanTenantBookOnline(kilimani.ID, time.Now().UTC())
 	if !allowed {
-		t.Fatalf("expected online booking allowed during 7-day trial")
+		t.Fatalf("expected online booking allowed during 14-day trial")
 	}
 
-	// 2. Expire the 7-day trial -> online booking & dashboard writes must be enforced/blocked
+	// 2. Expire the 14-day trial -> online booking & dashboard writes must be enforced/blocked
 	expiredAt := time.Now().UTC().Add(-2 * time.Hour)
 	db.Model(&Subscription{}).Where("id = ?", sub.ID).Updates(map[string]interface{}{
 		"trial_ends_at": &expiredAt,
@@ -68,15 +83,9 @@ func TestSevenDayTrialEnforcementAndPlatformManagement(t *testing.T) {
 		t.Fatalf("expected booking blocked with TENANT_SUSPENDED after trial expiry, got allowed=%v code=%s", allowedAfter, codeAfter)
 	}
 
-	// Direct bookSlot fails with TENANT_SUSPENDED
-	doc := Doctor{
-		TenantID: kilimani.ID, Name: "Dr. Trial Test", WorkDays: "Mon,Tue,Wed,Thu,Fri,Sat,Sun",
-		WorkStart: "08:00", WorkEnd: "18:00", SlotMinutes: 30, Active: true,
-	}
-	db.Create(&doc)
 	targetDate := nowInAppLocation().Add(48 * time.Hour).Format("2006-01-02")
 	appt := Appointment{
-		TenantID: kilimani.ID, PatientName: "Trial Blocked", Doctor: doc.Name,
+		TenantID: kilimani.ID, PatientName: "Trial Blocked", Doctor: "Dr. Trial Test",
 		Date: targetDate, Time: "10:00", Reason: "checkup", Status: StatusConfirmed,
 	}
 	bErr := db.Transaction(func(tx *gorm.DB) error {
@@ -178,11 +187,11 @@ func TestSevenDayTrialEnforcementAndPlatformManagement(t *testing.T) {
 	}
 }
 
-func TestTrialEndsImmediatelyWhenFiveCreditsExhaustedBeforeSevenDays(t *testing.T) {
+func TestTrialEndsImmediatelyWhenTenCreditsExhaustedBeforeFourteenDays(t *testing.T) {
 	app, _, _, _, _ := setupBillingTestApp(t)
 
-	// 1. Register clinic -> 7-day trial + 5 free credits
-	regBody := []byte(`{"company_name":"Westlands Trial Clinic","admin_email":"trial5@westlands.test","admin_password":"StrongPassword!123"}`)
+	// 1. Register clinic -> 14-day trial + 10 free credits
+	regBody := []byte(`{"company_name":"Westlands Trial Clinic","admin_email":"trial10@westlands.test","admin_password":"StrongPassword!123"}`)
 	regReq := httptest.NewRequest("POST", "/auth/register", bytes.NewReader(regBody))
 	regReq.Header.Set("Content-Type", "application/json")
 	regResp, err := app.Test(regReq, 10000)
@@ -197,16 +206,16 @@ func TestTrialEndsImmediatelyWhenFiveCreditsExhaustedBeforeSevenDays(t *testing.
 		t.Fatalf("failed loading tenant: %v", err)
 	}
 	doc := Doctor{
-		TenantID: tenant.ID, Name: "Dr. Five Credits", WorkDays: "Mon,Tue,Wed,Thu,Fri,Sat,Sun",
-		WorkStart: "08:00", WorkEnd: "18:00", SlotMinutes: 30, Active: true,
+		TenantID: tenant.ID, Name: "Dr. Ten Credits", WorkDays: "Mon,Tue,Wed,Thu,Fri,Sat,Sun",
+		WorkStart: "08:00", WorkEnd: "20:00", SlotMinutes: 30, Active: true,
 	}
 	db.Create(&doc)
 
 	targetDate := nowInAppLocation().Add(48 * time.Hour).Format("2006-01-02")
-	slots := []string{"09:00", "09:30", "10:00", "10:30", "11:00"}
+	slots := []string{"09:00", "09:30", "10:00", "10:30", "11:00", "11:30", "12:00", "12:30", "13:00", "13:30"}
 
-	// Book 4 appointments -> trial remains active with 1 credit remaining
-	for i := 0; i < 4; i++ {
+	// Book 9 appointments -> trial remains active with 1 credit remaining
+	for i := 0; i < 9; i++ {
 		appt := Appointment{
 			TenantID: tenant.ID, PatientName: fmt.Sprintf("Trial P%d", i+1), Doctor: doc.Name,
 			Date: targetDate, Time: slots[i], Reason: "checkup", Status: StatusConfirmed,
@@ -216,54 +225,54 @@ func TestTrialEndsImmediatelyWhenFiveCreditsExhaustedBeforeSevenDays(t *testing.
 			return innerErr
 		})
 		if bErr != nil {
-			t.Fatalf("booking %d of 5 failed: %v", i+1, bErr)
+			t.Fatalf("booking %d of 10 failed: %v", i+1, bErr)
 		}
 	}
 
 	var subMid Subscription
 	db.Where("tenant_id = ?", tenant.ID).First(&subMid)
 	if subMid.Status != SubStatusTrialing {
-		t.Fatalf("expected status=trialing while 1 credit remains before 7 days, got %s", subMid.Status)
+		t.Fatalf("expected status=trialing while 1 credit remains before 14 days, got %s", subMid.Status)
 	}
 	if allowed, _, _ := CanTenantBookOnline(tenant.ID, time.Now().UTC()); !allowed {
 		t.Fatalf("expected online booking allowed while 1 trial credit remains")
 	}
 
-	// 5th booking consumes last free credit -> trial period MUST end immediately (even though <7 days elapsed)
-	appt5 := Appointment{
-		TenantID: tenant.ID, PatientName: "Trial P5", Doctor: doc.Name,
-		Date: targetDate, Time: slots[4], Reason: "checkup", Status: StatusConfirmed,
+	// 10th booking consumes last free credit -> trial period MUST end immediately (even though <14 days elapsed)
+	appt10 := Appointment{
+		TenantID: tenant.ID, PatientName: "Trial P10", Doctor: doc.Name,
+		Date: targetDate, Time: slots[9], Reason: "checkup", Status: StatusConfirmed,
 	}
-	bErr5 := db.Transaction(func(tx *gorm.DB) error {
-		_, innerErr := bookSlot(tx, tenant.ID, &appt5)
+	bErr10 := db.Transaction(func(tx *gorm.DB) error {
+		_, innerErr := bookSlot(tx, tenant.ID, &appt10)
 		return innerErr
 	})
-	if bErr5 != nil {
-		t.Fatalf("5th booking should succeed using the last trial credit, got %v", bErr5)
+	if bErr10 != nil {
+		t.Fatalf("10th booking should succeed using the last trial credit, got %v", bErr10)
 	}
 
 	var subAfter Subscription
 	db.Where("tenant_id = ?", tenant.ID).First(&subAfter)
 	if subAfter.Status != SubStatusSuspended || subAfter.GraceDebt != 0 {
-		t.Fatalf("expected trial to end immediately (status=suspended, grace_debt=0) after 5th credit spent, got %+v", subAfter)
+		t.Fatalf("expected trial to end immediately (status=suspended, grace_debt=0) after 10th credit spent, got %+v", subAfter)
 	}
 
-	// 6th online booking must be blocked (no grace bookings allowed on free trial)
-	allowed6, code6, _ := CanTenantBookOnline(tenant.ID, time.Now().UTC())
-	if allowed6 || code6 != ErrCodeTenantSuspended {
-		t.Fatalf("expected 6th online booking blocked with TENANT_SUSPENDED, got allowed=%v code=%s", allowed6, code6)
+	// 11th online booking must be blocked (no grace bookings allowed on free trial)
+	allowed11, code11, _ := CanTenantBookOnline(tenant.ID, time.Now().UTC())
+	if allowed11 || code11 != ErrCodeTenantSuspended {
+		t.Fatalf("expected 11th online booking blocked with TENANT_SUSPENDED, got allowed=%v code=%s", allowed11, code11)
 	}
-	appt6 := Appointment{
-		TenantID: tenant.ID, PatientName: "Trial P6 Blocked", Doctor: doc.Name,
-		Date: targetDate, Time: "11:30", Reason: "checkup", Status: StatusConfirmed,
+	appt11 := Appointment{
+		TenantID: tenant.ID, PatientName: "Trial P11 Blocked", Doctor: doc.Name,
+		Date: targetDate, Time: "14:00", Reason: "checkup", Status: StatusConfirmed,
 	}
-	bErr6 := db.Transaction(func(tx *gorm.DB) error {
-		_, innerErr := bookSlot(tx, tenant.ID, &appt6)
+	bErr11 := db.Transaction(func(tx *gorm.DB) error {
+		_, innerErr := bookSlot(tx, tenant.ID, &appt11)
 		return innerErr
 	})
 	var ce *InsufficientCreditsError
-	if !errors.As(bErr6, &ce) || ce.Code != ErrCodeTenantSuspended {
-		t.Fatalf("expected 6th bookSlot blocked with TENANT_SUSPENDED, got %v", bErr6)
+	if !errors.As(bErr11, &ce) || ce.Code != ErrCodeTenantSuspended {
+		t.Fatalf("expected 11th bookSlot blocked with TENANT_SUSPENDED, got %v", bErr11)
 	}
 
 	// Billing status reports trial_active=false, trial_expired=true, balance=0

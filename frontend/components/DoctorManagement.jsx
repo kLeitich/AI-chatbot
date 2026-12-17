@@ -48,22 +48,21 @@ export default function DoctorManagement({ tenant = 'default', onDoctorsChanged 
     fetchDoctors()
   }, [fetchDoctors])
 
-  const handleSaveDoctor = async (e) => {
-    e.preventDefault()
-    if (!canManageDoctors) return
-    setDoctorMsg({ error: '', success: '' })
+  const [pendingExtraConfirm, setPendingExtraConfirm] = useState(null)
 
+  const submitDoctorPayload = async (confirmExtra = false) => {
+    setDoctorMsg({ error: '', success: '' })
     if (!doctorForm.name.trim()) {
       setDoctorMsg({ error: 'Doctor name is required', success: '' })
       return
     }
-
     try {
       const payload = {
         ...doctorForm,
         slot_minutes: Number(doctorForm.slot_minutes) || 30,
         consultation_fee: Number(doctorForm.consultation_fee) || 0,
         branch_id: doctorForm.branch_id ? Number(doctorForm.branch_id) : null,
+        confirm_extra_doctor: Boolean(confirmExtra),
       }
       let savedDoc = null
       if (editingDoctor) {
@@ -76,6 +75,7 @@ export default function DoctorManagement({ tenant = 'default', onDoctorsChanged 
         setDoctorMsg({ error: '', success: 'Doctor added successfully!' })
       }
 
+      setPendingExtraConfirm(null)
       setEditingDoctor(null)
       setDoctorForm(INITIAL_DOCTOR_FORM)
       setCustomSpecialtyMode(false)
@@ -87,8 +87,22 @@ export default function DoctorManagement({ tenant = 'default', onDoctorsChanged 
           : doctors
       onDoctorsChanged?.(syncedList)
     } catch (err) {
+      const code = err?.response?.data?.code
+      const extraInfo = err?.response?.data?.extra_doctor
+      if (code === 'EXTRA_DOCTOR_CONFIRM_REQUIRED' && extraInfo) {
+        setPendingExtraConfirm(extraInfo)
+        setDoctorMsg({ error: '', success: '' })
+        return
+      }
+      setPendingExtraConfirm(null)
       setDoctorMsg({ error: err?.response?.data?.message || 'Failed to save doctor', success: '' })
     }
+  }
+
+  const handleSaveDoctor = async (e) => {
+    e.preventDefault()
+    if (!canManageDoctors) return
+    await submitDoctorPayload(false)
   }
 
   const handleEditClick = (doc) => {
@@ -182,6 +196,30 @@ export default function DoctorManagement({ tenant = 'default', onDoctorsChanged 
       {doctorMsg.success && (
         <div className="p-3 bg-green-50 border border-green-200 text-green-700 text-sm rounded-lg">
           {doctorMsg.success}
+        </div>
+      )}
+      {pendingExtraConfirm && (
+        <div className="p-4 bg-amber-50 border border-amber-300 text-amber-950 rounded-xl space-y-2 text-xs">
+          <div className="font-bold">Extra Doctor Seat Confirmation Required</div>
+          <p>{pendingExtraConfirm.message}</p>
+          <div className="flex flex-wrap gap-2">
+            {!pendingExtraConfirm.requires_checkout && (
+              <button
+                type="button"
+                onClick={() => submitDoctorPayload(true)}
+                className="px-3 py-1.5 rounded-lg bg-amber-700 hover:bg-amber-800 text-white font-semibold"
+              >
+                Confirm &amp; Add (+KES {pendingExtraConfirm.extra_doctor_kes}/mo)
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setPendingExtraConfirm(null)}
+              className="px-3 py-1.5 rounded-lg border border-amber-300 bg-white text-amber-900 font-semibold"
+            >
+              Cancel
+            </button>
+          </div>
         </div>
       )}
 

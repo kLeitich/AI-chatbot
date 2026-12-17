@@ -51,11 +51,21 @@ export default function PlatformDashboardPage() {
   const [appointmentsData, setAppointmentsData] = useState({ appointments: [], total: 0, page: 1, limit: 20 })
   const [auditData, setAuditData] = useState({ logs: [], total: 0, page: 1, limit: 50 })
   const [billingTenants, setBillingTenants] = useState([])
-  const [billingPlansData, setBillingPlansData] = useState({ plans: [], packs: [], trial_days: 7 })
+  const [billingPlansData, setBillingPlansData] = useState({ plans: [], packs: [], trial_days: 14 })
   const [billPlanFilter, setBillPlanFilter] = useState('')
   const [billStatusFilter, setBillStatusFilter] = useState('')
   const [mismatchPayments, setMismatchPayments] = useState([])
   const [unallocatedPayments, setUnallocatedPayments] = useState([])
+  const [priceBookMeta, setPriceBookMeta] = useState({ active: null, versions: [], stale_price_book_banner: false, days_since_last_change: 0 })
+  const [priceDraft, setPriceDraft] = useState(null)
+  const [priceApplyToExisting, setPriceApplyToExisting] = useState(false)
+  const [priceEffectiveFrom, setPriceEffectiveFrom] = useState('')
+  const [priceConfirmLarge, setPriceConfirmLarge] = useState(false)
+  const [priceTypedConfirm, setPriceTypedConfirm] = useState('')
+  const [priceReason, setPriceReason] = useState('')
+  const [priceBusy, setPriceBusy] = useState(false)
+  const [priceErr, setPriceErr] = useState('')
+  const [priceMsg, setPriceMsg] = useState('')
   const [adjustTarget, setAdjustTarget] = useState(null)
   const [adjustForm, setAdjustForm] = useState({ type: 'grant_credits', quantity: 20, plan: 'starter', status: 'active', reason: '' })
   const [adjustError, setAdjustError] = useState('')
@@ -193,7 +203,7 @@ export default function PlatformDashboardPage() {
     try {
       const [tRes, pRes, mRes, uRes] = await Promise.all([
         api.get('/platform/billing/tenants'),
-        api.get('/platform/billing/plans').catch(() => ({ data: { plans: [], packs: [], trial_days: 7 } })),
+        api.get('/platform/billing/plans').catch(() => ({ data: { plans: [], packs: [], trial_days: 14 } })),
         api.get('/platform/billing/payments?status=amount_mismatch').catch(() => ({ data: [] })),
         api.get('/platform/billing/unallocated').catch(() => ({ data: [] })),
       ])
@@ -203,7 +213,7 @@ export default function PlatformDashboardPage() {
         setBillingPlansData({
           plans: Array.isArray(pRes.data.plans) ? pRes.data.plans : [],
           packs: Array.isArray(pRes.data.packs) ? pRes.data.packs : [],
-          trial_days: pRes.data.trial_days || 7,
+          trial_days: pRes.data.trial_days || 14,
         })
       }
       setMismatchPayments(Array.isArray(mRes.data) ? mRes.data : [])
@@ -212,6 +222,62 @@ export default function PlatformDashboardPage() {
       console.error(err)
     }
   }, [])
+
+  const loadPriceBook = useCallback(async () => {
+    try {
+      const res = await api.get('/platform/pricebook')
+      const payload = res?.data || {}
+      setPriceBookMeta({
+        active: payload.active || null,
+        versions: Array.isArray(payload.versions) ? payload.versions : [],
+        stale_price_book_banner: Boolean(payload.stale_price_book_banner),
+        days_since_last_change: Number(payload.days_since_last_change || 0),
+      })
+      if (payload.active?.data) {
+        setPriceDraft(JSON.parse(JSON.stringify(payload.active.data)))
+      }
+    } catch (err) {
+      console.error(err)
+    }
+  }, [])
+
+  const handlePublishPriceBook = async (e) => {
+    e.preventDefault()
+    if (!priceDraft) return
+    setPriceErr('')
+    setPriceMsg('')
+    if (String(priceTypedConfirm).trim() !== 'CHANGE PRICES') {
+      setPriceErr('Type CHANGE PRICES exactly to confirm pricing update.')
+      return
+    }
+    if (String(priceReason).trim().length < 10) {
+      setPriceErr('Reason is required (minimum 10 characters).')
+      return
+    }
+    setPriceBusy(true)
+    try {
+      const payload = {
+        typed_confirmation: String(priceTypedConfirm).trim(),
+        reason: String(priceReason).trim(),
+        apply_to_existing: priceApplyToExisting,
+        confirm_large_change: priceConfirmLarge,
+        data: priceDraft,
+      }
+      if (priceEffectiveFrom.trim()) {
+        payload.effective_from = new Date(priceEffectiveFrom).toISOString()
+      }
+      const res = await api.post('/platform/pricebook', payload)
+      setPriceMsg(`Saved price book v${res?.data?.version?.id || ''} (${res?.data?.version?.status || 'active'}).`)
+      setPriceTypedConfirm('')
+      setPriceReason('')
+      setPriceConfirmLarge(false)
+      await Promise.all([loadPriceBook(), loadBillingTenants()])
+    } catch (err) {
+      setPriceErr(err?.response?.data?.message || 'Failed to publish price book')
+    } finally {
+      setPriceBusy(false)
+    }
+  }
 
   const submitBillingAdjust = async (e) => {
     e.preventDefault()
@@ -276,7 +342,11 @@ export default function PlatformDashboardPage() {
 
   useEffect(() => {
     if (tab === 'billing') loadBillingTenants()
-  }, [loadBillingTenants, tab])
+    if (tab === 'pricing') {
+      loadBillingTenants()
+      loadPriceBook()
+    }
+  }, [loadBillingTenants, loadPriceBook, tab])
 
   const filteredTenants = useMemo(() => {
     const q = searchQuery.trim().toLowerCase()
@@ -317,6 +387,7 @@ export default function PlatformDashboardPage() {
     { id: 'appointments', label: `Appointments (${appointmentsData.total || 0})`, icon: CalendarDays },
     { id: 'audit', label: `Audit Logs (${auditData.total || 0})`, icon: History },
     { id: 'billing', label: `Billing (${billingTenants.length})`, icon: CreditCard },
+    { id: 'pricing', label: 'Pricing', icon: ShieldCheck },
   ]
 
   const sidebarContent = (
@@ -1067,14 +1138,14 @@ export default function PlatformDashboardPage() {
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div>
                           <h3 className="text-sm font-bold text-[#171923]">
-                            Subscription Plans &amp; 7-Day Trial Overview
+                            Subscription Plans &amp; 14-Day Trial Overview
                           </h3>
                           <p className="text-xs text-[#707582]">
-                            Active plan distribution across all clinics ({billingPlansData.trial_days}-day default trial for new signups).
+                            Active plan distribution across all clinics ({billingPlansData.trial_days || 14}-day default trial for new signups).
                           </p>
                         </div>
                         <span className="rounded-full bg-[#D6FF3D] px-2.5 py-0.5 text-[11px] font-bold text-[#171923]">
-                          {billingPlansData.trial_days}-Day Trial Policy
+                          {billingPlansData.trial_days || 14}-Day Trial Policy
                         </span>
                       </div>
                       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
@@ -1176,9 +1247,17 @@ export default function PlatformDashboardPage() {
                               <td className="px-4 py-3">
                                 <div className="font-bold text-[#171923]">{bt.name}</div>
                                 <div className="text-[11px] font-mono text-[#707582]">{bt.slug}</div>
+                                {bt.trial_flag_reason && (
+                                  <span className="mt-1 inline-block rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900 border border-amber-300">
+                                    Review: {bt.trial_flag_reason}
+                                  </span>
+                                )}
                               </td>
                               <td className="px-4 py-3 capitalize font-semibold text-[#171923]">
                                 {bt.plan || 'free'}
+                                {bt.billing_interval === 'annual' && (
+                                  <span className="ml-1 text-[10px] font-normal text-indigo-700">(Annual)</span>
+                                )}
                               </td>
                               <td className="px-4 py-3">
                                 <span
@@ -1308,6 +1387,347 @@ export default function PlatformDashboardPage() {
                   )}
                 </div>
               )}
+
+              {/* Tab 7: Pricing (Platform Price Book Management) */}
+              {tab === 'pricing' && (
+                <div className="space-y-5">
+                  {priceBookMeta.stale_price_book_banner && (
+                    <div role="alert" className="rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950 font-medium">
+                      Notice: The active price book has not been updated in over 12 months ({priceBookMeta.days_since_last_change} days). Review plan &amp; pack pricing below.
+                    </div>
+                  )}
+
+                  {priceDraft && (
+                    <form onSubmit={handlePublishPriceBook} className="rounded-2xl border border-[#E6E7EB] bg-white p-5 shadow-card space-y-5">
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E6E7EB] pb-3">
+                        <div>
+                          <h3 className="text-sm font-bold text-[#171923]">
+                            Editable Price Book (Active: v{priceBookMeta.active?.id || 1})
+                          </h3>
+                          <p className="text-xs text-[#707582]">
+                            All amounts are integer KES. Existing subscribers keep their current price snapshot unless Apply to Existing (30-day advance notice) is selected.
+                          </p>
+                        </div>
+                      </div>
+
+                      {priceErr && (
+                        <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700">{priceErr}</div>
+                      )}
+                      {priceMsg && (
+                        <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-700">{priceMsg}</div>
+                      )}
+
+                      {/* Plans Table */}
+                      <div className="overflow-x-auto">
+                        <table className="min-w-full text-xs">
+                          <thead className="bg-[#F5F5F0] border-b border-[#E6E7EB] text-[#707582]">
+                            <tr>
+                              <th className="px-3 py-2 text-left uppercase">Plan</th>
+                              <th className="px-3 py-2 text-left uppercase">Monthly (KES)</th>
+                              <th className="px-3 py-2 text-left uppercase">Annual (KES)</th>
+                              <th className="px-3 py-2 text-left uppercase">Credits / mo</th>
+                              <th className="px-3 py-2 text-left uppercase">Included Docs</th>
+                              <th className="px-3 py-2 text-left uppercase">Extra Doc (KES)</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-[#E6E7EB]">
+                            {(priceDraft.plans || []).map((pl, idx) => (
+                              <tr key={pl.key}>
+                                <td className="px-3 py-2 font-bold capitalize">{pl.name || pl.key}</td>
+                                <td className="px-3 py-2">
+                                  <input
+                                    type="number"
+                                    min={1}
+                                    aria-label={`${pl.key} monthly_kes`}
+                                    className="w-24 border rounded-lg px-2 py-1 text-xs"
+                                    value={pl.monthly_kes}
+                                    onChange={(e) => {
+                                      const val = Number(e.target.value) || 0
+                                      setPriceDraft((prev) => ({
+                                        ...prev,
+                                        plans: prev.plans.map((p, i) => (i === idx ? { ...p, monthly_kes: val } : p)),
+                                      }))
+                                    }}
+                                  />
+                                </td>
+                                <td className="px-3 py-2">
+                                  <input
+                                    type="number"
+                                    min={1}
+                                    aria-label={`${pl.key} annual_kes`}
+                                    className="w-28 border rounded-lg px-2 py-1 text-xs"
+                                    value={pl.annual_kes}
+                                    onChange={(e) => {
+                                      const val = Number(e.target.value) || 0
+                                      setPriceDraft((prev) => ({
+                                        ...prev,
+                                        plans: prev.plans.map((p, i) => (i === idx ? { ...p, annual_kes: val } : p)),
+                                      }))
+                                    }}
+                                  />
+                                </td>
+                                <td className="px-3 py-2">
+                                  <input
+                                    type="number"
+                                    min={1}
+                                    className="w-20 border rounded-lg px-2 py-1 text-xs"
+                                    value={pl.credits_per_month}
+                                    onChange={(e) => {
+                                      const val = Number(e.target.value) || 0
+                                      setPriceDraft((prev) => ({
+                                        ...prev,
+                                        plans: prev.plans.map((p, i) => (i === idx ? { ...p, credits_per_month: val } : p)),
+                                      }))
+                                    }}
+                                  />
+                                </td>
+                                <td className="px-3 py-2">
+                                  <input
+                                    type="number"
+                                    min={1}
+                                    className="w-16 border rounded-lg px-2 py-1 text-xs"
+                                    value={pl.included_doctors}
+                                    onChange={(e) => {
+                                      const val = Number(e.target.value) || 0
+                                      setPriceDraft((prev) => ({
+                                        ...prev,
+                                        plans: prev.plans.map((p, i) => (i === idx ? { ...p, included_doctors: val } : p)),
+                                      }))
+                                    }}
+                                  />
+                                </td>
+                                <td className="px-3 py-2">
+                                  {pl.extra_doctor_kes == null ? (
+                                    <span className="text-[#707582]">Not allowed</span>
+                                  ) : (
+                                    <input
+                                      type="number"
+                                      min={1}
+                                      className="w-24 border rounded-lg px-2 py-1 text-xs"
+                                      value={pl.extra_doctor_kes}
+                                      onChange={(e) => {
+                                        const val = Number(e.target.value) || 0
+                                        setPriceDraft((prev) => ({
+                                          ...prev,
+                                          plans: prev.plans.map((p, i) => (i === idx ? { ...p, extra_doctor_kes: val } : p)),
+                                        }))
+                                      }}
+                                    />
+                                  )}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+
+                      {/* Packs & Trial Defaults */}
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        <div className="border rounded-xl p-3 bg-[#F5F5F0]/60 space-y-2 text-xs">
+                          <div className="font-bold text-[#171923]">Credit Packs</div>
+                          {(priceDraft.packs || []).map((pk, idx) => (
+                            <div key={pk.key} className="flex items-center justify-between gap-2">
+                              <span className="font-medium">{pk.name || pk.key}</span>
+                              <div className="flex items-center gap-2">
+                                <input
+                                  type="number"
+                                  min={1}
+                                  className="w-16 border rounded px-2 py-1 bg-white"
+                                  value={pk.credits}
+                                  onChange={(e) => {
+                                    const val = Number(e.target.value) || 0
+                                    setPriceDraft((prev) => ({
+                                      ...prev,
+                                      packs: prev.packs.map((x, i) => (i === idx ? { ...x, credits: val } : x)),
+                                    }))
+                                  }}
+                                />
+                                <span>cr / KES</span>
+                                <input
+                                  type="number"
+                                  min={1}
+                                  className="w-20 border rounded px-2 py-1 bg-white"
+                                  value={pk.price_kes}
+                                  onChange={(e) => {
+                                    const val = Number(e.target.value) || 0
+                                    setPriceDraft((prev) => ({
+                                      ...prev,
+                                      packs: prev.packs.map((x, i) => (i === idx ? { ...x, price_kes: val } : x)),
+                                    }))
+                                  }}
+                                />
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                        <div className="border rounded-xl p-3 bg-[#F5F5F0]/60 space-y-2 text-xs">
+                          <div className="font-bold text-[#171923]">Trial &amp; Impact Preview</div>
+                          <div className="grid grid-cols-3 gap-2">
+                            <label className="block">
+                              <span className="text-[11px] text-[#707582]">Trial Days</span>
+                              <input
+                                type="number"
+                                min={1}
+                                className="w-full border rounded px-2 py-1 bg-white mt-0.5"
+                                value={priceDraft.trial?.days ?? 14}
+                                onChange={(e) =>
+                                  setPriceDraft((prev) => ({ ...prev, trial: { ...prev.trial, days: Number(e.target.value) || 1 } }))
+                                }
+                              />
+                            </label>
+                            <label className="block">
+                              <span className="text-[11px] text-[#707582]">Trial Credits</span>
+                              <input
+                                type="number"
+                                min={1}
+                                className="w-full border rounded px-2 py-1 bg-white mt-0.5"
+                                value={priceDraft.trial?.credits ?? 10}
+                                onChange={(e) =>
+                                  setPriceDraft((prev) => ({ ...prev, trial: { ...prev.trial, credits: Number(e.target.value) || 1 } }))
+                                }
+                              />
+                            </label>
+                            <label className="block">
+                              <span className="text-[11px] text-[#707582]">Max Wait (d)</span>
+                              <input
+                                type="number"
+                                min={1}
+                                className="w-full border rounded px-2 py-1 bg-white mt-0.5"
+                                value={priceDraft.trial?.max_wait_days ?? 30}
+                                onChange={(e) =>
+                                  setPriceDraft((prev) => ({ ...prev, trial: { ...prev.trial, max_wait_days: Number(e.target.value) || 1 } }))
+                                }
+                              />
+                            </label>
+                          </div>
+                          {(() => {
+                            const activePlansMap = new Map((priceBookMeta.active?.data?.plans || []).map((p) => [p.key, p]))
+                            const draftPlansMap = new Map((priceDraft.plans || []).map((p) => [p.key, p]))
+                            let affected = 0
+                            let deltaKES = 0
+                            for (const bt of billingTenants) {
+                              const k = (bt.plan || '').toLowerCase()
+                              const oldPl = activePlansMap.get(k)
+                              const newPl = draftPlansMap.get(k)
+                              if (!oldPl || !newPl) continue
+                              if (bt.status !== 'active' && bt.status !== 'past_due') continue
+                              if (oldPl.monthly_kes !== newPl.monthly_kes || oldPl.annual_kes !== newPl.annual_kes) {
+                                affected += 1
+                                deltaKES += bt.billing_interval === 'annual' ? Math.round((newPl.annual_kes - oldPl.annual_kes) / 12) : newPl.monthly_kes - oldPl.monthly_kes
+                              }
+                            }
+                            return (
+                              <div className="pt-2 border-t text-[11px] text-[#171923]" data-testid="pricing-impact-preview">
+                                Impact preview: <strong>{affected}</strong> active subscription(s) affected · Estimated monthly delta:{' '}
+                                <strong>{deltaKES >= 0 ? `+KES ${deltaKES}` : `-KES ${Math.abs(deltaKES)}`}</strong>
+                              </div>
+                            )
+                          })()}
+                        </div>
+                      </div>
+
+                      {/* Confirmation Controls */}
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                        <div>
+                          <label htmlFor="price-effective-from" className="block font-semibold text-[#171923] mb-1">
+                            Schedule Effective From (optional)
+                          </label>
+                          <input
+                            id="price-effective-from"
+                            type="datetime-local"
+                            className="w-full border rounded-xl px-3 py-2 bg-white"
+                            value={priceEffectiveFrom}
+                            onChange={(e) => setPriceEffectiveFrom(e.target.value)}
+                          />
+                        </div>
+                        <div>
+                          <label htmlFor="price-typed-confirm" className="block font-semibold text-[#171923] mb-1">
+                            Type &quot;CHANGE PRICES&quot; to confirm *
+                          </label>
+                          <input
+                            id="price-typed-confirm"
+                            type="text"
+                            required
+                            placeholder="CHANGE PRICES"
+                            className="w-full border rounded-xl px-3 py-2 bg-white"
+                            value={priceTypedConfirm}
+                            onChange={(e) => setPriceTypedConfirm(e.target.value)}
+                          />
+                        </div>
+                      </div>
+                      <div className="space-y-2 text-xs">
+                        <label className="flex items-center gap-2">
+                          <input
+                            type="checkbox"
+                            checked={priceApplyToExisting}
+                            onChange={(e) => setPriceApplyToExisting(e.target.checked)}
+                          />
+                          <span>Apply to existing subscribers (effective at first renewal at least 30 days after publish)</span>
+                        </label>
+                        <label className="flex items-center gap-2">
+                          <input
+                            type="checkbox"
+                            checked={priceConfirmLarge}
+                            onChange={(e) => setPriceConfirmLarge(e.target.checked)}
+                          />
+                          <span>Confirm large price changes (&gt; +/-50% vs current version)</span>
+                        </label>
+                      </div>
+                      <div>
+                        <label htmlFor="price-reason" className="block text-xs font-semibold text-[#171923] mb-1">
+                          Audit Reason * (min 10 characters)
+                        </label>
+                        <textarea
+                          id="price-reason"
+                          rows={2}
+                          required
+                          minLength={10}
+                          className="w-full border rounded-xl p-2.5 text-xs bg-white"
+                          value={priceReason}
+                          onChange={(e) => setPriceReason(e.target.value)}
+                        />
+                      </div>
+                      <div className="flex justify-end">
+                        <button
+                          type="submit"
+                          disabled={priceBusy}
+                          className="px-4 py-2 rounded-xl bg-[#304BFF] hover:bg-[#243CE0] text-white text-xs font-semibold disabled:opacity-50"
+                        >
+                          {priceBusy ? 'Publishing...' : priceEffectiveFrom ? 'Schedule Price Book' : 'Publish Price Book'}
+                        </button>
+                      </div>
+                    </form>
+                  )}
+
+                  <div className="rounded-2xl border border-[#E6E7EB] bg-white p-5 shadow-card space-y-3">
+                    <h3 className="text-sm font-bold text-[#171923]">Price Book History</h3>
+                    <div className="overflow-x-auto">
+                      <table className="min-w-full text-xs">
+                        <thead className="bg-[#F5F5F0] border-b border-[#E6E7EB] text-[#707582]">
+                          <tr>
+                            <th className="px-3 py-2 text-left">Version</th>
+                            <th className="px-3 py-2 text-left">Status</th>
+                            <th className="px-3 py-2 text-left">Effective From</th>
+                            <th className="px-3 py-2 text-left">Apply Existing</th>
+                            <th className="px-3 py-2 text-left">Note</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[#E6E7EB]">
+                          {(priceBookMeta.versions || []).map((v) => (
+                            <tr key={v.id}>
+                              <td className="px-3 py-2 font-mono font-bold">v{v.id}</td>
+                              <td className="px-3 py-2 uppercase font-semibold">{v.status}</td>
+                              <td className="px-3 py-2 font-mono">{v.effective_from ? new Date(v.effective_from).toLocaleString() : '-'}</td>
+                              <td className="px-3 py-2">{v.apply_to_existing ? 'Yes (+30d)' : 'No'}</td>
+                              <td className="px-3 py-2 text-[#707582]">{v.note}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </main>
@@ -1348,13 +1768,13 @@ export default function PlatformDashboardPage() {
                   setAdjustForm({
                     ...adjustForm,
                     type: nextType,
-                    quantity: nextType === 'set_trial' ? 7 : nextType === 'extend_period' ? 14 : adjustForm.quantity,
+                    quantity: nextType === 'set_trial' ? 14 : nextType === 'extend_period' ? 14 : adjustForm.quantity,
                   })
                 }}
               >
                 <option value="grant_credits">Grant Credits</option>
                 <option value="set_plan">Set Subscription Plan</option>
-                <option value="set_trial">Start / Reset 7-Day Trial</option>
+                <option value="set_trial">Start / Reset 14-Day Trial</option>
                 <option value="set_status">Set Subscription Status</option>
                 <option value="extend_period">Extend Period / Trial (Days)</option>
               </select>

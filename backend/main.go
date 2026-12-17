@@ -462,6 +462,8 @@ func main() {
 	billing.Post("/checkout/paystack", requirePermission(PermBillingManage), initiatePaystackCheckoutHandler)
 	billing.Get("/paystack/verify", requirePermission(PermBillingView), verifyPaystackTransactionHandler)
 	billing.Post("/subscriptions/cancel", requirePermission(PermBillingManage), cancelTenantSubscriptionHandler)
+	billing.Post("/interval", requirePermission(PermBillingManage), switchBillingIntervalHandler)
+	billing.Post("/price-notice/dismiss", requirePermission(PermBillingView), dismissPriceChangeNoticeHandler)
 	billing.Get("/subscriptions/manage-link", requirePermission(PermBillingManage), getPaystackManageLinkHandler)
 	billing.Post("/ratiba", requirePermission(PermBillingManage), initiateDarajaRatibaHandler)
 	billing.Post("/c2b/register", requirePermission(PermBillingManage), registerDarajaC2BHandler)
@@ -521,6 +523,8 @@ func registerPlatformRoutes(app *fiber.App) {
 	platform.Get("/billing/payments", listPlatformBillingPaymentsHandler)
 	platform.Get("/billing/unallocated", listPlatformUnallocatedPaymentsHandler)
 	platform.Post("/billing/tenants/:id/adjust", platformBillingAdjustHandler)
+	platform.Get("/pricebook", getPlatformPriceBookHandler)
+	platform.Post("/pricebook", createPlatformPriceBookHandler)
 	platform.Get("/security/chatwoot-unsigned", listPlatformChatwootUnsignedHandler)
 }
 
