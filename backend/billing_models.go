@@ -65,7 +65,10 @@ type Subscription struct {
 	PastDueSince             *time.Time `json:"past_due_since,omitempty"`
 	RenewalAttempts          int        `gorm:"default:0" json:"renewal_attempts"`
 	LastRenewalAttemptAt     *time.Time `json:"last_renewal_attempt_at,omitempty"`
+	NextRenewalAttemptAt     *time.Time `json:"next_renewal_attempt_at,omitempty"`
 	RatibaActive             bool       `gorm:"default:false" json:"ratiba_active"`
+	RatibaRef                string     `gorm:"size:120" json:"ratiba_ref,omitempty"`
+	RatibaInterval           string     `gorm:"size:20" json:"ratiba_interval,omitempty"`
 	Provider                 string     `gorm:"size:30" json:"provider,omitempty"`
 	ProviderRef              string     `gorm:"size:120" json:"provider_ref,omitempty"`
 	EmailToken               string     `gorm:"size:120" json:"-"`
@@ -191,9 +194,10 @@ type Payment struct {
 	Status        string    `gorm:"size:30;not null;default:'pending'" json:"status"`
 	ProviderRef   string    `gorm:"index;size:120" json:"provider_ref,omitempty"`
 	ReceiptNumber *string   `gorm:"uniqueIndex;size:120" json:"receipt_number,omitempty"`
-	ResultCode    string    `gorm:"size:50" json:"result_code,omitempty"`
-	ResultDesc    string    `gorm:"size:255" json:"result_desc,omitempty"`
-	MaskedPhone   string    `gorm:"size:30" json:"masked_phone,omitempty"`
+	ResultCode            string  `gorm:"size:50" json:"result_code,omitempty"`
+	ResultDesc            string  `gorm:"size:255" json:"result_desc,omitempty"`
+	MaskedPhone           string  `gorm:"size:30" json:"masked_phone,omitempty"`
+	RenewalIdempotencyKey *string `gorm:"uniqueIndex;size:120" json:"renewal_idempotency_key,omitempty"`
 	CreatedAt     time.Time `json:"created_at"`
 	UpdatedAt     time.Time `json:"updated_at"`
 }

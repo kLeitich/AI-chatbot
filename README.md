@@ -303,6 +303,15 @@ You can configure the model via `GROQ_MODEL` environment variable. Some options:
   - `META_GRAPH_API_VERSION` defaults to `v24.0` (actively supported until Feb 2028).
   - Non-final submitted templates are polled every 15 minutes automatically. For real-time webhook status updates, set `META_TEMPLATE_WEBHOOK_ENABLED=true`, `META_WEBHOOK_VERIFY_TOKEN`, and `META_APP_SECRET`, then subscribe your Meta App (`WhatsApp > Configuration > Webhook fields`) to **`message_template_status_update`** pointing to `GET/POST /webhooks/meta/whatsapp`.
 
+## M-Pesa Daraja Renewals & Ratiba Standing Orders
+- **Automatic STK Push Renewals**: Enabled whenever `BILLING_ENABLED=true` and `DARAJA_ENABLED=true`. Sends in-app renewal reminders at 7, 3, and 1 days before due date, initiates STK push on due date (`+0`) and retries at `+1`, `+3`, and `+5` days (max 3 attempts total; stops immediately once paid). Never initiates STK pushes during Africa/Nairobi quiet hours (`21:00–07:00`); defers to `08:00` Africa/Nairobi.
+- **Ratiba Standing Orders (`DARAJA_RATIBA_ENABLED=false` by default)**:
+  - **Safaricom Product Requirement**: Safaricom must explicitly enable the **M-Pesa Ratiba Standing Order** product on your Paybill/Till shortcode before setting `DARAJA_RATIBA_ENABLED=true`. When disabled or rejected by Safaricom, Booka logs the fallback safely and automatically falls back to standard STK Push renewals.
+  - **Sandbox Verification Steps**:
+    1. Set `DARAJA_RATIBA_ENABLED=true`, `DARAJA_ENV=sandbox`, valid sandbox `DARAJA_CONSUMER_KEY`, `DARAJA_CONSUMER_SECRET`, `DARAJA_SHORTCODE`, `DARAJA_CALLBACK_BASE_URL` (HTTPS neutral URL), and `DARAJA_CALLBACK_TOKEN`.
+    2. Invoke `POST /t/{tenant}/admin/billing/ratiba` with `{"plan":"growth","billing_interval":"monthly","phone":"2547..."}`.
+    3. Approve the Ratiba prompt on the test handset / simulator; Safaricom posts the mandate & recurring debit callbacks to `POST /webhooks/payments/ratiba/{DARAJA_CALLBACK_TOKEN}`, verified for token, mandate ref, expected KES amount, and replay idempotency before extending the subscription.
+
 ## References
 - [Groq API Docs](https://console.groq.com/docs)
 - [Fiber Docs](https://docs.gofiber.io/)

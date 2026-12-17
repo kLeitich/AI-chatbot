@@ -348,7 +348,7 @@ func reconcilePaystackCharge(paymentID uint, reference, actor, ip string) error 
 		return nil
 	}
 
-	expectedKES, okPrice := lookupCatalogPriceKES(payment.Kind, payment.Item)
+	expectedKES, okPrice := lookupExpectedPaymentAmountKES(&payment)
 	if !okPrice {
 		expectedKES = payment.AmountKES
 	}
@@ -604,8 +604,13 @@ func handlePaystackRenewalCharge(ref string, env *paystackWebhookEnvelope, event
 		return nil
 	}
 
-	plan, okPlan := FindBillingPlan(sub.Plan)
-	if !okPlan || plan.ManualOnly {
+	effPlan, _, _ := EffectivePlanSnapshot(db, *sub, nowUTC)
+	expectedKES := effPlan.MonthlyKES
+	interval := strings.ToLower(strings.TrimSpace(sub.BillingInterval))
+	if interval == BillingIntervalAnnual {
+		expectedKES = effPlan.AnnualKES
+	}
+	if expectedKES <= 0 {
 		return nil
 	}
 
@@ -622,16 +627,17 @@ func handlePaystackRenewalCharge(ref string, env *paystackWebhookEnvelope, event
 		return nil
 	}
 
-	if strings.ToUpper(strings.TrimSpace(vRes.Currency)) != "KES" || !vRes.HasAmount || vRes.AmountKES != plan.PriceKES {
+	if strings.ToUpper(strings.TrimSpace(vRes.Currency)) != "KES" || !vRes.HasAmount || vRes.AmountKES != expectedKES {
 		pMismatch := Payment{
-			TenantID:    sub.TenantID,
-			Provider:    PaymentProviderPaystack,
-			Kind:        PaymentKindPlan,
-			Item:        plan.ID,
-			AmountKES:   vRes.AmountKES,
-			Status:      PaymentStatusAmountMismatch,
-			ProviderRef: ref,
-			ResultDesc:  fmt.Sprintf("Renewal mismatch: expected KES %d, got %s %d", plan.PriceKES, vRes.Currency, vRes.AmountKES),
+			TenantID:        sub.TenantID,
+			Provider:        PaymentProviderPaystack,
+			Kind:            PaymentKindPlan,
+			Item:            effPlan.Key,
+			BillingInterval: interval,
+			AmountKES:       vRes.AmountKES,
+			Status:          PaymentStatusAmountMismatch,
+			ProviderRef:     ref,
+			ResultDesc:      fmt.Sprintf("Renewal mismatch: expected KES %d, got %s %d", expectedKES, vRes.Currency, vRes.AmountKES),
 		}
 		_ = db.Create(&pMismatch).Error
 		recordAuditLog(0, "paystack_webhook", sub.TenantID, "amount_mismatch", "payment", pMismatch.ID, ip)
@@ -658,13 +664,15 @@ func handlePaystackRenewalCharge(ref string, env *paystackWebhookEnvelope, event
 		}
 
 		p := Payment{
-			TenantID:    sub.TenantID,
-			Provider:    PaymentProviderPaystack,
-			Kind:        PaymentKindPlan,
-			Item:        plan.ID,
-			AmountKES:   plan.PriceKES,
-			Status:      PaymentStatusPending,
-			ProviderRef: ref,
+			TenantID:        sub.TenantID,
+			Provider:        PaymentProviderPaystack,
+			Kind:            PaymentKindPlan,
+			Item:            effPlan.Key,
+			BillingInterval: interval,
+			PriceVersionID:  sub.PriceVersionID,
+			AmountKES:       expectedKES,
+			Status:          PaymentStatusPending,
+			ProviderRef:     ref,
 		}
 		if err := tx.Create(&p).Error; err != nil {
 			return err

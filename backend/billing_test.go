@@ -20,6 +20,7 @@ func setupBillingTestApp(t *testing.T) (*fiber.App, uint, string, string, string
 	t.Helper()
 	t.Setenv("APP_ENV", "development")
 	t.Setenv("BILLING_ENABLED", "true")
+	t.Setenv("JWT_SECRET", "test-billing-jwt-secret-key-1234567890")
 	setupTestDB(t)
 
 	var tenant Tenant

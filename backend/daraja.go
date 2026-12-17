@@ -21,9 +21,10 @@ const (
 	DarajaProductionBaseURL = "https://api.safaricom.co.ke"
 
 	// Neutral webhook paths avoiding Safaricom's forbidden URL keywords ("mpesa", "safaricom", "query", "sql", "cmd", "exec")
-	darajaExpressCallbackPath  = "/webhooks/payments/express/"
-	darajaC2BConfirmationPath  = "/webhooks/payments/c2b/confirmation/"
-	darajaC2BValidationPath    = "/webhooks/payments/c2b/validation/"
+	darajaExpressCallbackPath = "/webhooks/payments/express/"
+	darajaRatibaCallbackPath  = "/webhooks/payments/ratiba/"
+	darajaC2BConfirmationPath = "/webhooks/payments/c2b/confirmation/"
+	darajaC2BValidationPath   = "/webhooks/payments/c2b/validation/"
 )
 
 var darajaEATZone = time.FixedZone("EAT", 3*3600)
@@ -528,18 +529,38 @@ func (d *DarajaProvider) RegisterC2BUrls(ctx context.Context, confirmationURL, v
 	return nil
 }
 
-// InitiateRatibaStandingOrder attempts to establish a monthly M-Pesa Ratiba standing order.
+// InitiateRatibaStandingOrder attempts to establish a monthly or annual M-Pesa Ratiba standing order.
 // Callers must fall back to standard STK push renewals if this fails or is unsupported on the shortcode.
-func (d *DarajaProvider) InitiateRatibaStandingOrder(ctx context.Context, tenant Tenant, plan BillingPlan, phone string, callbackURL string) error {
+func (d *DarajaProvider) InitiateRatibaStandingOrder(ctx context.Context, tenant Tenant, plan PriceBookPlan, billingInterval string, phone string, callbackURL string) (string, error) {
 	normPhone, err := NormalizeKenyanPhone(phone)
 	if err != nil {
-		return err
+		return "", err
 	}
 
 	loc := getAppLocation()
 	start := time.Now().In(loc)
+	interval := strings.ToLower(strings.TrimSpace(billingInterval))
+	if interval != BillingIntervalAnnual {
+		interval = BillingIntervalMonthly
+	}
+	amountKES := plan.MonthlyKES
+	frequencyCode := "5" // Monthly
+	txDesc := "Monthly Plan"
 	end := start.AddDate(1, 0, 0)
-	orderName := fmt.Sprintf("Booka-%s-%s", tenant.Slug, plan.ID)
+	if interval == BillingIntervalAnnual {
+		amountKES = plan.AnnualKES
+		if amountKES <= 0 {
+			amountKES = plan.MonthlyKES * 10
+		}
+		frequencyCode = "9" // Yearly
+		txDesc = "Annual Plan"
+		end = start.AddDate(5, 0, 0)
+	}
+	if amountKES <= 0 {
+		return "", fmt.Errorf("plan %s price must be positive for Ratiba standing order", plan.Key)
+	}
+
+	orderName := fmt.Sprintf("Booka-%s-%s", tenant.Slug, plan.Key)
 	if len(orderName) > 30 {
 		orderName = orderName[:30]
 	}
@@ -555,13 +576,13 @@ func (d *DarajaProvider) InitiateRatibaStandingOrder(ctx context.Context, tenant
 		"StandingOrderName":           orderName,
 		"BusinessShortCode":           d.resolvedPartyB(),
 		"TransactionType":             ratibaTxType,
-		"Amount":                      strconv.Itoa(plan.PriceKES),
+		"Amount":                      strconv.Itoa(amountKES),
 		"PartyA":                      normPhone,
 		"ReceiverPartyIdentifierType": receiverType,
 		"CallBackURL":                 callbackURL,
 		"AccountReference":            tenant.Slug,
-		"TransactionDesc":             "Monthly Plan",
-		"Frequency":                   "4", // Monthly
+		"TransactionDesc":             txDesc,
+		"Frequency":                   frequencyCode,
 		"StartDate":                   start.Format("20060102"),
 		"EndDate":                     end.Format("20060102"),
 	}
@@ -569,13 +590,34 @@ func (d *DarajaProvider) InitiateRatibaStandingOrder(ctx context.Context, tenant
 	statusCode, respBytes, err := d.doBearerJSON(ctx, http.MethodPost, "/standingorder/v1/createStandingOrderExternal", payload)
 	if err != nil {
 		log.Printf("[DARAJA RATIBA] Standing order rejected/unreachable for tenant=%d; falling back to STK renewals: %v", tenant.ID, err)
-		return err
+		return "", err
 	}
 	if statusCode < 200 || statusCode >= 300 {
 		log.Printf("[DARAJA RATIBA] Standing order HTTP %d for tenant=%d; falling back to STK renewals", statusCode, tenant.ID)
-		return formatDarajaHTTPError("ratiba rejected", statusCode, respBytes)
+		return "", formatDarajaHTTPError("ratiba rejected", statusCode, respBytes)
 	}
-	return nil
+
+	var parsed struct {
+		ResponseCode             string `json:"ResponseCode"`
+		ResponseDescription      string `json:"ResponseDescription"`
+		ConversationID           string `json:"ConversationID"`
+		OriginatorConversationID string `json:"OriginatorConversationID"`
+		CheckoutRequestID        string `json:"CheckoutRequestID"`
+		StandingOrderID          string `json:"StandingOrderID"`
+	}
+	if json.Unmarshal(respBytes, &parsed) == nil {
+		rc := strings.TrimSpace(parsed.ResponseCode)
+		if rc != "" && rc != "0" {
+			log.Printf("[DARAJA RATIBA] Standing order rejected code=%s for tenant=%d; falling back to STK renewals", rc, tenant.ID)
+			return "", fmt.Errorf("ratiba rejected (%s): %s", rc, parsed.ResponseDescription)
+		}
+		for _, cand := range []string{parsed.StandingOrderID, parsed.OriginatorConversationID, parsed.ConversationID, parsed.CheckoutRequestID} {
+			if strings.TrimSpace(cand) != "" {
+				return strings.TrimSpace(cand), nil
+			}
+		}
+	}
+	return orderName, nil
 }
 
 func mapDarajaResultCode(code string, rawDesc string) (status string, desc string) {

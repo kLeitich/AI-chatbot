@@ -1262,19 +1262,20 @@ type TenantSettingsRequest struct {
 	WhatsAppAccessToken   *string `json:"whatsapp_access_token"`
 
 	// Provider Profile & Omnichannel AI Preferences
-	ProviderType          *string `json:"provider_type"`
-	Description           *string `json:"description"`
-	LogoURL               *string `json:"logo_url"`
-	Address               *string `json:"address"`
-	Phone                 *string `json:"phone"`
-	WhatsAppNumber        *string `json:"whatsapp_number"`
-	BusinessHours         *string `json:"business_hours"`
-	CancellationPolicy    *string `json:"cancellation_policy"`
-	ReschedulingPolicy    *string `json:"rescheduling_policy"`
-	Timezone              *string `json:"timezone"`
-	AIReceptionistEnabled *bool   `json:"ai_receptionist_enabled"`
-	MarketplaceEnabled    *bool   `json:"marketplace_enabled"`
-	HandoffKeywords       *string `json:"handoff_keywords"`
+	ProviderType          *string  `json:"provider_type"`
+	Description           *string  `json:"description"`
+	LogoURL               *string  `json:"logo_url"`
+	Address               *string  `json:"address"`
+	Phone                 *string  `json:"phone"`
+	WhatsAppNumber        *string  `json:"whatsapp_number"`
+	BusinessHours         *string  `json:"business_hours"`
+	CancellationPolicy    *string  `json:"cancellation_policy"`
+	ReschedulingPolicy    *string  `json:"rescheduling_policy"`
+	Timezone              *string  `json:"timezone"`
+	AIReceptionistEnabled *bool    `json:"ai_receptionist_enabled"`
+	MarketplaceEnabled    *bool    `json:"marketplace_enabled"`
+	HandoffKeywords       *string  `json:"handoff_keywords"`
+	BaselineNoShowPercent *float64 `json:"baseline_no_show_percent"`
 }
 
 type TenantSettingsResponse struct {
@@ -1343,8 +1344,9 @@ type TenantSettingsResponse struct {
 	RebookCreditWaiverDays        int    `json:"rebook_credit_waiver_days"`
 	WhatsAppWABAID                string `json:"whatsapp_waba_id,omitempty"`
 	WhatsAppPhoneNumberID         string `json:"whatsapp_phone_number_id,omitempty"`
-	WhatsAppAccessTokenMasked     string `json:"whatsapp_access_token_masked,omitempty"`
-	WhatsAppAccessTokenConfigured bool   `json:"whatsapp_access_token_configured"`
+	WhatsAppAccessTokenMasked     string   `json:"whatsapp_access_token_masked,omitempty"`
+	WhatsAppAccessTokenConfigured bool     `json:"whatsapp_access_token_configured"`
+	BaselineNoShowPercent         *float64 `json:"baseline_no_show_percent,omitempty"`
 }
 
 type TenantPublicConfigResponse struct {
@@ -1589,6 +1591,7 @@ func buildTenantSettingsResponse(tenant Tenant) TenantSettingsResponse {
 		WhatsAppPhoneNumberID:         tenant.WhatsAppPhoneNumberID,
 		WhatsAppAccessTokenMasked:     maskSecretLast4(tenant.WhatsAppAccessToken),
 		WhatsAppAccessTokenConfigured: strings.TrimSpace(decryptSecretOrPlaintext(tenant.WhatsAppAccessToken)) != "",
+		BaselineNoShowPercent:         tenant.BaselineNoShowPercent,
 	}
 }
 
@@ -1827,6 +1830,13 @@ func updateTenantSettingsHandler(c *fiber.Ctx) error {
 	}
 	if req.HandoffKeywords != nil {
 		tenant.HandoffKeywords = strings.TrimSpace(*req.HandoffKeywords)
+	}
+	if req.BaselineNoShowPercent != nil {
+		if *req.BaselineNoShowPercent < 0 || *req.BaselineNoShowPercent > 100 {
+			return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "baseline_no_show_percent must be between 0 and 100")
+		}
+		v := *req.BaselineNoShowPercent
+		tenant.BaselineNoShowPercent = &v
 	}
 	if req.WhatsAppConsentMode != nil {
 		mode := strings.ToLower(strings.TrimSpace(*req.WhatsAppConsentMode))
@@ -2119,8 +2129,9 @@ func buildOnboardingStatusPayload(tenant Tenant) fiber.Map {
 		"whatsapp_connected":   whatsappReady,
 		"subscription_plan":    sub.Plan,
 		"subscription_status":  sub.Status,
-		"trial_ends_at":        sub.TrialEndsAt,
-		"trial_days_remaining": trialDaysRemaining,
+		"trial_ends_at":            sub.TrialEndsAt,
+		"trial_days_remaining":     trialDaysRemaining,
+		"baseline_no_show_percent": tenant.BaselineNoShowPercent,
 		"checklist": fiber.Map{
 			"clinic_profile":       profileReady,
 			"has_doctor":           doctorCount > 0,

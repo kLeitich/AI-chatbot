@@ -74,6 +74,7 @@ export default function ClinicOnboarding({
     chatwoot_account_id: initialData?.settings?.chatwoot_account_id ? String(initialData.settings.chatwoot_account_id) : '',
     chatwoot_inbox_id: initialData?.settings?.chatwoot_inbox_id ? String(initialData.settings.chatwoot_inbox_id) : '',
     chatwoot_webhook_secret: initialData?.settings?.chatwoot_webhook_secret || '',
+    baseline_no_show_percent: initialData?.settings?.baseline_no_show_percent ?? '',
   })
 
   const [doctors, setDoctors] = useState([])
@@ -118,6 +119,7 @@ export default function ClinicOnboarding({
           timezone: s.timezone || 'Africa/Nairobi',
           description: s.description || '',
           logo_url: s.logo_url || '',
+          baseline_no_show_percent: s.baseline_no_show_percent ?? '',
           emergency_number: s.emergency_number || '',
           emergency_message: s.emergency_message || '',
           booking_link_enabled: s.booking_link_enabled ?? true,
@@ -179,6 +181,9 @@ export default function ClinicOnboarding({
           timezone: profile.timezone,
           description: profile.description.trim(),
           logo_url: (profile.logo_url || '').trim(),
+          ...(profile.baseline_no_show_percent !== '' && profile.baseline_no_show_percent !== null && profile.baseline_no_show_percent !== undefined
+            ? { baseline_no_show_percent: Number(profile.baseline_no_show_percent) }
+            : {}),
           onboarding_step: 2,
         })
         notifyClinicBrandingUpdated({
@@ -726,6 +731,23 @@ export default function ClinicOnboarding({
                 value={profile.business_hours}
                 onChange={(e) => setProfile({ ...profile, business_hours: e.target.value })}
                 placeholder="e.g. Mon-Fri 8:00 AM - 6:00 PM, Sat 9:00 AM - 1:00 PM"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="onboard-baseline-noshow" className="block text-xs font-medium text-slate-700 mb-1">
+                Baseline No-Show Rate % (Optional)
+              </label>
+              <input
+                id="onboard-baseline-noshow"
+                type="number"
+                min={0}
+                max={100}
+                step="0.1"
+                className="w-full border rounded-lg p-2.5 text-sm"
+                value={profile.baseline_no_show_percent}
+                onChange={(e) => setProfile({ ...profile, baseline_no_show_percent: e.target.value })}
+                placeholder="e.g. 15 (estimated no-show % before Booka)"
               />
             </div>
 

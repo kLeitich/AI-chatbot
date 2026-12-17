@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"time"
@@ -491,6 +492,175 @@ func dismissPriceChangeNoticeHandler(c *fiber.Ctx) error {
 	}
 	_ = db.Model(&Subscription{}).Where("tenant_id = ?", tenantID).Update("pending_price_notice_seen", true).Error
 	return c.JSON(fiber.Map{"dismissed": true})
+}
+
+// POST /admin/billing/renew-now initiates an early/on-time renewal for the current subscription, preserving remaining days from current PeriodEnd.
+func renewNowHandler(c *fiber.Ctx) error {
+	if !isBillingEnabled() {
+		return sendError(c, fiber.StatusServiceUnavailable, ErrCodeExternalError, "Billing is disabled")
+	}
+	tenantID, ok := c.Locals("tenant_id").(uint)
+	if !ok || tenantID == 0 {
+		return sendError(c, fiber.StatusUnauthorized, ErrCodeTokenExpired, "tenant not found in token")
+	}
+	var req struct {
+		Provider string `json:"provider,omitempty"`
+		Phone    string `json:"phone,omitempty"`
+		Email    string `json:"email,omitempty"`
+	}
+	_ = c.BodyParser(&req)
+
+	now := billingNow()
+	sub, err := EnsureTenantSubscriptionTx(db, tenantID)
+	if err != nil {
+		return sendError(c, fiber.StatusInternalServerError, ErrCodeServerError, "failed to load subscription")
+	}
+	planKey := strings.ToLower(strings.TrimSpace(sub.Plan))
+	if planKey == "" || planKey == "free" || planKey == "group" {
+		return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "an active paid plan is required to renew")
+	}
+
+	effPlan, verID, _ := EffectivePlanSnapshot(db, sub, now)
+	interval := strings.ToLower(strings.TrimSpace(sub.BillingInterval))
+	if interval != BillingIntervalAnnual {
+		interval = BillingIntervalMonthly
+	}
+	amountKES := effPlan.MonthlyKES
+	extraDocs := 0
+	if interval == BillingIntervalAnnual {
+		amountKES = effPlan.AnnualKES
+	} else {
+		activeDocs := CountActiveDoctorsTx(db, tenantID)
+		if effPlan.IncludedDoctors > 0 && activeDocs > effPlan.IncludedDoctors && effPlan.ExtraDoctorKES != nil {
+			extraDocs = activeDocs - effPlan.IncludedDoctors
+			amountKES += extraDocs * (*effPlan.ExtraDoctorKES)
+		}
+	}
+
+	var tenant Tenant
+	if err := db.First(&tenant, tenantID).Error; err != nil {
+		return sendError(c, fiber.StatusNotFound, ErrCodeNotFound, "tenant not found")
+	}
+
+	chosen := strings.ToLower(strings.TrimSpace(req.Provider))
+	if chosen == "" {
+		if sub.Provider == PaymentProviderPaystack && isPaystackEnabled() {
+			chosen = PaymentProviderPaystack
+		} else if isDarajaEnabled() {
+			chosen = PaymentProviderDaraja
+		} else if isPaystackEnabled() {
+			chosen = PaymentProviderPaystack
+		}
+	}
+
+	extendsFrom := now
+	if interval == BillingIntervalAnnual && sub.AnnualPeriodEnd != nil && sub.AnnualPeriodEnd.After(now) {
+		extendsFrom = *sub.AnnualPeriodEnd
+	} else if !sub.PeriodEnd.IsZero() && sub.PeriodEnd.After(now) {
+		extendsFrom = sub.PeriodEnd
+	}
+
+	if chosen == PaymentProviderPaystack {
+		if !isPaystackEnabled() {
+			return sendError(c, fiber.StatusServiceUnavailable, ErrCodeExternalError, "Paystack payments are not enabled")
+		}
+		email := strings.TrimSpace(req.Email)
+		if email == "" {
+			email, _ = c.Locals("email").(string)
+		}
+		if email == "" {
+			email = fmt.Sprintf("billing+%s@booka.co.ke", tenant.Slug)
+		}
+		ref := generatePaystackReference(tenantID)
+		payment := Payment{
+			TenantID:        tenantID,
+			Provider:        PaymentProviderPaystack,
+			Kind:            PaymentKindPlan,
+			Item:            effPlan.Key,
+			BillingInterval: interval,
+			PriceVersionID:  verID,
+			ExtraDoctors:    extraDocs,
+			AmountKES:       amountKES,
+			Status:          PaymentStatusPending,
+			ProviderRef:     ref,
+		}
+		if err := db.Create(&payment).Error; err != nil {
+			return sendError(c, fiber.StatusInternalServerError, ErrCodeServerError, "failed to create payment")
+		}
+		provider := getPaystackProvider()
+		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+		planCode, _ := provider.EnsurePlanWithInterval(ctx, effPlan, interval)
+		initRes, err := provider.Initiate(ctx, InitiateCheckoutInput{
+			Tenant:      tenant,
+			Payment:     payment,
+			Email:       email,
+			Description: fmt.Sprintf("%s Plan Renewal", strings.Title(effPlan.Key)),
+			PlanCode:    planCode,
+			Channels:    []string{"card"},
+		})
+		cancel()
+		if err != nil {
+			_ = db.Model(&Payment{}).Where("id = ?", payment.ID).Updates(map[string]interface{}{"status": PaymentStatusFailed, "result_desc": err.Error()}).Error
+			return sendError(c, fiber.StatusBadGateway, ErrCodeExternalError, fmt.Sprintf("Failed to initiate renewal: %v", err))
+		}
+		return c.Status(fiber.StatusCreated).JSON(fiber.Map{
+			"payment_id":        payment.ID,
+			"provider":          PaymentProviderPaystack,
+			"reference":         ref,
+			"authorization_url": initRes.AuthorizationURL,
+			"amount_kes":        amountKES,
+			"extends_from":      extendsFrom,
+		})
+	}
+
+	if !isDarajaEnabled() {
+		return sendError(c, fiber.StatusServiceUnavailable, ErrCodeExternalError, "M-Pesa Daraja payments are not enabled")
+	}
+	rawPhone := strings.TrimSpace(req.Phone)
+	if rawPhone == "" {
+		rawPhone = tenant.Phone
+	}
+	normPhone, err := NormalizeKenyanPhone(rawPhone)
+	if err != nil {
+		return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, err.Error())
+	}
+	payment := Payment{
+		TenantID:        tenantID,
+		Provider:        PaymentProviderDaraja,
+		Kind:            PaymentKindPlan,
+		Item:            effPlan.Key,
+		BillingInterval: interval,
+		PriceVersionID:  verID,
+		ExtraDoctors:    extraDocs,
+		AmountKES:       amountKES,
+		Status:          PaymentStatusPending,
+		MaskedPhone:     MaskPhoneNumber(normPhone),
+	}
+	if err := db.Create(&payment).Error; err != nil {
+		return sendError(c, fiber.StatusInternalServerError, ErrCodeServerError, "failed to create payment")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	initRes, err := getDarajaProvider().Initiate(ctx, InitiateCheckoutInput{
+		Tenant:      tenant,
+		Payment:     payment,
+		Phone:       normPhone,
+		Description: strings.Title(effPlan.Key) + " Renew",
+	})
+	cancel()
+	if err != nil {
+		_ = db.Model(&Payment{}).Where("id = ?", payment.ID).Updates(map[string]interface{}{"status": PaymentStatusFailed, "result_desc": err.Error()}).Error
+		return sendError(c, fiber.StatusBadGateway, ErrCodeExternalError, fmt.Sprintf("Failed to initiate M-Pesa renewal: %v", err))
+	}
+	_ = db.Model(&Payment{}).Where("id = ?", payment.ID).Update("provider_ref", initRes.ProviderRef).Error
+	return c.Status(fiber.StatusCreated).JSON(fiber.Map{
+		"payment_id":          payment.ID,
+		"provider":            PaymentProviderDaraja,
+		"checkout_request_id": initRes.ProviderRef,
+		"masked_phone":        payment.MaskedPhone,
+		"amount_kes":          amountKES,
+		"extends_from":        extendsFrom,
+		"message":             initRes.CustomerMessage,
+	})
 }
 
 func listTenantPaymentsHandler(c *fiber.Ctx) error {

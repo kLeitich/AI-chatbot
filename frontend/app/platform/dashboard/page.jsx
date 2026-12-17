@@ -66,6 +66,10 @@ export default function PlatformDashboardPage() {
   const [priceBusy, setPriceBusy] = useState(false)
   const [priceErr, setPriceErr] = useState('')
   const [priceMsg, setPriceMsg] = useState('')
+  const [metricsData, setMetricsData] = useState(null)
+  const [metricsFrom, setMetricsFrom] = useState('')
+  const [metricsTo, setMetricsTo] = useState('')
+  const [metricsLoading, setMetricsLoading] = useState(false)
   const [adjustTarget, setAdjustTarget] = useState(null)
   const [adjustForm, setAdjustForm] = useState({ type: 'grant_credits', quantity: 20, plan: 'starter', status: 'active', reason: '' })
   const [adjustError, setAdjustError] = useState('')
@@ -241,6 +245,41 @@ export default function PlatformDashboardPage() {
     }
   }, [])
 
+  const loadMetrics = useCallback(async () => {
+    setMetricsLoading(true)
+    try {
+      const params = new URLSearchParams()
+      if (metricsFrom) params.set('from', metricsFrom)
+      if (metricsTo) params.set('to', metricsTo)
+      const q = params.toString() ? `?${params.toString()}` : ''
+      const res = await api.get(`/platform/billing/metrics${q}`)
+      setMetricsData(res?.data || null)
+    } catch (err) {
+      console.error(err)
+    } finally {
+      setMetricsLoading(false)
+    }
+  }, [metricsFrom, metricsTo])
+
+  const handleExportMetricsCSV = async () => {
+    try {
+      const params = new URLSearchParams()
+      if (metricsFrom) params.set('from', metricsFrom)
+      if (metricsTo) params.set('to', metricsTo)
+      const q = params.toString() ? `?${params.toString()}` : ''
+      const res = await api.get(`/platform/billing/metrics/export${q}`, { responseType: 'blob' })
+      const blob = new Blob([res?.data || ''], { type: 'text/csv;charset=utf-8;' })
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `booka-billing-metrics-${metricsFrom || '30d'}-to-${metricsTo || 'today'}.csv`
+      a.click()
+      URL.revokeObjectURL(url)
+    } catch (err) {
+      console.error(err)
+    }
+  }
+
   const handlePublishPriceBook = async (e) => {
     e.preventDefault()
     if (!priceDraft) return
@@ -346,7 +385,10 @@ export default function PlatformDashboardPage() {
       loadBillingTenants()
       loadPriceBook()
     }
-  }, [loadBillingTenants, loadPriceBook, tab])
+    if (tab === 'metrics') {
+      loadMetrics()
+    }
+  }, [loadBillingTenants, loadMetrics, loadPriceBook, tab])
 
   const filteredTenants = useMemo(() => {
     const q = searchQuery.trim().toLowerCase()
@@ -388,6 +430,7 @@ export default function PlatformDashboardPage() {
     { id: 'audit', label: `Audit Logs (${auditData.total || 0})`, icon: History },
     { id: 'billing', label: `Billing (${billingTenants.length})`, icon: CreditCard },
     { id: 'pricing', label: 'Pricing', icon: ShieldCheck },
+    { id: 'metrics', label: 'Metrics', icon: Activity },
   ]
 
   const sidebarContent = (
@@ -1726,6 +1769,156 @@ export default function PlatformDashboardPage() {
                       </table>
                     </div>
                   </div>
+                </div>
+              )}
+
+              {/* Tab 8: Metrics & Conversion Analytics */}
+              {tab === 'metrics' && (
+                <div className="space-y-5">
+                  <div className="rounded-2xl border border-[#E6E7EB] bg-white p-4 shadow-card flex flex-wrap items-end justify-between gap-3">
+                    <div className="flex flex-wrap items-end gap-3 text-xs">
+                      <div>
+                        <label htmlFor="metrics-from" className="block font-semibold text-[#707582] mb-1">From</label>
+                        <input
+                          id="metrics-from"
+                          type="date"
+                          value={metricsFrom}
+                          onChange={(e) => setMetricsFrom(e.target.value)}
+                          className="border border-[#E6E7EB] rounded-xl px-3 py-1.5 bg-white"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="metrics-to" className="block font-semibold text-[#707582] mb-1">To</label>
+                        <input
+                          id="metrics-to"
+                          type="date"
+                          value={metricsTo}
+                          onChange={(e) => setMetricsTo(e.target.value)}
+                          className="border border-[#E6E7EB] rounded-xl px-3 py-1.5 bg-white"
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        onClick={loadMetrics}
+                        disabled={metricsLoading}
+                        className="px-3.5 py-2 rounded-xl bg-[#304BFF] text-white font-semibold hover:bg-[#243CE0] disabled:opacity-50"
+                      >
+                        {metricsLoading ? 'Loading...' : 'Refresh Metrics'}
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleExportMetricsCSV}
+                      className="px-3.5 py-2 rounded-xl border border-[#E6E7EB] bg-[#F5F5F0] hover:bg-[#EAEAE3] text-xs font-semibold text-[#171923]"
+                    >
+                      Export CSV
+                    </button>
+                  </div>
+
+                  {metricsData && (
+                    <>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                        <div className="rounded-2xl border border-[#E6E7EB] bg-white p-4 shadow-card space-y-1">
+                          <div className="text-[11px] font-semibold uppercase text-[#707582]">MRR / ARR</div>
+                          <div className="text-xl font-bold text-[#171923]">KES {(metricsData.revenue?.mrr_kes || 0).toLocaleString()}</div>
+                          <div className="text-xs text-[#707582]">
+                            ARR: KES {(metricsData.revenue?.arr_kes || 0).toLocaleString()} · ARPA: KES {(metricsData.revenue?.arpa_kes || 0).toLocaleString()}
+                          </div>
+                          <div className="text-[11px] text-emerald-700 font-semibold">
+                            Extra-doctor rev: KES {(metricsData.revenue?.extra_doctor_revenue_kes || 0).toLocaleString()}
+                          </div>
+                        </div>
+
+                        <div className="rounded-2xl border border-[#E6E7EB] bg-white p-4 shadow-card space-y-1">
+                          <div className="text-[11px] font-semibold uppercase text-[#707582]">Trial-to-Paid Conversion</div>
+                          <div className="text-xl font-bold text-[#171923]">{metricsData.trial_to_paid_conversion?.rate_percent ?? 0}%</div>
+                          <div className="text-xs text-[#707582]">
+                            {metricsData.trial_to_paid_conversion?.converted ?? 0} converted / {metricsData.trial_to_paid_conversion?.trials_started ?? 0} trials
+                          </div>
+                          <div className="text-[11px] text-[#707582]">
+                            Churn: {metricsData.revenue?.churn_rate_percent ?? 0}% ({metricsData.revenue?.cancelled_in_period ?? 0} cancelled)
+                          </div>
+                        </div>
+
+                        <div className="rounded-2xl border border-[#E6E7EB] bg-white p-4 shadow-card space-y-1">
+                          <div className="text-[11px] font-semibold uppercase text-[#707582]">Limit Hits &amp; 14d Upgrades</div>
+                          <div className="text-xl font-bold text-[#171923]">{metricsData.limit_hits?.total_hits ?? 0} hits</div>
+                          <div className="text-xs text-[#707582]">
+                            NO_CREDITS: {metricsData.limit_hits?.no_credits ?? 0} · Grace: {metricsData.limit_hits?.grace_use ?? 0} · UpgradeReq: {metricsData.limit_hits?.upgrade_required ?? 0}
+                          </div>
+                          <div className="text-[11px] text-[#304BFF] font-semibold">
+                            Upgraded within 14d: {metricsData.limit_hits?.upgraded_within_14d ?? 0} ({metricsData.limit_hits?.upgrade_rate_percent ?? 0}%)
+                          </div>
+                        </div>
+
+                        <div className="rounded-2xl border border-[#E6E7EB] bg-white p-4 shadow-card space-y-1">
+                          <div className="text-[11px] font-semibold uppercase text-[#707582]">Payment Failure Rate</div>
+                          <div className="text-xl font-bold text-[#171923]">{metricsData.payment_failure_rate?.failure_rate_percent ?? 0}%</div>
+                          <div className="text-xs text-[#707582]">
+                            {metricsData.payment_failure_rate?.failed ?? 0} failed / {metricsData.payment_failure_rate?.total_attempts ?? 0} attempts
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="rounded-2xl border border-[#E6E7EB] bg-white p-5 shadow-card space-y-3">
+                        <h3 className="text-sm font-bold text-[#171923]">Credit Usage per Clinic</h3>
+                        <div className="overflow-x-auto">
+                          <table className="min-w-full text-xs">
+                            <thead className="bg-[#F5F5F0] border-b border-[#E6E7EB] text-[#707582]">
+                              <tr>
+                                <th className="px-3 py-2 text-left">Clinic</th>
+                                <th className="px-3 py-2 text-right">Granted</th>
+                                <th className="px-3 py-2 text-right">Spent</th>
+                                <th className="px-3 py-2 text-right">Expired</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-[#E6E7EB]">
+                              {(metricsData.credit_usage_per_clinic || []).map((row) => (
+                                <tr key={row.tenant_id}>
+                                  <td className="px-3 py-2 font-medium">{row.name} ({row.slug})</td>
+                                  <td className="px-3 py-2 text-right font-mono">{row.granted}</td>
+                                  <td className="px-3 py-2 text-right font-mono">{row.spent}</td>
+                                  <td className="px-3 py-2 text-right font-mono">{row.expired}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+
+                      <div className="rounded-2xl border border-[#E6E7EB] bg-white p-5 shadow-card space-y-3">
+                        <h3 className="text-sm font-bold text-[#171923]">No-Show Rate vs Baseline</h3>
+                        <div className="overflow-x-auto">
+                          <table className="min-w-full text-xs">
+                            <thead className="bg-[#F5F5F0] border-b border-[#E6E7EB] text-[#707582]">
+                              <tr>
+                                <th className="px-3 py-2 text-left">Clinic</th>
+                                <th className="px-3 py-2 text-right">Baseline %</th>
+                                <th className="px-3 py-2 text-right">Current %</th>
+                                <th className="px-3 py-2 text-right">No-Shows / Total</th>
+                                <th className="px-3 py-2 text-right">Change %</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-[#E6E7EB]">
+                              {(metricsData.no_show_by_clinic || []).map((row) => (
+                                <tr key={row.tenant_id}>
+                                  <td className="px-3 py-2 font-medium">{row.name} ({row.slug})</td>
+                                  <td className="px-3 py-2 text-right font-mono">
+                                    {row.baseline_no_show_percent != null ? `${row.baseline_no_show_percent}%` : '-'}
+                                  </td>
+                                  <td className="px-3 py-2 text-right font-mono">{row.current_no_show_percent}%</td>
+                                  <td className="px-3 py-2 text-right font-mono">{row.current_no_shows} / {row.current_appointments}</td>
+                                  <td className="px-3 py-2 text-right font-mono">
+                                    {row.change_percent != null ? `${row.change_percent > 0 ? '+' : ''}${row.change_percent}%` : '-'}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    </>
+                  )}
                 </div>
               )}
             </div>

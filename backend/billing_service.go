@@ -847,20 +847,28 @@ func RunDailyBillingJob(now time.Time) error {
 		}
 	}
 
-	// 2c. Annual renewal reminders (30, 14, 7, 3, 1 days before annual_period_end)
-	var annualSubs []Subscription
-	if err := db.Where("status = ? AND billing_interval = ? AND annual_period_end IS NOT NULL", SubStatusActive, BillingIntervalAnnual).
-		Find(&annualSubs).Error; err == nil && billingNotifier != nil {
-		for _, sub := range annualSubs {
-			if sub.AnnualPeriodEnd == nil || !sub.AnnualPeriodEnd.After(nowUTC) {
-				continue
-			}
-			daysLeft := int((sub.AnnualPeriodEnd.Sub(nowUTC).Hours() + 23.999) / 24)
-			for _, step := range []int{30, 14, 7, 3, 1} {
-				if daysLeft == step {
-					key := fmt.Sprintf("annual_renewal_%dd:%d:%s", step, sub.TenantID, sub.AnnualPeriodEnd.Format("2006-01-02"))
-					msg := fmt.Sprintf("Your annual %s plan renews in %d day(s) on %s.", strings.Title(sub.Plan), step, sub.AnnualPeriodEnd.Format("2006-01-02"))
-					_ = billingNotifier.Notify(db, sub.TenantID, fmt.Sprintf("annual_renewal_%dd", step), key, msg)
+	// 2c. Renewal reminders: annual reminders at 30, 14, 7, 3, 1 days; M-Pesa monthly reminders at 7, 3, 1 days before due date
+	var reminderSubs []Subscription
+	if err := db.Where("status = ? AND plan IN ?", SubStatusActive, []string{"starter", "growth", "clinic"}).
+		Find(&reminderSubs).Error; err == nil && billingNotifier != nil {
+		for _, sub := range reminderSubs {
+			if strings.EqualFold(sub.BillingInterval, BillingIntervalAnnual) && sub.AnnualPeriodEnd != nil && sub.AnnualPeriodEnd.After(nowUTC) {
+				daysLeft := int((sub.AnnualPeriodEnd.Sub(nowUTC).Hours() + 23.999) / 24)
+				for _, step := range []int{30, 14, 7, 3, 1} {
+					if daysLeft == step {
+						key := fmt.Sprintf("annual_renewal_%dd:%d:%s", step, sub.TenantID, sub.AnnualPeriodEnd.Format("2006-01-02"))
+						msg := fmt.Sprintf("Your annual %s plan renews in %d day(s) on %s.", strings.Title(sub.Plan), step, sub.AnnualPeriodEnd.Format("2006-01-02"))
+						_ = billingNotifier.Notify(db, sub.TenantID, fmt.Sprintf("annual_renewal_%dd", step), key, msg)
+					}
+				}
+			} else if sub.Provider == PaymentProviderDaraja && !sub.PeriodEnd.IsZero() && sub.PeriodEnd.After(nowUTC) {
+				daysLeft := int((sub.PeriodEnd.Sub(nowUTC).Hours() + 23.999) / 24)
+				for _, step := range []int{7, 3, 1} {
+					if daysLeft == step {
+						key := fmt.Sprintf("mpesa_renewal_%dd:%d:%s", step, sub.TenantID, sub.PeriodEnd.Format("2006-01-02"))
+						msg := fmt.Sprintf("Reminder: your %s plan (M-Pesa) is due for renewal in %d day(s) on %s.", strings.Title(sub.Plan), step, sub.PeriodEnd.Format("2006-01-02"))
+						_ = billingNotifier.Notify(db, sub.TenantID, fmt.Sprintf("mpesa_renewal_%dd", step), key, msg)
+					}
 				}
 			}
 		}
@@ -1059,8 +1067,10 @@ func expireRemainingPlanLotsTx(tx *gorm.DB, tenantID uint, periodEnd time.Time) 
 func startDailyBillingWorker() {
 	go func() {
 		dailyTicker := time.NewTicker(24 * time.Hour)
+		hourlyTicker := time.NewTicker(1 * time.Hour)
 		pendingTicker := time.NewTicker(1 * time.Minute)
 		defer dailyTicker.Stop()
+		defer hourlyTicker.Stop()
 		defer pendingTicker.Stop()
 
 		if isBillingEnabled() {
@@ -1077,6 +1087,10 @@ func startDailyBillingWorker() {
 					if isDarajaEnabled() {
 						_ = RunDarajaSubscriptionRenewals(time.Now().UTC(), getDarajaProvider())
 					}
+				}
+			case <-hourlyTicker.C:
+				if isBillingEnabled() && isDarajaEnabled() {
+					_ = RunDarajaSubscriptionRenewals(time.Now().UTC(), getDarajaProvider())
 				}
 			case <-pendingTicker.C:
 				if isBillingEnabled() && isDarajaEnabled() {
@@ -1244,6 +1258,8 @@ func FulfillSucceededPaymentTx(tx *gorm.DB, paymentID uint, receiptNumber string
 			"paid_until":                 paidUntil,
 			"past_due_since":             nil,
 			"renewal_attempts":           0,
+			"last_renewal_attempt_at":    nil,
+			"next_renewal_attempt_at":    nil,
 			"provider":                   payment.Provider,
 			"provider_ref":               providerRef,
 			"price_version_id":           sub.PriceVersionID,
@@ -1275,6 +1291,8 @@ func FulfillSucceededPaymentTx(tx *gorm.DB, paymentID uint, receiptNumber string
 		}
 		if wasFree {
 			_ = RecordBillingMetricEventTx(tx, payment.TenantID, "trial_converted", plan.Key, interval)
+		} else if planRank(plan.Key) > planRank(sub.Plan) {
+			_ = RecordBillingMetricEventTx(tx, payment.TenantID, "plan_upgrade", plan.Key, strings.ToLower(strings.TrimSpace(sub.Plan))+"->"+plan.Key)
 		}
 		if interval == BillingIntervalAnnual {
 			lines = []InvoiceLine{{
@@ -1444,13 +1462,81 @@ func VerifyPendingDarajaPayments(now time.Time, provider PaymentProvider) error 
 	return nil
 }
 
-// RunDarajaSubscriptionRenewals prompts STK Push renewals 3 days before due date and on/after due date (max 3 attempts), skipping subscriptions with active Ratiba.
+func isNairobiQuietHours(now time.Time) bool {
+	h := now.In(getAppLocation()).Hour()
+	return h >= 21 || h < 7
+}
+
+func nextNairobi0800UTC(now time.Time) time.Time {
+	loc := getAppLocation()
+	local := now.In(loc)
+	targetDate := local
+	if local.Hour() >= 21 {
+		targetDate = local.AddDate(0, 0, 1)
+	}
+	return time.Date(targetDate.Year(), targetDate.Month(), targetDate.Day(), 8, 0, 0, 0, loc).UTC()
+}
+
+func planRank(planKey string) int {
+	switch strings.ToLower(strings.TrimSpace(planKey)) {
+	case "starter":
+		return 1
+	case "growth":
+		return 2
+	case "clinic":
+		return 3
+	case "group":
+		return 4
+	default:
+		return 0
+	}
+}
+
+func subscriptionRenewalDueAt(sub Subscription) time.Time {
+	if strings.EqualFold(sub.BillingInterval, BillingIntervalAnnual) && sub.AnnualPeriodEnd != nil {
+		return sub.AnnualPeriodEnd.UTC()
+	}
+	return sub.PeriodEnd.UTC()
+}
+
+func isDarajaRenewalDueOnDate(sub Subscription, nowUTC time.Time) bool {
+	// If deferred from quiet hours to NextRenewalAttemptAt, allow once that time arrives.
+	if sub.NextRenewalAttemptAt != nil && !nowUTC.Before(sub.NextRenewalAttemptAt.UTC()) {
+		return true
+	}
+	dueAt := subscriptionRenewalDueAt(sub)
+	if dueAt.IsZero() {
+		return false
+	}
+	loc := getAppLocation()
+	nowDay := time.Date(nowUTC.In(loc).Year(), nowUTC.In(loc).Month(), nowUTC.In(loc).Day(), 0, 0, 0, 0, loc)
+	dueDay := time.Date(dueAt.In(loc).Year(), dueAt.In(loc).Month(), dueAt.In(loc).Day(), 0, 0, 0, 0, loc)
+	daysSinceDue := int(nowDay.Sub(dueDay).Hours() / 24)
+	if daysSinceDue < 0 {
+		// Pre-due unless exact timestamp already passed
+		if !nowUTC.Before(dueAt) {
+			daysSinceDue = 0
+		} else {
+			return false
+		}
+	}
+	switch daysSinceDue {
+	case 0, 1, 3, 5:
+		return true
+	default:
+		return false
+	}
+}
+
+// RunDarajaSubscriptionRenewals prompts STK Push renewals on the due date (+0) and retries on days +1, +3, +5 (max 3 attempts),
+// respecting Africa/Nairobi 21:00-07:00 quiet hours (deferring to 08:00), idempotent per (subscription, period, attempt), skipping active Ratiba & already-paid subscriptions.
 func RunDarajaSubscriptionRenewals(now time.Time, provider PaymentProvider) error {
 	if db == nil || provider == nil {
 		return nil
 	}
 	nowUTC := now.UTC()
-	todayStr := now.In(getAppLocation()).Format("2006-01-02")
+	loc := getAppLocation()
+	todayStr := nowUTC.In(loc).Format("2006-01-02")
 
 	var subs []Subscription
 	if err := db.Where("provider = ? AND plan IN ? AND status IN ? AND renewal_attempts < 3 AND ratiba_active = ?",
@@ -1462,17 +1548,36 @@ func RunDarajaSubscriptionRenewals(now time.Time, provider PaymentProvider) erro
 		return err
 	}
 
+	quietNow := isNairobiQuietHours(nowUTC)
+
 	for _, sub := range subs {
-		if sub.PeriodEnd.IsZero() {
+		dueAt := subscriptionRenewalDueAt(sub)
+		if dueAt.IsZero() {
 			continue
 		}
-		// Trigger within 3 days before PeriodEnd or after PeriodEnd
-		untilDue := sub.PeriodEnd.Sub(nowUTC)
-		if untilDue > 3*24*time.Hour {
+		// Stop when already paid past current due cycle
+		if sub.PaidUntil != nil && sub.PaidUntil.After(nowUTC) && nowUTC.Before(dueAt) {
+			continue
+		}
+		if !isDarajaRenewalDueOnDate(sub, nowUTC) {
 			continue
 		}
 		// At most 1 attempt per calendar day
-		if sub.LastRenewalAttemptAt != nil && sub.LastRenewalAttemptAt.In(getAppLocation()).Format("2006-01-02") == todayStr {
+		if sub.LastRenewalAttemptAt != nil && sub.LastRenewalAttemptAt.In(loc).Format("2006-01-02") == todayStr {
+			continue
+		}
+
+		// Quiet hours 21:00-07:00 Africa/Nairobi: schedule for 08:00 without sending STK push
+		if quietNow {
+			sched := nextNairobi0800UTC(nowUTC)
+			_ = db.Model(&Subscription{}).Where("id = ?", sub.ID).Update("next_renewal_attempt_at", &sched).Error
+			continue
+		}
+
+		attemptNum := sub.RenewalAttempts + 1
+		idemKey := fmt.Sprintf("renew:sub:%d:period:%s:attempt:%d", sub.ID, dueAt.In(loc).Format("2006-01-02"), attemptNum)
+		var existingPay Payment
+		if err := db.Where("renewal_idempotency_key = ?", idemKey).First(&existingPay).Error; err == nil {
 			continue
 		}
 
@@ -1507,17 +1612,19 @@ func RunDarajaSubscriptionRenewals(now time.Time, provider PaymentProvider) erro
 			continue
 		}
 
+		idemCopy := idemKey
 		payment := Payment{
-			TenantID:        sub.TenantID,
-			Provider:        PaymentProviderDaraja,
-			Kind:            PaymentKindPlan,
-			Item:            effPlan.Key,
-			BillingInterval: targetInterval,
-			PriceVersionID:  verID,
-			ExtraDoctors:    extraDocs,
-			AmountKES:       amountKES,
-			Status:          PaymentStatusPending,
-			MaskedPhone:     MaskPhoneNumber(normPhone),
+			TenantID:              sub.TenantID,
+			Provider:              PaymentProviderDaraja,
+			Kind:                  PaymentKindPlan,
+			Item:                  effPlan.Key,
+			BillingInterval:       targetInterval,
+			PriceVersionID:        verID,
+			ExtraDoctors:          extraDocs,
+			AmountKES:             amountKES,
+			Status:                PaymentStatusPending,
+			MaskedPhone:           MaskPhoneNumber(normPhone),
+			RenewalIdempotencyKey: &idemCopy,
 		}
 		if err := db.Create(&payment).Error; err != nil {
 			continue
@@ -1536,6 +1643,7 @@ func RunDarajaSubscriptionRenewals(now time.Time, provider PaymentProvider) erro
 		_ = db.Model(&Subscription{}).Where("id = ?", sub.ID).Updates(map[string]interface{}{
 			"renewal_attempts":        gorm.Expr("renewal_attempts + 1"),
 			"last_renewal_attempt_at": &attemptTime,
+			"next_renewal_attempt_at": nil,
 		}).Error
 
 		if err != nil {

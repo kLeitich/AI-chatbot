@@ -247,6 +247,37 @@ export default function BillingTab({ tenant = 'default', pollIntervalMs = POLL_I
     }
   }
 
+  const handleRenewNow = async () => {
+    setSubActionMsg('')
+    setSubActionBusy(true)
+    try {
+      const res = await api.post(`/t/${tenant}/admin/billing/renew-now`, {})
+      const data = res?.data || {}
+      if (data.authorization_url) {
+        if (typeof window !== 'undefined' && window.open) {
+          window.open(data.authorization_url, '_blank', 'noopener,noreferrer')
+        }
+        setSubActionMsg('Paystack renewal checkout opened; credits & period will extend from your current period end.')
+      } else if (data.payment_id) {
+        setCheckoutTarget({
+          kind: 'plan',
+          item: { id: billing?.plan || 'starter', name: `${planName} Renewal`, price_kes: data.amount_kes || 0 },
+          providerMode: data.provider || 'mpesa_daraja',
+          channel: 'mpesa',
+        })
+        setActivePayment(data)
+        setCheckoutState('waiting')
+        startPollingPayment(data.payment_id, Date.now(), 'M-Pesa Renewal')
+      } else {
+        setSubActionMsg(data.message || 'Renewal initiated.')
+      }
+    } catch (err) {
+      setSubActionMsg(err?.response?.data?.message || 'Unable to start renewal.')
+    } finally {
+      setSubActionBusy(false)
+    }
+  }
+
   const handleScheduleIntervalSwitch = async (targetInterval) => {
     setSubActionMsg('')
     setSubActionBusy(true)
@@ -421,9 +452,17 @@ export default function BillingTab({ tenant = 'default', pollIntervalMs = POLL_I
               {billing.doctors.extra_doctors > 0 && billing.doctors.extra_doctor_kes ? ` (+${billing.doctors.extra_doctors} extra · KES ${billing.doctors.extra_monthly_kes}/mo)` : ''}
             </div>
           )}
-          {canManageBilling && billing?.plan && billing.plan !== 'free' && billing.plan !== 'group' && status === 'active' && (
+          {canManageBilling && billing?.plan && billing.plan !== 'free' && billing.plan !== 'group' && (status === 'active' || status === 'past_due' || status === 'suspended') && (
             <div className="flex flex-wrap gap-2 pt-1">
-              {billing?.billing_interval === 'annual' ? (
+              <button
+                type="button"
+                disabled={subActionBusy || !onlineCheckoutReady}
+                onClick={handleRenewNow}
+                className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold disabled:opacity-50"
+              >
+                Renew now
+              </button>
+              {status === 'active' && billing?.billing_interval === 'annual' ? (
                 <button
                   type="button"
                   disabled={subActionBusy || billing?.pending_billing_interval === 'monthly'}
@@ -442,6 +481,7 @@ export default function BillingTab({ tenant = 'default', pollIntervalMs = POLL_I
                   {billing?.pending_billing_interval === 'annual' ? 'Annual Switch Scheduled' : 'Switch to Annual at Renewal (Save 2 Months)'}
                 </button>
               )}
+              {status !== 'active' && billing?.billing_interval === 'monthly' && null}
             </div>
           )}
           {subObj?.period_end && status !== 'trialing' && new Date(subObj.period_end).getFullYear() > 1970 && (

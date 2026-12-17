@@ -76,10 +76,11 @@ type Tenant struct {
 	RebookCreditWaiverDays  int    `gorm:"default:0" json:"rebook_credit_waiver_days"`
 
 	// Clinic Onboarding & Clinical Migration Notice
-	OnboardingCompleted        bool   `gorm:"default:false" json:"onboarding_completed"`
-	OnboardingStep             int    `gorm:"default:1" json:"onboarding_step"`
-	ClinicalMigrationNotice    string `gorm:"type:text" json:"-"`
-	ClinicalMigrationDismissed bool   `gorm:"default:false" json:"-"`
+	OnboardingCompleted        bool     `gorm:"default:false" json:"onboarding_completed"`
+	OnboardingStep             int      `gorm:"default:1" json:"onboarding_step"`
+	BaselineNoShowPercent      *float64 `json:"baseline_no_show_percent,omitempty"`
+	ClinicalMigrationNotice    string   `gorm:"type:text" json:"-"`
+	ClinicalMigrationDismissed bool     `gorm:"default:false" json:"-"`
 
 	CreatedAt           time.Time `json:"created_at"`
 	UpdatedAt           time.Time `json:"updated_at"`
