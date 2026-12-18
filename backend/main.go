@@ -318,11 +318,25 @@ func main() {
 	log.Printf("[config] CORS allowed origins (%s): %v", appEnv, configuredOrigins)
 
 	app.Use(newCORSMiddleware(configuredOrigins))
+	app.Use(RequestTelemetryMiddleware())
 
-	// Health check
+	// Health check (also verifies database connectivity)
 	app.Get("/health", func(c *fiber.Ctx) error {
-		return c.JSON(fiber.Map{"status": "ok", "time": time.Now()})
+		dbStatus := "ok"
+		if db == nil {
+			dbStatus = "uninitialized"
+			return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"status": "degraded", "db": dbStatus, "time": time.Now()})
+		}
+		sqlDB, err := db.DB()
+		if err != nil || sqlDB.Ping() != nil {
+			dbStatus = "error"
+			return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"status": "degraded", "db": dbStatus, "time": time.Now()})
+		}
+		return c.JSON(fiber.Map{"status": "ok", "db": dbStatus, "time": time.Now()})
 	})
+
+	// Optional Prometheus metrics endpoint (off unless METRICS_TOKEN is set)
+	app.Get("/internal/metrics", internalPrometheusMetricsHandler)
 
 	// Global auth endpoints (rate limited)
 	app.Post("/auth/login", authLimiter, globalLoginHandler)
@@ -478,6 +492,8 @@ func main() {
 	startWhatsAppTemplateSyncWorker()
 	startCalendarConflictWorker()
 	startDailyBillingWorker()
+	startTelemetryFlushWorker()
+	startMetricsRollupWorker()
 
 	// Tenant admin user management endpoints (tenant_admin role strictly required)
 	admin.Get("/permissions", tenantAdminMiddleware, listPermissionsHandler)
@@ -512,7 +528,7 @@ func main() {
 	log.Println("[shutdown] Server stopped.")
 }
 
-// registerPlatformRoutes mounts the platform admin group (read-only views + single billing adjust route).
+// registerPlatformRoutes mounts the platform admin group (GET-only except pricebook, single billing adjust, and /platform/crm/*).
 func registerPlatformRoutes(app *fiber.App) {
 	platform := app.Group("/platform", jwtMiddleware, platformAdminMiddleware)
 	platform.Get("/tenants", listPlatformTenants)
@@ -531,6 +547,32 @@ func registerPlatformRoutes(app *fiber.App) {
 	platform.Get("/pricebook", getPlatformPriceBookHandler)
 	platform.Post("/pricebook", createPlatformPriceBookHandler)
 	platform.Get("/security/chatwoot-unsigned", listPlatformChatwootUnsignedHandler)
+
+	// Script 6 PR3 Platform Metrics (strictly GET-only)
+	platform.Get("/metrics/overview", getPlatformMetricsOverviewHandler)
+	platform.Get("/metrics/revenue", getPlatformMetricsRevenueHandler)
+	platform.Get("/metrics/usage", getPlatformMetricsUsageHandler)
+	platform.Get("/metrics/health", getPlatformMetricsHealthHandler)
+	platform.Get("/metrics/signups", getPlatformMetricsSignupsHandler)
+	platform.Get("/metrics/alerts", getPlatformMetricsAlertsHandler)
+
+	// Script 6 PR3 Platform CRM (writes strictly limited to CRM tables)
+	crm := platform.Group("/crm")
+	crm.Get("/accounts", listPlatformCRMAccountsHandler)
+	crm.Get("/accounts/:id", getPlatformCRMAccountHandler)
+	crm.Patch("/accounts/:id", patchPlatformCRMAccountHandler)
+	crm.Get("/pipeline", getPlatformCRMPipelineHandler)
+	crm.Get("/tasks", listPlatformCRMTasksHandler)
+	crm.Post("/tasks", createPlatformCRMTaskHandler)
+	crm.Patch("/tasks/:id", patchPlatformCRMTaskHandler)
+	crm.Post("/leads", createPlatformCRMLeadHandler)
+	crm.Post("/contacts", createPlatformCRMContactHandler)
+	crm.Patch("/contacts/:id", patchPlatformCRMContactHandler)
+	crm.Post("/notes", createPlatformCRMNoteHandler)
+	crm.Post("/activities", createPlatformCRMActivityHandler)
+	crm.Get("/filters", listPlatformCRMSavedFiltersHandler)
+	crm.Post("/filters", createPlatformCRMSavedFilterHandler)
+	crm.Delete("/filters/:id", deletePlatformCRMSavedFilterHandler)
 }
 
 // getEnv returns env variable or fallback

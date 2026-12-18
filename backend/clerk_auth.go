@@ -673,13 +673,17 @@ func validateClerkTokenStrict(tokStr string, tenantSlug string, companyName stri
 			}
 
 			uniqueSlug := createUniqueTenantSlug(practiceName)
+			step1TS := fmt.Sprintf(`{"1":%q}`, time.Now().UTC().Format(time.RFC3339))
 			newTenant := Tenant{
-				Name:                practiceName,
-				Slug:                uniqueSlug,
-				BookingLinkEnabled:  true,
-				AllowedEmbedOrigins: "[]",
-				OnboardingCompleted: false,
-				OnboardingStep:      1,
+				Name:                         practiceName,
+				Slug:                         uniqueSlug,
+				BookingLinkEnabled:           true,
+				AllowedEmbedOrigins:          "[]",
+				OnboardingCompleted:          false,
+				OnboardingStep:               1,
+				HighestOnboardingStep:        1,
+				OnboardingStepTimestampsJSON: step1TS,
+				SignupSource:                 "direct",
 			}
 			if err := db.Create(&newTenant).Error; err != nil {
 				return nil, false, false, fmt.Errorf("failed to create clinic tenant: %w", err)
@@ -708,7 +712,11 @@ func validateClerkTokenStrict(tokStr string, tenantSlug string, companyName stri
 				if err := assignUserPermissions(tx, newUser.ID, AllPermissions); err != nil {
 					return err
 				}
-				return GrantSignupCreditsIfEnabledTx(tx, newTenant.ID, "system:clerk_signup")
+				if err := GrantSignupCreditsIfEnabledTx(tx, newTenant.ID, "system:clerk_signup"); err != nil {
+					return err
+				}
+				_, _ = ProvisionCRMForNewTenant(tx, newTenant, fullName, cleanEmail, "", &newUser.ID)
+				return nil
 			}); err != nil {
 				return nil, false, false, fmt.Errorf("failed to create admin user: %w", err)
 			}
@@ -726,12 +734,20 @@ func clerkSyncHandler(c *fiber.Ctx) error {
 	tenantSlug := strings.TrimSpace(c.Params("tenant"))
 
 	var req struct {
-		Token                   string `json:"token"`
-		CompanyName             string `json:"company_name"`
-		RequireLinkConfirmation bool   `json:"require_link_confirmation"`
-		ConfirmLink             bool   `json:"confirm_link"`
-		LinkPassword            string `json:"link_password"`
-		InviteToken             string `json:"invite_token"`
+		Token                       string `json:"token"`
+		CompanyName                 string `json:"company_name"`
+		RequireLinkConfirmation     bool   `json:"require_link_confirmation"`
+		ConfirmLink                 bool   `json:"confirm_link"`
+		LinkPassword                string `json:"link_password"`
+		InviteToken                 string `json:"invite_token"`
+		SignupSource                string `json:"signup_source,omitempty"`
+		SignupMedium                string `json:"signup_medium,omitempty"`
+		SignupCampaign              string `json:"signup_campaign,omitempty"`
+		SignupRef                   string `json:"signup_ref,omitempty"`
+		ClinicType                  string `json:"clinic_type,omitempty"`
+		County                      string `json:"county,omitempty"`
+		BranchCount                 *int   `json:"branch_count,omitempty"`
+		ExpectedMonthlyBookingsBand string `json:"expected_monthly_bookings_band,omitempty"`
 	}
 	if err := c.BodyParser(&req); err != nil || strings.TrimSpace(req.Token) == "" {
 		// check Authorization header if token not in body
@@ -782,6 +798,38 @@ func clerkSyncHandler(c *fiber.Ctx) error {
 	var tenant Tenant
 	if user.TenantID > 0 {
 		_ = db.First(&tenant, user.TenantID).Error
+		nowLogin := time.Now().UTC()
+		_ = db.Model(&User{}).Where("id = ?", user.ID).Update("last_login_at", &nowLogin).Error
+		if isNew {
+			src, med, camp, ref := resolveAttributionValues(req.SignupSource, req.SignupMedium, req.SignupCampaign, req.SignupRef)
+			updates := map[string]interface{}{
+				"signup_source":   src,
+				"signup_medium":   med,
+				"signup_campaign": camp,
+				"signup_ref":      ref,
+				"last_login_at":   &nowLogin,
+			}
+			if ct := sanitizeClinicType(req.ClinicType); ct != "" {
+				updates["clinic_type"] = ct
+			}
+			if co := stripCRMControlChars(req.County, false); co != "" {
+				updates["county"] = co
+			}
+			if req.BranchCount != nil && *req.BranchCount > 0 && *req.BranchCount <= 500 {
+				updates["branch_count"] = *req.BranchCount
+			}
+			if band := stripCRMControlChars(req.ExpectedMonthlyBookingsBand, false); band != "" {
+				updates["expected_monthly_bookings_band"] = band
+			}
+			_ = db.Model(&Tenant{}).Where("id = ?", tenant.ID).Updates(updates).Error
+			_ = db.Model(&ClientAccount{}).Where("tenant_id = ?", tenant.ID).Update("source", src).Error
+			_ = db.First(&tenant, user.TenantID).Error
+			IncrementMetricDaily(nairobiDateStr(nowLogin), nil, "signups_total", nil, 1)
+			IncrementMetricDaily(nairobiDateStr(nowLogin), nil, "signups_by_source", map[string]string{"source": src}, 1)
+			go sendNewSignupPlatformAlert(tenant)
+		} else {
+			_ = db.Model(&Tenant{}).Where("id = ?", tenant.ID).Update("last_login_at", &nowLogin).Error
+		}
 	}
 
 	if linkRequired {

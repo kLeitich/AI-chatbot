@@ -11,15 +11,21 @@ import {
   ChevronRight,
   CreditCard,
   History,
+  Kanban,
   KeyRound,
+  LayoutDashboard,
+  ListTodo,
   LogOut,
   Menu,
   PanelLeftClose,
   PanelLeftOpen,
   Search,
+  Server,
   ShieldCheck,
   Sparkles,
   Stethoscope,
+  TrendingUp,
+  UserPlus,
   Users,
   X,
 } from 'lucide-react'
@@ -27,6 +33,9 @@ import api from '../../../lib/api'
 import { signOutClerkSession } from '../../../lib/clerkAuth'
 import AppointmentStatusBadge from '../../../components/appointments/AppointmentStatusBadge'
 import { APPOINTMENT_STATUSES } from '../../../mock-data/clinicalData'
+import { DateRangeControls } from '../../../components/platform/PlatformVisuals'
+import { OverviewTab, RevenueTab, UsageTab, SignupsTab, HealthTab } from '../../../components/platform/PlatformAnalyticsTabs'
+import { ClientsTab, ClientProfileModal, PipelineTab, TasksTab } from '../../../components/platform/PlatformCRMTabs'
 
 export default function PlatformDashboardPage() {
   const router = useRouter()
@@ -70,6 +79,23 @@ export default function PlatformDashboardPage() {
   const [metricsFrom, setMetricsFrom] = useState('')
   const [metricsTo, setMetricsTo] = useState('')
   const [metricsLoading, setMetricsLoading] = useState(false)
+  const [analyticsRange, setAnalyticsRange] = useState('30d')
+  const [analyticsFrom, setAnalyticsFrom] = useState('')
+  const [analyticsTo, setAnalyticsTo] = useState('')
+  const [overviewData, setOverviewData] = useState(null)
+  const [revenueData, setRevenueData] = useState(null)
+  const [usageData, setUsageData] = useState(null)
+  const [signupsData, setSignupsData] = useState(null)
+  const [healthData, setHealthData] = useState(null)
+  const [analyticsLoading, setAnalyticsLoading] = useState(false)
+  const [crmAccountsData, setCrmAccountsData] = useState({ items: [], total: 0 })
+  const [crmFilters, setCrmFilters] = useState({ search: '', stage: '', health: '', plan: '' })
+  const [crmSavedFilters, setCrmSavedFilters] = useState([])
+  const [crmPipelineData, setCrmPipelineData] = useState(null)
+  const [crmTasksData, setCrmTasksData] = useState({ items: [], total: 0 })
+  const [crmTaskScope, setCrmTaskScope] = useState('all')
+  const [crmProfile, setCrmProfile] = useState(null)
+  const [crmLoading, setCrmLoading] = useState(false)
   const [adjustTarget, setAdjustTarget] = useState(null)
   const [adjustForm, setAdjustForm] = useState({ type: 'grant_credits', quantity: 20, plan: 'starter', status: 'active', reason: '' })
   const [adjustError, setAdjustError] = useState('')
@@ -379,6 +405,116 @@ export default function PlatformDashboardPage() {
     if (tab === 'audit') loadAuditLogs()
   }, [loadAuditLogs, tab])
 
+  const buildAnalyticsQS = useCallback((extra = {}) => {
+    const sp = new URLSearchParams()
+    if (analyticsRange === 'custom' && analyticsFrom && analyticsTo) {
+      sp.set('from', analyticsFrom)
+      sp.set('to', analyticsTo)
+    } else {
+      sp.set('range', analyticsRange === 'custom' ? '30d' : analyticsRange)
+    }
+    Object.entries(extra).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && String(v) !== '') sp.set(k, String(v))
+    })
+    return sp.toString()
+  }, [analyticsRange, analyticsFrom, analyticsTo])
+
+  const loadAnalyticsTab = useCallback(async (targetTab) => {
+    setAnalyticsLoading(true)
+    try {
+      const qs = buildAnalyticsQS()
+      if (targetTab === 'overview') {
+        const res = await api.get(`/platform/metrics/overview?${qs}`)
+        setOverviewData(res.data || null)
+      } else if (targetTab === 'revenue') {
+        const res = await api.get(`/platform/metrics/revenue?${qs}`)
+        setRevenueData(res.data || null)
+      } else if (targetTab === 'usage') {
+        const res = await api.get(`/platform/metrics/usage?${qs}`)
+        setUsageData(res.data || null)
+      } else if (targetTab === 'signups') {
+        const res = await api.get(`/platform/metrics/signups?${qs}`)
+        setSignupsData(res.data || null)
+      } else if (targetTab === 'health') {
+        const res = await api.get(`/platform/metrics/health?${qs}`)
+        setHealthData(res.data || null)
+      }
+    } catch (e) {
+      setError(e?.response?.data?.message || `Failed to load ${targetTab} metrics`)
+    } finally {
+      setAnalyticsLoading(false)
+    }
+  }, [buildAnalyticsQS])
+
+  const loadCRMAccounts = useCallback(async () => {
+    setCrmLoading(true)
+    try {
+      const sp = new URLSearchParams()
+      if (crmFilters.search) sp.set('search', crmFilters.search)
+      if (crmFilters.stage) sp.set('stage', crmFilters.stage)
+      if (crmFilters.health) sp.set('health', crmFilters.health)
+      if (crmFilters.plan) sp.set('plan', crmFilters.plan)
+      const [acctRes, filtRes] = await Promise.all([
+        api.get(`/platform/crm/accounts?${sp.toString()}`),
+        api.get('/platform/crm/filters'),
+      ])
+      setCrmAccountsData(acctRes.data || { items: [], total: 0 })
+      setCrmSavedFilters(Array.isArray(filtRes.data) ? filtRes.data : [])
+    } catch (e) {
+      setError(e?.response?.data?.message || 'Failed to load CRM accounts')
+    } finally {
+      setCrmLoading(false)
+    }
+  }, [crmFilters])
+
+  const loadCRMPipeline = useCallback(async () => {
+    setCrmLoading(true)
+    try {
+      const res = await api.get('/platform/crm/pipeline')
+      setCrmPipelineData(res.data || null)
+    } catch (e) {
+      setError(e?.response?.data?.message || 'Failed to load CRM pipeline')
+    } finally {
+      setCrmLoading(false)
+    }
+  }, [])
+
+  const loadCRMTasks = useCallback(async () => {
+    setCrmLoading(true)
+    try {
+      const res = await api.get(`/platform/crm/tasks?scope=${encodeURIComponent(crmTaskScope)}`)
+      setCrmTasksData(res.data || { items: [], total: 0 })
+    } catch (e) {
+      setError(e?.response?.data?.message || 'Failed to load CRM tasks')
+    } finally {
+      setCrmLoading(false)
+    }
+  }, [crmTaskScope])
+
+  const openCRMProfile = async (accountId) => {
+    try {
+      const res = await api.get(`/platform/crm/accounts/${accountId}`)
+      setCrmProfile(res.data || null)
+    } catch (e) {
+      setError(e?.response?.data?.message || 'Failed to open client profile')
+    }
+  }
+
+  const downloadPlatformCSV = async (endpoint, filename) => {
+    try {
+      const res = await api.get(endpoint, { responseType: 'blob' })
+      const blob = new Blob([res.data], { type: 'text/csv;charset=utf-8;' })
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = filename
+      a.click()
+      URL.revokeObjectURL(url)
+    } catch (e) {
+      setError(e?.response?.data?.message || 'CSV export failed')
+    }
+  }
+
   useEffect(() => {
     if (tab === 'billing') loadBillingTenants()
     if (tab === 'pricing') {
@@ -388,7 +524,19 @@ export default function PlatformDashboardPage() {
     if (tab === 'metrics') {
       loadMetrics()
     }
-  }, [loadBillingTenants, loadMetrics, loadPriceBook, tab])
+    if (['overview', 'revenue', 'usage', 'signups', 'health'].includes(tab)) {
+      loadAnalyticsTab(tab)
+    }
+    if (tab === 'clients') {
+      loadCRMAccounts()
+    }
+    if (tab === 'pipeline') {
+      loadCRMPipeline()
+    }
+    if (tab === 'tasks') {
+      loadCRMTasks()
+    }
+  }, [loadBillingTenants, loadMetrics, loadPriceBook, loadAnalyticsTab, loadCRMAccounts, loadCRMPipeline, loadCRMTasks, tab])
 
   const filteredTenants = useMemo(() => {
     const q = searchQuery.trim().toLowerCase()
@@ -423,6 +571,14 @@ export default function PlatformDashboardPage() {
   }, [doctors, searchQuery])
 
   const navItems = [
+    { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+    { id: 'revenue', label: 'Revenue', icon: TrendingUp },
+    { id: 'usage', label: 'Usage', icon: Activity },
+    { id: 'signups', label: 'Signups', icon: UserPlus },
+    { id: 'health', label: 'Health', icon: Server },
+    { id: 'clients', label: 'Clients', icon: Building2 },
+    { id: 'pipeline', label: 'Pipeline', icon: Kanban },
+    { id: 'tasks', label: 'Tasks', icon: ListTodo },
     { id: 'tenants', label: `Clinics (${tenants.length})`, icon: Building2 },
     { id: 'users', label: `Users (${users.length})`, icon: Users },
     { id: 'doctors', label: `Doctors (${doctors.length})`, icon: Stethoscope },
@@ -1921,10 +2077,153 @@ export default function PlatformDashboardPage() {
                   )}
                 </div>
               )}
+
+              {/* Script 6 PR3 Platform Analytics Tabs */}
+              {['overview', 'revenue', 'usage', 'signups', 'health'].includes(tab) && (
+                <div className="space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <h2 className="text-lg font-bold capitalize text-[#171923]">{tab}</h2>
+                    <DateRangeControls
+                      range={analyticsRange}
+                      setRange={setAnalyticsRange}
+                      customFrom={analyticsFrom}
+                      setCustomFrom={setAnalyticsFrom}
+                      customTo={analyticsTo}
+                      setCustomTo={setAnalyticsTo}
+                      onExport={['revenue', 'usage', 'signups'].includes(tab)
+                        ? () => downloadPlatformCSV(`/platform/metrics/${tab}?${buildAnalyticsQS({ format: 'csv' })}`, `booka-${tab}.csv`)
+                        : null}
+                    />
+                  </div>
+                  {tab === 'overview' && (
+                    <OverviewTab
+                      data={overviewData}
+                      loading={analyticsLoading}
+                      onNavigateTab={setTab}
+                      onOpenClinic={(slug) => {
+                        setCrmFilters({ ...crmFilters, search: slug })
+                        setTab('clients')
+                      }}
+                    />
+                  )}
+                  {tab === 'revenue' && <RevenueTab data={revenueData} loading={analyticsLoading} />}
+                  {tab === 'usage' && <UsageTab data={usageData} loading={analyticsLoading} />}
+                  {tab === 'signups' && (
+                    <SignupsTab
+                      data={signupsData}
+                      loading={analyticsLoading}
+                      onCreateTask={async (accountId, title) => {
+                        if (!accountId) return
+                        await api.post('/platform/crm/tasks', { account_id: accountId, title })
+                        setTab('tasks')
+                      }}
+                    />
+                  )}
+                  {tab === 'health' && <HealthTab data={healthData} loading={analyticsLoading} />}
+                </div>
+              )}
+
+              {/* Script 6 PR3 CRM Tabs */}
+              {tab === 'clients' && (
+                <ClientsTab
+                  accountsData={crmAccountsData}
+                  loading={crmLoading}
+                  filters={crmFilters}
+                  setFilters={setCrmFilters}
+                  savedFilters={crmSavedFilters}
+                  onSaveFilter={async (name, filters) => {
+                    await api.post('/platform/crm/filters', { name, filters })
+                    await loadCRMAccounts()
+                  }}
+                  onDeleteFilter={async (id) => {
+                    await api.delete(`/platform/crm/filters/${id}`)
+                    await loadCRMAccounts()
+                  }}
+                  onExportCSV={() => {
+                    const sp = new URLSearchParams({ format: 'csv' })
+                    if (crmFilters.search) sp.set('search', crmFilters.search)
+                    if (crmFilters.stage) sp.set('stage', crmFilters.stage)
+                    if (crmFilters.health) sp.set('health', crmFilters.health)
+                    if (crmFilters.plan) sp.set('plan', crmFilters.plan)
+                    downloadPlatformCSV(`/platform/crm/accounts?${sp.toString()}`, 'booka-crm-accounts.csv')
+                  }}
+                  onOpenProfile={openCRMProfile}
+                  onCreateLead={async (lead) => {
+                    await api.post('/platform/crm/leads', lead)
+                    await loadCRMAccounts()
+                  }}
+                />
+              )}
+
+              {tab === 'pipeline' && (
+                <PipelineTab
+                  data={crmPipelineData}
+                  loading={crmLoading}
+                  onOpenProfile={openCRMProfile}
+                  onChangeStage={async (accountId, stage, reason, lostReason) => {
+                    await api.patch(`/platform/crm/accounts/${accountId}`, {
+                      stage,
+                      reason,
+                      lost_reason: lostReason || undefined,
+                    })
+                    await loadCRMPipeline()
+                  }}
+                />
+              )}
+
+              {tab === 'tasks' && (
+                <TasksTab
+                  data={crmTasksData}
+                  loading={crmLoading}
+                  scope={crmTaskScope}
+                  setScope={setCrmTaskScope}
+                  onUpdateStatus={async (taskId, status) => {
+                    await api.patch(`/platform/crm/tasks/${taskId}`, { status })
+                    await loadCRMTasks()
+                  }}
+                />
+              )}
             </div>
           )}
         </main>
       </div>
+
+      {crmProfile && (
+        <ClientProfileModal
+          profile={crmProfile}
+          onClose={() => setCrmProfile(null)}
+          onChangeStage={async (accountId, stage, reason, lostReason) => {
+            await api.patch(`/platform/crm/accounts/${accountId}`, {
+              stage,
+              reason,
+              lost_reason: lostReason || undefined,
+            })
+            await openCRMProfile(accountId)
+            if (tab === 'clients') loadCRMAccounts()
+            if (tab === 'pipeline') loadCRMPipeline()
+          }}
+          onAddNote={async (accountId, body) => {
+            await api.post('/platform/crm/notes', { account_id: accountId, body })
+            await openCRMProfile(accountId)
+          }}
+          onAddActivity={async (accountId, payload) => {
+            await api.post('/platform/crm/activities', { account_id: accountId, ...payload })
+            await openCRMProfile(accountId)
+          }}
+          onAddTask={async (accountId, title) => {
+            await api.post('/platform/crm/tasks', { account_id: accountId, title })
+            await openCRMProfile(accountId)
+          }}
+          onToggleTask={async (taskId, status) => {
+            await api.patch(`/platform/crm/tasks/${taskId}`, { status })
+            if (crmProfile?.account?.id) await openCRMProfile(crmProfile.account.id)
+          }}
+          onAddContact={async (accountId, ct) => {
+            await api.post('/platform/crm/contacts', { account_id: accountId, ...ct })
+            await openCRMProfile(accountId)
+          }}
+        />
+      )}
 
       {/* Adjust Billing Modal */}
       {adjustTarget && (

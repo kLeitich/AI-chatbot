@@ -220,5 +220,13 @@ func EmergencyResponse(tenant Tenant, category EmergencyCategory) string {
 func LogEmergencyDetected(tenantSlug, sessionID string, category EmergencyCategory) {
 	log.Printf("[EMERGENCY_DETECTED] tenant=%s session_id=%s category=%s timestamp=%s",
 		tenantSlug, sessionID, string(category), time.Now().UTC().Format(time.RFC3339))
+	if db != nil {
+		var t Tenant
+		if err := db.Select("id").Where("slug = ?", tenantSlug).First(&t).Error; err == nil && t.ID > 0 {
+			tid := t.ID
+			IncrementMetricDaily(nairobiDateStr(telemetryNowFunc()), &tid, "emergencies", nil, 1)
+			IncrementMetricDaily(nairobiDateStr(telemetryNowFunc()), nil, "emergencies", nil, 1)
+		}
+	}
 }
 

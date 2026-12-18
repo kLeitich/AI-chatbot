@@ -585,6 +585,11 @@ func createPlatformPriceBookHandler(c *fiber.Ctx) error {
 			if err := scheduleExistingSubscriptionsPriceUpdateTx(tx, created, now); err != nil {
 				return err
 			}
+			var paidSubs []Subscription
+			_ = tx.Select("tenant_id").Where("pending_price_version_id = ?", created.ID).Find(&paidSubs).Error
+			for _, ps := range paidSubs {
+				RecordSystemCRMActivityTx(tx, ps.TenantID, "system_pricebook_applied", fmt.Sprintf("Scheduled new price book v%d for upcoming renewal", created.ID), &actorID)
+			}
 		}
 		return nil
 	})

@@ -760,13 +760,18 @@ func RunDailyBillingJob(now time.Time) error {
 	}
 
 	// Release / record completion at exit
+	jobStarted := time.Now().UTC()
 	jobSucceeded := false
+	jobItems := 0
 	defer func() {
 		updates := map[string]interface{}{
 			"locked_until": nowUTC.Add(-1 * time.Second),
 		}
 		if jobSucceeded {
 			updates["last_run_date"] = dayStr
+			RecordJobRun("daily_billing_job", jobStarted, time.Now().UTC(), "ok", "", jobItems)
+		} else {
+			RecordJobRun("daily_billing_job", jobStarted, time.Now().UTC(), "error", "DAILY_JOB_FAILED", jobItems)
 		}
 		_ = db.Model(&JobLock{}).Where("name = ?", "daily_billing_job").Updates(updates).Error
 	}()
@@ -776,6 +781,7 @@ func RunDailyBillingJob(now time.Time) error {
 	if err := db.Where("qty_remaining > 0 AND expires_at <= ?", nowUTC).Find(&lapsedLots).Error; err != nil {
 		return err
 	}
+	jobItems += len(lapsedLots)
 	for _, lot := range lapsedLots {
 		unlock := acquireTenantBillingLock(lot.TenantID)
 		_ = db.Transaction(func(tx *gorm.DB) error {
@@ -911,6 +917,7 @@ func RunDailyBillingJob(now time.Time) error {
 							"pending_price_version_id":  nil,
 							"pending_price_effective_at": nil,
 						}).Error
+						RecordSystemCRMActivityTx(tx, cur.TenantID, "system_pricebook_applied", fmt.Sprintf("Scheduled price book v%d applied at renewal", pVer.ID), nil)
 					}
 				}
 			}
@@ -1021,6 +1028,7 @@ func RunDailyBillingJob(now time.Time) error {
 			if err := tx.Model(&Subscription{}).Where("id = ?", cur.ID).Update("status", SubStatusSuspended).Error; err != nil {
 				return err
 			}
+			RecordSystemCRMActivityTx(tx, cur.TenantID, "system_suspension", "Subscription moved to suspended due to non-payment", nil)
 			if billingNotifier != nil {
 				key := fmt.Sprintf("suspended:%d:%s", cur.TenantID, dayStr)
 				_ = billingNotifier.Notify(tx, cur.TenantID, "suspended", key,
@@ -1360,6 +1368,11 @@ func FulfillSucceededPaymentTx(tx *gorm.DB, paymentID uint, receiptNumber string
 		Entity:      "payment",
 		EntityID:    payment.ID,
 	}).Error
+	RecordSystemCRMActivityTx(tx, payment.TenantID, "system_payment", fmt.Sprintf("Payment received: KES %d (%s/%s)", payment.AmountKES, payment.Kind, payment.Item), nil)
+	if payment.Kind == PaymentKindPlan {
+		RecordSystemCRMActivityTx(tx, payment.TenantID, "system_plan_change", fmt.Sprintf("Plan updated to %s (%s)", payment.Item, choose(payment.BillingInterval, BillingIntervalMonthly)), nil)
+	}
+	EvaluateCRMStageAndTasksForTenant(tx, payment.TenantID, nowUTC)
 	return payment, inv, nil
 }
 
@@ -1534,6 +1547,8 @@ func RunDarajaSubscriptionRenewals(now time.Time, provider PaymentProvider) erro
 	if db == nil || provider == nil {
 		return nil
 	}
+	started := time.Now().UTC()
+	attempted := 0
 	nowUTC := now.UTC()
 	loc := getAppLocation()
 	todayStr := nowUTC.In(loc).Format("2006-01-02")
@@ -1545,6 +1560,7 @@ func RunDarajaSubscriptionRenewals(now time.Time, provider PaymentProvider) erro
 		[]string{SubStatusActive, SubStatusPastDue},
 		false,
 	).Find(&subs).Error; err != nil {
+		RecordJobRun("daraja_renewals", started, time.Now().UTC(), "error", "QUERY_FAILED", 0)
 		return err
 	}
 
@@ -1655,8 +1671,10 @@ func RunDarajaSubscriptionRenewals(now time.Time, provider PaymentProvider) erro
 		}
 
 		_ = db.Model(&Payment{}).Where("id = ?", payment.ID).Update("provider_ref", initRes.ProviderRef).Error
+		attempted++
 	}
 
+	RecordJobRun("daraja_renewals", started, time.Now().UTC(), "ok", "", attempted)
 	return nil
 }
 

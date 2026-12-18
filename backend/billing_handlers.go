@@ -449,6 +449,7 @@ func switchBillingIntervalHandler(c *fiber.Ctx) error {
 		if err := db.Model(&Subscription{}).Where("id = ?", sub.ID).Update("pending_billing_interval", BillingIntervalMonthly).Error; err != nil {
 			return sendError(c, fiber.StatusInternalServerError, ErrCodeServerError, "failed to schedule interval change")
 		}
+		RecordSystemCRMActivity(tenantID, "system_plan_change", "Scheduled interval switch to monthly at period end", nil)
 		return c.JSON(fiber.Map{
 			"billing_interval":         curInterval,
 			"pending_billing_interval": BillingIntervalMonthly,
@@ -476,6 +477,7 @@ func switchBillingIntervalHandler(c *fiber.Ctx) error {
 	if err := db.Model(&Subscription{}).Where("id = ?", sub.ID).Update("pending_billing_interval", BillingIntervalAnnual).Error; err != nil {
 		return sendError(c, fiber.StatusInternalServerError, ErrCodeServerError, "failed to schedule annual switch")
 	}
+	RecordSystemCRMActivity(tenantID, "system_plan_change", "Scheduled interval switch to annual at next renewal", nil)
 	return c.JSON(fiber.Map{
 		"billing_interval":         curInterval,
 		"pending_billing_interval": BillingIntervalAnnual,

@@ -522,8 +522,11 @@ func processExpiredPendingAppointments(nowUTC time.Time) {
 	if db == nil {
 		return
 	}
+	started := time.Now().UTC()
+	expiredItems := 0
 	var tenants []Tenant
 	if err := db.Find(&tenants).Error; err != nil {
+		RecordJobRun("pending_expiry", started, time.Now().UTC(), "error", "TENANTS_QUERY_ERROR", 0)
 		return
 	}
 	for _, t := range tenants {
@@ -564,6 +567,8 @@ func processExpiredPendingAppointments(nowUTC time.Time) {
 				}(t, cancelledAp)
 			}
 			notifyAppointmentEvent(t, &cancelledAp, EventBookingUnconfirmed, NotificationParams{})
+			expiredItems++
 		}
 	}
+	RecordJobRun("pending_expiry", started, time.Now().UTC(), "ok", "", expiredItems)
 }

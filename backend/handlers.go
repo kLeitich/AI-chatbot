@@ -134,21 +134,27 @@ func chatHandler(c *fiber.Ctx) error {
 	}
 
 	// Seed draft context deterministically on first message only
-	if conv.LastUserMessage == "" && req.Context != nil {
-		if req.Context.DoctorID != nil {
-			var doc Doctor
-			if err := db.Where("id = ? AND tenant_id = ? AND active = ?", *req.Context.DoctorID, tenant.ID, true).First(&doc).Error; err == nil {
-				conv.Draft.Doctor = doc.Name
+	if conv.LastUserMessage == "" {
+		tid := tenant.ID
+		dStr := nairobiDateStr(telemetryNowFunc())
+		IncrementMetricDaily(dStr, &tid, "funnel_chat_started", nil, 1)
+		IncrementMetricDaily(dStr, nil, "funnel_chat_started", nil, 1)
+		if req.Context != nil {
+			if req.Context.DoctorID != nil {
+				var doc Doctor
+				if err := db.Where("id = ? AND tenant_id = ? AND active = ?", *req.Context.DoctorID, tenant.ID, true).First(&doc).Error; err == nil {
+					conv.Draft.Doctor = doc.Name
+				}
 			}
-		}
-		if req.Context.ReasonID != nil {
-			var r ReasonOption
-			if err := db.Where("id = ? AND tenant_id = ? AND active = ?", *req.Context.ReasonID, tenant.ID, true).First(&r).Error; err == nil {
-				conv.Draft.Reason = r.Label
+			if req.Context.ReasonID != nil {
+				var r ReasonOption
+				if err := db.Where("id = ? AND tenant_id = ? AND active = ?", *req.Context.ReasonID, tenant.ID, true).First(&r).Error; err == nil {
+					conv.Draft.Reason = r.Label
+				}
 			}
-		}
-		if req.Context.Source != nil {
-			conv.Draft.Source = sanitizeSource(*req.Context.Source)
+			if req.Context.Source != nil {
+				conv.Draft.Source = sanitizeSource(*req.Context.Source)
+			}
 		}
 	}
 	if wt := strings.TrimSpace(req.WaiverToken); wt != "" && conv.Draft.WaiverToken == "" {
@@ -268,6 +274,10 @@ func chatHandler(c *fiber.Ctx) error {
 			}
 			if finalApp.Status == StatusConfirmed {
 				notifyAppointmentEvent(tenant, &finalApp, EventAppointmentConfirmed, NotificationParams{})
+				tid := tenant.ID
+				dStr := nairobiDateStr(telemetryNowFunc())
+				IncrementMetricDaily(dStr, &tid, "funnel_booking_confirmed", nil, 1)
+				IncrementMetricDaily(dStr, nil, "funnel_booking_confirmed", nil, 1)
 			}
 
 			return c.JSON(ChatResponse{Message: reply, Appointment: &finalApp, SessionID: sessionID})
@@ -302,7 +312,7 @@ func chatHandler(c *fiber.Ctx) error {
 	}
 
 	// 2. LLM path only runs if applyExpectedAnswer didn't handle the message
-	ap, _, err := AskForAppointmentFromMessage("", messageText, conv)
+	ap, _, err := AskForAppointmentFromMessageForTenant(tenant.ID, "", messageText, conv)
 	if err != nil {
 		log.Printf("[Chat Info] LLM fallback notice: %v", err)
 	}
@@ -339,6 +349,10 @@ func chatHandler(c *fiber.Ctx) error {
 	if conv.Draft.Doctor != "" && conv.Draft.Date != "" && conv.Draft.Time == "" {
 		slots, err := availableTimeSlots(tenant.ID, conv.Draft.Date, conv.Draft.Doctor)
 		if err == nil && len(slots) > 0 {
+			tid := tenant.ID
+			dStr := nairobiDateStr(telemetryNowFunc())
+			IncrementMetricDaily(dStr, &tid, "funnel_slot_offered", nil, 1)
+			IncrementMetricDaily(dStr, nil, "funnel_slot_offered", nil, 1)
 			reply := fmt.Sprintf("I found these available times with %s on %s: %s. Which one works best for you?",
 				conv.Draft.Doctor, conv.Draft.Date, strings.Join(slots, ", "))
 			return respond(reply, "time", false, nil)
@@ -1021,6 +1035,8 @@ func createDoctor(c *fiber.Ctx) error {
 		return sendError(c, fiber.StatusInternalServerError, ErrCodeServerError, "failed to create doctor")
 	}
 	_, _ = MaybeActivateTenantTrialTx(db, tenantID, billingNow(), false)
+	RecordSystemCRMActivity(tenantID, "system_doctor_added", fmt.Sprintf("Added doctor profile (%s)", doctor.Name), nil)
+	EvaluateCRMStageAndTasksForTenant(db, tenantID, billingNow())
 	return c.Status(fiber.StatusCreated).JSON(doctor)
 }
 
@@ -1272,10 +1288,14 @@ type TenantSettingsRequest struct {
 	CancellationPolicy    *string  `json:"cancellation_policy"`
 	ReschedulingPolicy    *string  `json:"rescheduling_policy"`
 	Timezone              *string  `json:"timezone"`
-	AIReceptionistEnabled *bool    `json:"ai_receptionist_enabled"`
-	MarketplaceEnabled    *bool    `json:"marketplace_enabled"`
-	HandoffKeywords       *string  `json:"handoff_keywords"`
-	BaselineNoShowPercent *float64 `json:"baseline_no_show_percent"`
+	AIReceptionistEnabled       *bool    `json:"ai_receptionist_enabled"`
+	MarketplaceEnabled          *bool    `json:"marketplace_enabled"`
+	HandoffKeywords             *string  `json:"handoff_keywords"`
+	BaselineNoShowPercent       *float64 `json:"baseline_no_show_percent"`
+	ClinicType                  *string  `json:"clinic_type"`
+	County                      *string  `json:"county"`
+	BranchCount                 *int     `json:"branch_count"`
+	ExpectedMonthlyBookingsBand *string  `json:"expected_monthly_bookings_band"`
 }
 
 type TenantSettingsResponse struct {
@@ -1715,6 +1735,7 @@ func updateTenantSettingsHandler(c *fiber.Ctx) error {
 				return sendError(c, fiber.StatusInternalServerError, ErrCodeServerError, "failed to encrypt integration credential")
 			}
 			tenant.ChatwootAPIToken = enc
+			RecordSystemCRMActivity(tenant.ID, "system_whatsapp_connected", "WhatsApp/Chatwoot API credentials configured", nil)
 		}
 	}
 	if req.ChatwootAccountID != nil {
@@ -1741,6 +1762,9 @@ func updateTenantSettingsHandler(c *fiber.Ctx) error {
 	// Google Calendar settings
 	if req.GoogleCalendarEnabled != nil {
 		tenant.GoogleCalendarEnabled = *req.GoogleCalendarEnabled
+		if *req.GoogleCalendarEnabled && strings.TrimSpace(decryptSecretOrPlaintext(tenant.GoogleCalendarToken)) != "" {
+			tenant.GoogleEverConnected = true
+		}
 	}
 	if req.GoogleCalendarID != nil {
 		tenant.GoogleCalendarID = strings.TrimSpace(*req.GoogleCalendarID)
@@ -1753,6 +1777,8 @@ func updateTenantSettingsHandler(c *fiber.Ctx) error {
 				return sendError(c, fiber.StatusInternalServerError, ErrCodeServerError, "failed to encrypt integration credential")
 			}
 			tenant.GoogleCalendarToken = enc
+			tenant.GoogleEverConnected = true
+			tenant.GoogleLastTokenErrorAt = nil
 		}
 	}
 	if req.GoogleClientID != nil {
@@ -1837,6 +1863,18 @@ func updateTenantSettingsHandler(c *fiber.Ctx) error {
 		}
 		v := *req.BaselineNoShowPercent
 		tenant.BaselineNoShowPercent = &v
+	}
+	if req.ClinicType != nil {
+		tenant.ClinicType = sanitizeClinicType(*req.ClinicType)
+	}
+	if req.County != nil {
+		tenant.County = stripCRMControlChars(*req.County, false)
+	}
+	if req.BranchCount != nil && *req.BranchCount > 0 && *req.BranchCount <= 500 {
+		tenant.BranchCount = *req.BranchCount
+	}
+	if req.ExpectedMonthlyBookingsBand != nil {
+		tenant.ExpectedMonthlyBookingsBand = stripCRMControlChars(*req.ExpectedMonthlyBookingsBand, false)
 	}
 	if req.WhatsAppConsentMode != nil {
 		mode := strings.ToLower(strings.TrimSpace(*req.WhatsAppConsentMode))
@@ -2163,24 +2201,64 @@ func updateClinicOnboardingHandler(c *fiber.Ctx) error {
 	}
 
 	var req struct {
-		OnboardingCompleted *bool `json:"onboarding_completed"`
-		OnboardingStep      *int  `json:"onboarding_step"`
+		OnboardingCompleted         *bool   `json:"onboarding_completed"`
+		OnboardingStep              *int    `json:"onboarding_step"`
+		ClinicType                  *string `json:"clinic_type"`
+		County                      *string `json:"county"`
+		BranchCount                 *int    `json:"branch_count"`
+		ExpectedMonthlyBookingsBand *string `json:"expected_monthly_bookings_band"`
 	}
 	if err := c.BodyParser(&req); err != nil {
 		return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "invalid request body")
 	}
+
+	stepMap := make(map[string]string)
+	if strings.TrimSpace(tenant.OnboardingStepTimestampsJSON) != "" {
+		_ = json.Unmarshal([]byte(tenant.OnboardingStepTimestampsJSON), &stepMap)
+	}
+	nowTS := time.Now().UTC().Format(time.RFC3339)
 
 	if req.OnboardingStep != nil {
 		if *req.OnboardingStep < 1 || *req.OnboardingStep > 6 {
 			return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "onboarding_step must be between 1 and 6")
 		}
 		tenant.OnboardingStep = *req.OnboardingStep
+		if *req.OnboardingStep > tenant.HighestOnboardingStep {
+			tenant.HighestOnboardingStep = *req.OnboardingStep
+		}
+		key := strconv.Itoa(*req.OnboardingStep)
+		if _, exists := stepMap[key]; !exists {
+			stepMap[key] = nowTS
+		}
 	}
 	if req.OnboardingCompleted != nil {
 		tenant.OnboardingCompleted = *req.OnboardingCompleted
 		if *req.OnboardingCompleted && tenant.OnboardingStep < 4 {
 			tenant.OnboardingStep = 6
 		}
+		if *req.OnboardingCompleted && tenant.HighestOnboardingStep < 6 {
+			tenant.HighestOnboardingStep = 6
+		}
+		if *req.OnboardingCompleted {
+			if _, exists := stepMap["6"]; !exists {
+				stepMap["6"] = nowTS
+			}
+		}
+	}
+	if req.ClinicType != nil {
+		tenant.ClinicType = sanitizeClinicType(*req.ClinicType)
+	}
+	if req.County != nil {
+		tenant.County = stripCRMControlChars(*req.County, false)
+	}
+	if req.BranchCount != nil && *req.BranchCount > 0 && *req.BranchCount <= 500 {
+		tenant.BranchCount = *req.BranchCount
+	}
+	if req.ExpectedMonthlyBookingsBand != nil {
+		tenant.ExpectedMonthlyBookingsBand = stripCRMControlChars(*req.ExpectedMonthlyBookingsBand, false)
+	}
+	if b, mErr := json.Marshal(stepMap); mErr == nil {
+		tenant.OnboardingStepTimestampsJSON = string(b)
 	}
 
 	if err := db.Save(&tenant).Error; err != nil {
@@ -2193,6 +2271,8 @@ func updateClinicOnboardingHandler(c *fiber.Ctx) error {
 	userID, _ := c.Locals("user_id").(uint)
 	role, _ := c.Locals("role").(string)
 	recordAuditLog(userID, role, tenant.ID, "update", "onboarding", tenant.ID, c.IP())
+	RecordSystemCRMActivity(tenant.ID, "system_onboarding_step", fmt.Sprintf("Onboarding progressed to step %d (completed=%v)", tenant.OnboardingStep, tenant.OnboardingCompleted), &userID)
+	EvaluateCRMStageAndTasksForTenant(db, tenant.ID, billingNow())
 
 	c.Set("Cache-Control", "no-store, no-cache, must-revalidate")
 	return c.JSON(buildOnboardingStatusPayload(tenant))

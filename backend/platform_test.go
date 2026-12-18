@@ -169,6 +169,16 @@ func TestPlatformRoutesStrictReadOnlyExceptSingleBillingAdjust(t *testing.T) {
 	mutatingAllowed := map[string]bool{
 		"POST /platform/billing/tenants/:id/adjust": true,
 		"POST /platform/pricebook":                  true,
+		"PATCH /platform/crm/accounts/:id":          true,
+		"POST /platform/crm/tasks":                  true,
+		"PATCH /platform/crm/tasks/:id":             true,
+		"POST /platform/crm/leads":                  true,
+		"POST /platform/crm/contacts":               true,
+		"PATCH /platform/crm/contacts/:id":          true,
+		"POST /platform/crm/notes":                  true,
+		"POST /platform/crm/activities":             true,
+		"POST /platform/crm/filters":                true,
+		"DELETE /platform/crm/filters/:id":          true,
 	}
 
 	for _, r := range app.GetRoutes() {
@@ -178,7 +188,7 @@ func TestPlatformRoutesStrictReadOnlyExceptSingleBillingAdjust(t *testing.T) {
 			}
 			key := r.Method + " " + r.Path
 			if !mutatingAllowed[key] {
-				t.Fatalf("Unexpected mutating platform route found: %s (only billing adjust and pricebook are allowed)", key)
+				t.Fatalf("Unexpected mutating platform route found: %s (only billing adjust, pricebook, and /platform/crm/* writes are allowed)", key)
 			}
 			delete(mutatingAllowed, key)
 		}

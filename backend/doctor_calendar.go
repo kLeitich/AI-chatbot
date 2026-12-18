@@ -413,14 +413,17 @@ func runNightlyCalendarConflictScan() {
 	if db == nil {
 		return
 	}
+	started := time.Now().UTC()
 	var tenants []Tenant
 	if err := db.Find(&tenants).Error; err != nil {
+		RecordJobRun("calendar_conflict_scan", started, time.Now().UTC(), "error", "TENANTS_QUERY_ERROR", 0)
 		return
 	}
 	loc := getAppLocation()
 	fromDate := nowInAppLocation().Format("2006-01-02")
 	toDate := nowInAppLocation().AddDate(0, 0, 13).Format("2006-01-02")
 
+	scanned := 0
 	for _, t := range tenants {
 		var docs []Doctor
 		if err := db.Where("tenant_id = ? AND active = ?", t.ID, true).Find(&docs).Error; err != nil {
@@ -431,8 +434,10 @@ func runNightlyCalendarConflictScan() {
 				continue
 			}
 			_ = detectDoctorCalendarConflicts(t, doc, fromDate, toDate, loc)
+			scanned++
 		}
 	}
+	RecordJobRun("calendar_conflict_scan", started, time.Now().UTC(), "ok", "", scanned)
 }
 
 func acquireNightlyConflictScanLock() bool {
