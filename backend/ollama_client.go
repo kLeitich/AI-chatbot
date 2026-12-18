@@ -2,10 +2,12 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"regexp"
@@ -15,7 +17,22 @@ import (
 
 var groqAPIEndpoint = "https://api.groq.com/openai/v1/chat/completions"
 
+func isTimeoutErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) || os.IsTimeout(err) {
+		return true
+	}
+	var ne net.Error
+	return errors.As(err, &ne) && ne.Timeout()
+}
+
 func QueryGroqWithSystemWithMasker(model, systemPrompt, userMessage string, masker *PIIMasker) (string, error) {
+	return QueryGroqWithSystemWithMaskerAndTenant(0, model, systemPrompt, userMessage, masker)
+}
+
+func QueryGroqWithSystemWithMaskerAndTenant(tenantID uint, model, systemPrompt, userMessage string, masker *PIIMasker) (string, error) {
 	apiKey := os.Getenv("GROQ_API_KEY")
 	if apiKey == "" {
 		return "", errors.New("GROQ_API_KEY not set")
@@ -55,9 +72,11 @@ func QueryGroqWithSystemWithMasker(model, systemPrompt, userMessage string, mask
 
 	body, _ := json.Marshal(payload)
 
+	started := time.Now()
 	client := &http.Client{Timeout: 30 * time.Second}
 	req, err := http.NewRequest("POST", groqAPIEndpoint, bytes.NewBuffer(body))
 	if err != nil {
+		RecordLLMUsage(tenantID, time.Since(started).Milliseconds(), 0, 0, err, false)
 		return "", err
 	}
 
@@ -66,17 +85,21 @@ func QueryGroqWithSystemWithMasker(model, systemPrompt, userMessage string, mask
 
 	resp, err := client.Do(req)
 	if err != nil {
+		RecordLLMUsage(tenantID, time.Since(started).Milliseconds(), 0, 0, err, isTimeoutErr(err))
 		return "", err
 	}
 	defer resp.Body.Close()
 
 	data, err := io.ReadAll(resp.Body)
 	if err != nil {
+		RecordLLMUsage(tenantID, time.Since(started).Milliseconds(), 0, 0, err, isTimeoutErr(err))
 		return "", err
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("Groq API error (status %d)", resp.StatusCode)
+		apiErr := fmt.Errorf("Groq API error (status %d)", resp.StatusCode)
+		RecordLLMUsage(tenantID, time.Since(started).Milliseconds(), 0, 0, apiErr, false)
+		return "", apiErr
 	}
 
 	var result struct {
@@ -85,16 +108,24 @@ func QueryGroqWithSystemWithMasker(model, systemPrompt, userMessage string, mask
 				Content string `json:"content"`
 			} `json:"message"`
 		} `json:"choices"`
+		Usage struct {
+			PromptTokens     int `json:"prompt_tokens"`
+			CompletionTokens int `json:"completion_tokens"`
+		} `json:"usage"`
 	}
 
 	if err := json.Unmarshal(data, &result); err != nil {
+		RecordLLMUsage(tenantID, time.Since(started).Milliseconds(), 0, 0, err, false)
 		return "", fmt.Errorf("failed to parse Groq response: %w", err)
 	}
 
 	if len(result.Choices) == 0 {
-		return "", errors.New("no response from Groq model")
+		noRespErr := errors.New("no response from Groq model")
+		RecordLLMUsage(tenantID, time.Since(started).Milliseconds(), result.Usage.PromptTokens, result.Usage.CompletionTokens, noRespErr, false)
+		return "", noRespErr
 	}
 
+	RecordLLMUsage(tenantID, time.Since(started).Milliseconds(), result.Usage.PromptTokens, result.Usage.CompletionTokens, nil, false)
 	content := strings.TrimSpace(result.Choices[0].Message.Content)
 	if masker != nil && isLLMPIIMaskingEnabled() {
 		content = masker.Unmask(content)
@@ -112,8 +143,13 @@ func QueryGroq(model, prompt string) (string, error) {
 	return QueryGroqWithSystem(model, "", prompt)
 }
 
-// AskForAppointmentFromMessage processes natural input and extracts intent
+// AskForAppointmentFromMessage processes natural input and extracts intent.
 func AskForAppointmentFromMessage(model, userMessage string, conv ConversationState) (Appointment, string, error) {
+	return AskForAppointmentFromMessageForTenant(0, model, userMessage, conv)
+}
+
+// AskForAppointmentFromMessageForTenant processes natural input for a specific clinic and records anonymized LLM usage.
+func AskForAppointmentFromMessageForTenant(tenantID uint, model, userMessage string, conv ConversationState) (Appointment, string, error) {
 	todayInNairobi := nowInAppLocation().Format("2006-01-02 (Monday)")
 	systemPrompt := `
 You are a friendly and conversational assistant that helps patients book doctor appointments.
@@ -192,7 +228,7 @@ Check the "You ALREADY have" section - NEVER ask for anything listed there.
 	}
 
 	masker := NewPIIMasker()
-	raw, err := QueryGroqWithSystemWithMasker(model, fullSystemPrompt, userMessage, masker)
+	raw, err := QueryGroqWithSystemWithMaskerAndTenant(tenantID, model, fullSystemPrompt, userMessage, masker)
 	if err == nil {
 		raw = strings.TrimSpace(raw)
 
@@ -498,7 +534,7 @@ Check the "You ALREADY have" section - NEVER ask for anything listed there.
 	}
 
 	// Fallback to conversational reply
-	reply, err := AskConversationalReply(model, userMessage, conv)
+	reply, err := AskConversationalReplyForTenant(tenantID, model, userMessage, conv)
 	if err != nil {
 		return Appointment{}, "I'm here to help! Could you please rephrase that?", err
 	}
@@ -508,6 +544,11 @@ Check the "You ALREADY have" section - NEVER ask for anything listed there.
 
 // AskConversationalReply creates friendly follow-up messages
 func AskConversationalReply(model, message string, conv ConversationState) (string, error) {
+	return AskConversationalReplyForTenant(0, model, message, conv)
+}
+
+// AskConversationalReplyForTenant creates friendly follow-up messages and attributes LLM usage to tenantID.
+func AskConversationalReplyForTenant(tenantID uint, model, message string, conv ConversationState) (string, error) {
 	// Build context about what we already know
 	contextInfo := ""
 	missingFields := []string{}
@@ -624,7 +665,7 @@ Current conversation state:
 	}()
 
 	masker := NewPIIMasker()
-	resp, err := QueryGroqWithSystemWithMasker(model, prompt, message, masker)
+	resp, err := QueryGroqWithSystemWithMaskerAndTenant(tenantID, model, prompt, message, masker)
 	if err != nil {
 		return "", err
 	}

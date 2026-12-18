@@ -424,18 +424,22 @@ func paystackWebhookHandler(c *fiber.Ctx) error {
 		sig = c.Get("Paystack-Signature")
 	}
 	if !provider.VerifySignature(rawBody, sig) {
+		RecordWebhookStat("paystack", nil, false, true)
 		return sendError(c, fiber.StatusUnauthorized, ErrCodePermissionDenied, "invalid Paystack webhook signature")
 	}
 
 	var env paystackWebhookEnvelope
 	if err := json.Unmarshal(rawBody, &env); err != nil || strings.TrimSpace(env.Event) == "" {
+		RecordWebhookStat("paystack", nil, false, false)
 		return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, "invalid Paystack webhook payload")
 	}
 
 	ev, err := provider.HandleCallback(rawBody)
 	if err != nil {
+		RecordWebhookStat("paystack", nil, false, false)
 		return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, err.Error())
 	}
+	RecordWebhookStat("paystack", nil, true, false)
 	if strings.HasSuffix(ev.EventID, ":") {
 		sum := sha256.Sum256(rawBody)
 		ev.EventID += hex.EncodeToString(sum[:8])

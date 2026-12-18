@@ -356,12 +356,14 @@ func getTenantPaymentStatusHandler(c *fiber.Ctx) error {
 // darajaSTKCallbackHandler handles Safaricom STK Push callbacks with constant-time token verification and mandatory STK Query confirmation.
 func darajaSTKCallbackHandler(c *fiber.Ctx) error {
 	if !verifyDarajaCallbackToken(c) {
+		RecordWebhookStat("daraja", nil, false, true)
 		return sendError(c, fiber.StatusUnauthorized, ErrCodePermissionDenied, "invalid callback token")
 	}
 
 	provider := getDarajaProvider()
 	ev, err := provider.HandleCallback(c.Body())
 	if err != nil {
+		RecordWebhookStat("daraja", nil, false, false)
 		return sendError(c, fiber.StatusBadRequest, ErrCodeValidationError, err.Error())
 	}
 
@@ -439,6 +441,9 @@ func darajaSTKCallbackHandler(c *fiber.Ctx) error {
 
 	if err := applyDarajaConfirmedOutcomeLocked(&payment, vRes, ev.ReceiptNumber, ev.ResultCode, ev.AmountKES, ev.HasAmount, "daraja_webhook", c.IP(), time.Now().UTC()); err != nil {
 		log.Printf("[DARAJA STK ERROR] Failed to fulfill payment=%d: %v", payment.ID, err)
+		RecordWebhookStat("daraja", &payment.TenantID, false, false)
+	} else {
+		RecordWebhookStat("daraja", &payment.TenantID, true, false)
 	}
 
 	return c.JSON(acceptResp)
@@ -540,6 +545,7 @@ func darajaC2BConfirmationHandler(c *fiber.Ctx) error {
 		return sendError(c, fiber.StatusNotFound, ErrCodeNotFound, "C2B disabled")
 	}
 	if !verifyDarajaCallbackToken(c) {
+		RecordWebhookStat("daraja", nil, false, true)
 		return sendError(c, fiber.StatusUnauthorized, ErrCodePermissionDenied, "invalid callback token")
 	}
 	var payload darajaC2BPayload
@@ -727,6 +733,7 @@ func initiateDarajaRatibaHandler(c *fiber.Ctx) error {
 // darajaRatibaCallbackHandler handles Safaricom Ratiba standing order approval & recurring collection callbacks.
 func darajaRatibaCallbackHandler(c *fiber.Ctx) error {
 	if !verifyDarajaCallbackToken(c) {
+		RecordWebhookStat("ratiba", nil, false, true)
 		return sendError(c, fiber.StatusUnauthorized, ErrCodePermissionDenied, "invalid callback token")
 	}
 
@@ -841,8 +848,10 @@ func darajaRatibaCallbackHandler(c *fiber.Ctx) error {
 	}
 	if !matched {
 		log.Printf("[DARAJA RATIBA CALLBACK] Unmatched standing order callback event=%s phone=%s", eventID, maskedPhone)
+		RecordWebhookStat("ratiba", nil, false, false)
 		return c.JSON(acceptResp)
 	}
+	RecordWebhookStat("ratiba", &sub.TenantID, true, false)
 
 	nowUTC := billingNow()
 	unlock := acquireTenantBillingLock(sub.TenantID)

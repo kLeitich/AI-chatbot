@@ -360,6 +360,18 @@ func bookSlot(tx *gorm.DB, tenantID uint, app *Appointment) ([]string, error) {
 		if err := tx.Create(app).Error; err != nil {
 			return nil, fmt.Errorf("failed to insert appointment: %w", err)
 		}
+		if tenant.ID > 0 {
+			isFirstConf := false
+			tUpdates := map[string]interface{}{"last_booking_at": &nowUTC}
+			if app.Status == StatusConfirmed && tenant.FirstConfirmedBookingAt == nil {
+				tUpdates["first_confirmed_booking_at"] = &nowUTC
+				isFirstConf = true
+			}
+			_ = tx.Model(&Tenant{}).Where("id = ?", tenant.ID).Updates(tUpdates).Error
+			if isFirstConf {
+				RecordSystemCRMActivityTx(tx, tenant.ID, "system_first_booking", "Clinic recorded its first confirmed booking", nil)
+			}
+		}
 		if app.Status == StatusConfirmed && isBillingEnabled() && shouldChargeBookingCredit(app) {
 			actor := "patient:online"
 			if app.Source != nil && strings.TrimSpace(*app.Source) != "" {

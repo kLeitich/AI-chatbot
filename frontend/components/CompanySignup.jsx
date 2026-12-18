@@ -3,6 +3,7 @@ import { useState, useEffect } from 'react'
 import { useRouter } from 'next/navigation'
 import api from '../lib/api'
 import AccountLinkPrompt from './AccountLinkPrompt'
+import { captureFirstTouchAttribution, getFirstTouchAttribution } from '../lib/attribution'
 import {
   initiateClerkGoogleAuth,
   checkAndSyncClerkSession,
@@ -17,6 +18,10 @@ export default function CompanySignup() {
     admin_email: '',
     admin_password: '',
     admin_password_confirm: '',
+    clinic_type: '',
+    county: '',
+    branch_count: '1',
+    expected_monthly_bookings_band: '',
   })
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
@@ -25,6 +30,7 @@ export default function CompanySignup() {
   const router = useRouter()
 
   useEffect(() => {
+    captureFirstTouchAttribution()
     checkAndSyncClerkSession({
       onProgress: (status) => {
         setLoading(true)
@@ -85,10 +91,20 @@ export default function CompanySignup() {
     }
 
     try {
+      const attr = getFirstTouchAttribution()
+      const parsedBranches = Number.parseInt(formData.branch_count, 10)
       const res = await api.post('/auth/register', {
         company_name: formData.company_name,
         admin_email: formData.admin_email,
         admin_password: formData.admin_password,
+        signup_source: attr.signup_source,
+        signup_medium: attr.signup_medium,
+        signup_campaign: attr.signup_campaign,
+        signup_ref: attr.signup_ref,
+        clinic_type: formData.clinic_type || undefined,
+        county: formData.county.trim() || undefined,
+        branch_count: Number.isFinite(parsedBranches) && parsedBranches > 0 ? parsedBranches : 1,
+        expected_monthly_bookings_band: formData.expected_monthly_bookings_band || undefined,
       })
 
       const { tenant_id, token, role } = res.data || {}
@@ -266,6 +282,68 @@ export default function CompanySignup() {
           />
         </div>
 
+        <div className="grid grid-cols-2 gap-3 pt-1">
+          <div>
+            <label className="block text-xs font-semibold text-[#171923] mb-1">Clinic Type (optional)</label>
+            <select
+              name="clinic_type"
+              value={formData.clinic_type}
+              onChange={handleChange}
+              className="w-full border border-[#E6E7EB] bg-[#F5F5F0]/50 rounded-xl p-2.5 text-xs text-[#171923] focus:bg-white"
+            >
+              <option value="">Select type</option>
+              <option value="general">General</option>
+              <option value="dental">Dental</option>
+              <option value="paediatric">Paediatric</option>
+              <option value="dermatology">Dermatology</option>
+              <option value="eye">Eye</option>
+              <option value="maternity">Maternity</option>
+              <option value="other">Other</option>
+            </select>
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-[#171923] mb-1">County / Town (optional)</label>
+            <input
+              type="text"
+              name="county"
+              value={formData.county}
+              onChange={handleChange}
+              placeholder="e.g. Nairobi"
+              className="w-full border border-[#E6E7EB] bg-[#F5F5F0]/50 rounded-xl p-2.5 text-xs text-[#171923] focus:bg-white"
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-3">
+          <div>
+            <label className="block text-xs font-semibold text-[#171923] mb-1">Branches</label>
+            <input
+              type="number"
+              min="1"
+              max="500"
+              name="branch_count"
+              value={formData.branch_count}
+              onChange={handleChange}
+              className="w-full border border-[#E6E7EB] bg-[#F5F5F0]/50 rounded-xl p-2.5 text-xs text-[#171923] focus:bg-white"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-[#171923] mb-1">Expected Monthly Bookings</label>
+            <select
+              name="expected_monthly_bookings_band"
+              value={formData.expected_monthly_bookings_band}
+              onChange={handleChange}
+              className="w-full border border-[#E6E7EB] bg-[#F5F5F0]/50 rounded-xl p-2.5 text-xs text-[#171923] focus:bg-white"
+            >
+              <option value="">Select band</option>
+              <option value="1-50">1–50</option>
+              <option value="51-200">51–200</option>
+              <option value="201-500">201–500</option>
+              <option value="500+">500+</option>
+            </select>
+          </div>
+        </div>
+
         {error && (
           <div className="rounded-xl bg-rose-50 border border-rose-200 p-3 text-xs text-rose-700 font-medium">
             {error}
@@ -321,11 +399,20 @@ export default function CompanySignup() {
           Sign up with Google
         </button>
 
-        <div className="text-center text-xs text-[#707582]">
-          Already have an account?{' '}
-          <a href="/login" className="text-[#304BFF] font-semibold hover:underline">
-            Sign In
-          </a>
+        <div className="text-center text-xs text-[#707582] space-y-1">
+          <div>
+            Already have an account?{' '}
+            <a href="/login" className="text-[#304BFF] font-semibold hover:underline">
+              Sign In
+            </a>
+          </div>
+          <div>
+            By creating an account, you agree to our{' '}
+            <a href="/privacy" className="text-[#304BFF] font-medium hover:underline">
+              Privacy Policy
+            </a>
+            .
+          </div>
         </div>
       </form>
     </div>

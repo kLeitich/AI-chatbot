@@ -612,6 +612,7 @@ func chatwootWebhookHandler(c *fiber.Ctx) error {
 	tenant, err := resolveTenantForChatwootWebhook(inboxID, accountID, urlSlug)
 	if err != nil {
 		if pathToken != "" || sigHeader != "" || strings.EqualFold(strings.TrimSpace(os.Getenv("CHATWOOT_WEBHOOK_ENFORCEMENT")), "enforce") {
+			RecordWebhookStat("chatwoot", nil, false, true)
 			recordRateLimitedChatwootWebhookAudit(0, c.IP())
 			return sendError(c, fiber.StatusUnauthorized, ErrCodePermissionDenied, "unauthorized")
 		}
@@ -622,6 +623,7 @@ func chatwootWebhookHandler(c *fiber.Ctx) error {
 		isUnsigned := pathToken == "" && sigHeader == "" && tsHeader == ""
 		if isUnsigned && resolveChatwootEnforcementMode(tenant) == "log" {
 			now := chatwootNowFunc().UTC()
+			RecordWebhookStat("chatwoot", &tenant.ID, true, true)
 			log.Printf("[CHATWOOT SECURITY] Unsigned webhook accepted in log mode tenant_id=%d", tenant.ID)
 			if db != nil {
 				_ = db.Model(&Tenant{}).Where("id = ?", tenant.ID).Updates(map[string]interface{}{
@@ -634,9 +636,12 @@ func chatwootWebhookHandler(c *fiber.Ctx) error {
 				}).Error
 			}
 		} else {
+			RecordWebhookStat("chatwoot", &tenant.ID, false, true)
 			recordRateLimitedChatwootWebhookAudit(tenant.ID, c.IP())
 			return sendError(c, fiber.StatusUnauthorized, ErrCodePermissionDenied, "unauthorized")
 		}
+	} else {
+		RecordWebhookStat("chatwoot", &tenant.ID, true, false)
 	}
 
 	convID := payload.Conversation.ID
@@ -848,6 +853,12 @@ func executeChatwootWebhookMessage(tenant Tenant, payload ChatwootWebhookPayload
 	}
 
 	// Execute AI Agent & Tool-Calling Orchestration
+	if session.LastUserMessage == "" {
+		tid := tenant.ID
+		dStr := nairobiDateStr(telemetryNowFunc())
+		IncrementMetricDaily(dStr, &tid, "funnel_chat_started", nil, 1)
+		IncrementMetricDaily(dStr, nil, "funnel_chat_started", nil, 1)
+	}
 	replyText, confirmedApp, aiHandover, handoverReason := RunChatwootAIAgent(tenant, session, messageText)
 	if includeNoticeInReply && replyText != "" {
 		replyText = replyText + "\n\n" + formatWhatsAppConsentNotice(tenant, false)
@@ -876,6 +887,12 @@ func executeChatwootWebhookMessage(tenant Tenant, payload ChatwootWebhookPayload
 	}
 
 	if confirmedApp != nil {
+		if confirmedApp.Status == StatusConfirmed {
+			tid := tenant.ID
+			dStr := nairobiDateStr(telemetryNowFunc())
+			IncrementMetricDaily(dStr, &tid, "funnel_booking_confirmed", nil, 1)
+			IncrementMetricDaily(dStr, nil, "funnel_booking_confirmed", nil, 1)
+		}
 		_ = SendChatwootPrivateNote(baseURL, apiToken, accountID, convID,
 			fmt.Sprintf("✅ [Booka Booking #%d] Confirmed for %s with %s on %s at %s. Phone: %s",
 				confirmedApp.ID, confirmedApp.PatientName, confirmedApp.Doctor, confirmedApp.Date, confirmedApp.Time, phone))

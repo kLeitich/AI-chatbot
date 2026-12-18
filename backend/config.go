@@ -228,3 +228,39 @@ func getJWTSecret() []byte {
 	}
 	return nil
 }
+
+func envFloat(key string, fallback float64) float64 {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return fallback
+	}
+	val, err := strconv.ParseFloat(raw, 64)
+	if err != nil || val < 0 {
+		return fallback
+	}
+	return val
+}
+
+func getMetricsToken() string {
+	return strings.TrimSpace(os.Getenv("METRICS_TOKEN"))
+}
+
+func getPlatformAlertEmail() string {
+	return strings.TrimSpace(os.Getenv("PLATFORM_ALERT_EMAIL"))
+}
+
+func getLLMPriceInputPerM() float64 {
+	return envFloat("LLM_PRICE_INPUT_PER_M", 0.59)
+}
+
+func getLLMPriceOutputPerM() float64 {
+	return envFloat("LLM_PRICE_OUTPUT_PER_M", 0.79)
+}
+
+func getUSDKESRate() float64 {
+	rate := envFloat("USD_KES_RATE", 129.0)
+	if rate <= 0 {
+		return 129.0
+	}
+	return rate
+}

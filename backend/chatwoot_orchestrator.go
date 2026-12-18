@@ -128,7 +128,7 @@ func loadOrCreateChatSession(tenant Tenant, convID, inboxID, accountID, contactI
 }
 
 // callGroqWithTools executes a single step of Groq Chat Completions with OpenAI-style function calling
-func callGroqWithTools(messages []groqChatMessage, tools []map[string]interface{}) (*groqChatMessage, error) {
+func callGroqWithTools(tenantID uint, messages []groqChatMessage, tools []map[string]interface{}) (*groqChatMessage, error) {
 	apiKey := os.Getenv("GROQ_API_KEY")
 	if apiKey == "" {
 		return nil, errors.New("GROQ_API_KEY not set")
@@ -149,9 +149,11 @@ func callGroqWithTools(messages []groqChatMessage, tools []map[string]interface{
 	}
 	body, _ := json.Marshal(payload)
 
+	started := time.Now()
 	client := &http.Client{Timeout: 30 * time.Second}
 	req, err := http.NewRequest("POST", groqAPIEndpoint, bytes.NewBuffer(body))
 	if err != nil {
+		RecordLLMUsage(tenantID, time.Since(started).Milliseconds(), 0, 0, err, false)
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
@@ -159,30 +161,42 @@ func callGroqWithTools(messages []groqChatMessage, tools []map[string]interface{
 
 	resp, err := client.Do(req)
 	if err != nil {
+		RecordLLMUsage(tenantID, time.Since(started).Milliseconds(), 0, 0, err, isTimeoutErr(err))
 		return nil, err
 	}
 	defer resp.Body.Close()
 
 	respBytes, err := io.ReadAll(resp.Body)
 	if err != nil {
+		RecordLLMUsage(tenantID, time.Since(started).Milliseconds(), 0, 0, err, isTimeoutErr(err))
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("Groq tool API error %d", resp.StatusCode)
+		apiErr := fmt.Errorf("Groq tool API error %d", resp.StatusCode)
+		RecordLLMUsage(tenantID, time.Since(started).Milliseconds(), 0, 0, apiErr, false)
+		return nil, apiErr
 	}
 
 	var result struct {
 		Choices []struct {
 			Message groqChatMessage `json:"message"`
 		} `json:"choices"`
+		Usage struct {
+			PromptTokens     int `json:"prompt_tokens"`
+			CompletionTokens int `json:"completion_tokens"`
+		} `json:"usage"`
 	}
 	if err := json.Unmarshal(respBytes, &result); err != nil {
+		RecordLLMUsage(tenantID, time.Since(started).Milliseconds(), 0, 0, err, false)
 		return nil, err
 	}
 	if len(result.Choices) == 0 {
-		return nil, errors.New("no choices returned from Groq")
+		noChoicesErr := errors.New("no choices returned from Groq")
+		RecordLLMUsage(tenantID, time.Since(started).Milliseconds(), result.Usage.PromptTokens, result.Usage.CompletionTokens, noChoicesErr, false)
+		return nil, noChoicesErr
 	}
 
+	RecordLLMUsage(tenantID, time.Since(started).Milliseconds(), result.Usage.PromptTokens, result.Usage.CompletionTokens, nil, false)
 	return &result.Choices[0].Message, nil
 }
 
@@ -272,7 +286,7 @@ STRICT RULES & SECURITY MANDATE:
 
 	// Up to 5 tool-calling hops per patient turn
 	for hop := 0; hop < 5; hop++ {
-		assistantMsg, err := callGroqWithTools(messages, tools)
+		assistantMsg, err := callGroqWithTools(tenant.ID, messages, tools)
 		if err != nil {
 			log.Printf("[CHATWOOT AGENT] Groq tool execution failed (%v); falling back to deterministic engine", err)
 			reply, app := processChatwootFallback(tenant, session, messageText)

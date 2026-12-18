@@ -204,6 +204,20 @@ async function exchangeClerkSessionWithBooka(
       token,
       company_name: companyName,
     }
+    try {
+      const mod = await import('./attribution')
+      if (mod && typeof mod.getStoredFirstTouchAttribution === 'function') {
+        const storedAttr = mod.getStoredFirstTouchAttribution()
+        if (storedAttr) {
+          payload.signup_source = storedAttr.signup_source
+          payload.signup_medium = storedAttr.signup_medium
+          payload.signup_campaign = storedAttr.signup_campaign
+          payload.signup_ref = storedAttr.signup_ref
+        }
+      }
+    } catch {
+      /* noop */
+    }
     if (effectiveInviteToken) {
       payload.invite_token = effectiveInviteToken
     }

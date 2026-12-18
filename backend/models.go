@@ -76,14 +76,31 @@ type Tenant struct {
 	RebookCreditWaiverDays  int    `gorm:"default:0" json:"rebook_credit_waiver_days"`
 
 	// Clinic Onboarding & Clinical Migration Notice
-	OnboardingCompleted        bool     `gorm:"default:false" json:"onboarding_completed"`
-	OnboardingStep             int      `gorm:"default:1" json:"onboarding_step"`
-	BaselineNoShowPercent      *float64 `json:"baseline_no_show_percent,omitempty"`
-	ClinicalMigrationNotice    string   `gorm:"type:text" json:"-"`
-	ClinicalMigrationDismissed bool     `gorm:"default:false" json:"-"`
+	OnboardingCompleted          bool       `gorm:"default:false" json:"onboarding_completed"`
+	OnboardingStep               int        `gorm:"default:1" json:"onboarding_step"`
+	BaselineNoShowPercent        *float64   `json:"baseline_no_show_percent,omitempty"`
+	ClinicalMigrationNotice      string     `gorm:"type:text" json:"-"`
+	ClinicalMigrationDismissed   bool       `gorm:"default:false" json:"-"`
 
-	CreatedAt           time.Time `json:"created_at"`
-	UpdatedAt           time.Time `json:"updated_at"`
+	// Signup Attribution, Clinic Profile & Lifecycle Timestamps (Script 6 PR3)
+	SignupSource                 string     `gorm:"size:40;default:'direct';index" json:"signup_source,omitempty"`
+	SignupMedium                 string     `gorm:"size:40" json:"signup_medium,omitempty"`
+	SignupCampaign               string     `gorm:"size:40" json:"signup_campaign,omitempty"`
+	SignupRef                    string     `gorm:"size:40" json:"signup_ref,omitempty"`
+	ClinicType                   string     `gorm:"size:32;index" json:"clinic_type,omitempty"`
+	County                       string     `gorm:"size:64;index" json:"county,omitempty"`
+	BranchCount                  int        `gorm:"default:1" json:"branch_count"`
+	ExpectedMonthlyBookingsBand  string     `gorm:"size:32" json:"expected_monthly_bookings_band,omitempty"`
+	HighestOnboardingStep        int        `gorm:"default:1" json:"highest_onboarding_step"`
+	OnboardingStepTimestampsJSON string     `gorm:"type:text" json:"-"`
+	LastLoginAt                  *time.Time `gorm:"index" json:"last_login_at,omitempty"`
+	LastBookingAt                *time.Time `gorm:"index" json:"last_booking_at,omitempty"`
+	FirstConfirmedBookingAt      *time.Time `gorm:"index" json:"first_confirmed_booking_at,omitempty"`
+	GoogleEverConnected          bool       `gorm:"default:false" json:"-"`
+	GoogleLastTokenErrorAt       *time.Time `json:"-"`
+
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 func (t *Tenant) GetAllowedEmbedOrigins() []string {
@@ -128,6 +145,7 @@ type User struct {
 	ClerkUserID          string     `gorm:"index;size:255" json:"clerk_user_id,omitempty"`
 	InviteTokenHash      string     `gorm:"size:128;index" json:"-"`
 	InviteTokenExpiresAt *time.Time `json:"-"`
+	LastLoginAt          *time.Time `gorm:"index" json:"last_login_at,omitempty"`
 	CreatedAt            time.Time  `json:"created_at"`
 	UpdatedAt            time.Time  `json:"updated_at"`
 }
@@ -140,7 +158,7 @@ const (
 
 type Appointment struct {
 	ID                     uint      `gorm:"primaryKey" json:"id"`
-	TenantID               uint      `gorm:"index" json:"tenant_id"`
+	TenantID               uint      `gorm:"index;index:idx_appt_tenant_date_status,priority:1;index:idx_appt_tenant_created,priority:1" json:"tenant_id"`
 	PatientID              *uint     `gorm:"index" json:"patient_id,omitempty"`
 	PatientName            string    `gorm:"size:255;not null" json:"patient_name"`
 	PatientPhone           string    `gorm:"size:50" json:"patient_phone,omitempty"`
@@ -149,13 +167,13 @@ type Appointment struct {
 	DoctorID               *uint     `gorm:"index" json:"doctor_id,omitempty"`
 	BranchID               *uint     `gorm:"index" json:"branch_id,omitempty"`
 	BranchName             string    `gorm:"size:255" json:"branch_name,omitempty"`
-	Date                   string    `gorm:"size:10;not null" json:"date"`
+	Date                   string    `gorm:"size:10;not null;index:idx_appt_tenant_date_status,priority:2" json:"date"`
 	Time                   string    `gorm:"size:5;not null" json:"time"`
 	Reason                 string    `gorm:"size:500" json:"reason"`
-	Status                 string    `gorm:"size:50;default:pending" json:"status"`
+	Status                 string    `gorm:"size:50;default:pending;index:idx_appt_tenant_date_status,priority:3" json:"status"`
 	ConsultationFee        float64   `json:"consultation_fee,omitempty"`
 	CancellationReason     string    `gorm:"size:500" json:"cancellation_reason,omitempty"`
-	Source                 *string   `gorm:"size:30" json:"source,omitempty"`
+	Source                 *string   `gorm:"size:30;index" json:"source,omitempty"`
 	GoogleEventID          string    `gorm:"size:255" json:"google_event_id,omitempty"`
 	ClinicGoogleEventID    string    `gorm:"size:255" json:"clinic_google_event_id,omitempty"`
 	DoctorGoogleEventID    string    `gorm:"size:255" json:"doctor_google_event_id,omitempty"`
@@ -173,7 +191,7 @@ type Appointment struct {
 	StaffBooking           bool       `gorm:"-" json:"-"`
 	WaiverToken            string     `gorm:"-" json:"waiver_token,omitempty"`
 	PendingWaiverToken     string     `gorm:"size:512" json:"-"`
-	CreatedAt              time.Time  `json:"created_at"`
+	CreatedAt              time.Time  `gorm:"index:idx_appt_tenant_created,priority:2" json:"created_at"`
 	UpdatedAt              time.Time  `json:"updated_at"`
 }
 
@@ -610,4 +628,161 @@ type CalendarConflict struct {
 	DetectedAt        time.Time  `json:"detected_at"`
 	DismissedByUserID *uint      `json:"dismissed_by_user_id,omitempty"`
 	DismissedAt       *time.Time `json:"dismissed_at,omitempty"`
+}
+
+// ============================================================
+// Script 6 PR3: Platform Telemetry, Health & Clinic CRM Models
+// ============================================================
+
+// MetricDaily stores daily pre-aggregated platform or per-tenant integer/float counters (Africa/Nairobi date).
+type MetricDaily struct {
+	ID          uint      `gorm:"primaryKey" json:"id"`
+	Date        string    `gorm:"size:10;uniqueIndex:idx_metric_daily_uniq,priority:1;index;not null" json:"date"`
+	TenantID    *uint     `gorm:"index" json:"tenant_id,omitempty"`
+	TenantScope string    `gorm:"size:32;uniqueIndex:idx_metric_daily_uniq,priority:2;not null" json:"-"` // "platform" or "t:<id>"
+	Key         string    `gorm:"size:80;uniqueIndex:idx_metric_daily_uniq,priority:3;index;not null" json:"key"`
+	DimsJSON    string    `gorm:"type:text" json:"dims_json,omitempty"`
+	DimsHash    string    `gorm:"size:64;uniqueIndex:idx_metric_daily_uniq,priority:4;not null" json:"-"`
+	Value       float64   `gorm:"not null" json:"value"`
+	UpdatedAt   time.Time `json:"updated_at"`
+}
+
+// LLMUsageDaily stores daily Groq token counts and latencies per tenant (zero prompt/response content).
+type LLMUsageDaily struct {
+	ID           uint      `gorm:"primaryKey" json:"id"`
+	Date         string    `gorm:"size:10;uniqueIndex:idx_llm_daily_uniq,priority:1;not null" json:"date"`
+	TenantID     uint      `gorm:"uniqueIndex:idx_llm_daily_uniq,priority:2;index;not null" json:"tenant_id"`
+	Calls        int64     `gorm:"default:0" json:"calls"`
+	InputTokens  int64     `gorm:"default:0" json:"input_tokens"`
+	OutputTokens int64     `gorm:"default:0" json:"output_tokens"`
+	Errors       int64     `gorm:"default:0" json:"errors"`
+	Timeouts     int64     `gorm:"default:0" json:"timeouts"`
+	P95Ms        float64   `gorm:"default:0" json:"p95_ms"`
+	UpdatedAt    time.Time `json:"updated_at"`
+}
+
+// RequestStatDaily stores daily HTTP request counts, 5xx counts, and latency percentiles by route group (no raw URLs).
+type RequestStatDaily struct {
+	ID         uint      `gorm:"primaryKey" json:"id"`
+	Date       string    `gorm:"size:10;uniqueIndex:idx_req_stat_uniq,priority:1;not null" json:"date"`
+	RouteGroup string    `gorm:"size:80;uniqueIndex:idx_req_stat_uniq,priority:2;not null" json:"route_group"`
+	Count      int64     `gorm:"default:0" json:"count"`
+	Errors5xx  int64     `gorm:"default:0" json:"errors_5xx"`
+	P50Ms      float64   `gorm:"default:0" json:"p50_ms"`
+	P95Ms      float64   `gorm:"default:0" json:"p95_ms"`
+	UpdatedAt  time.Time `json:"updated_at"`
+}
+
+// JobRun records background worker executions and failures.
+type JobRun struct {
+	ID         uint       `gorm:"primaryKey" json:"id"`
+	Name       string     `gorm:"size:80;index:idx_job_run_name_start,priority:1;not null" json:"name"`
+	StartedAt  time.Time  `gorm:"index:idx_job_run_name_start,priority:2;not null" json:"started_at"`
+	FinishedAt *time.Time `json:"finished_at,omitempty"`
+	Status     string     `gorm:"size:24;index;not null" json:"status"` // ok | error | running
+	ErrorCode  string     `gorm:"size:120" json:"error_code,omitempty"`
+	Items      int        `gorm:"default:0" json:"items"`
+}
+
+// WebhookStatDaily records daily inbound webhook success and signature failure counts per provider.
+type WebhookStatDaily struct {
+	ID                uint      `gorm:"primaryKey" json:"id"`
+	Date              string    `gorm:"size:10;uniqueIndex:idx_webhook_stat_uniq,priority:1;not null" json:"date"`
+	Provider          string    `gorm:"size:32;uniqueIndex:idx_webhook_stat_uniq,priority:2;not null" json:"provider"` // chatwoot | daraja | paystack | ratiba
+	TenantID          *uint     `gorm:"index" json:"tenant_id,omitempty"`
+	TenantScope       string    `gorm:"size:32;uniqueIndex:idx_webhook_stat_uniq,priority:3;not null" json:"-"`
+	SuccessCount      int64     `gorm:"default:0" json:"success_count"`
+	FailureCount      int64     `gorm:"default:0" json:"failure_count"`
+	SignatureFailures int64     `gorm:"default:0" json:"signature_failures"`
+	UpdatedAt         time.Time `json:"updated_at"`
+}
+
+// GoogleTokenFailure records OAuth token refresh errors without logging tokens.
+type GoogleTokenFailure struct {
+	ID         uint      `gorm:"primaryKey" json:"id"`
+	TenantID   uint      `gorm:"index;not null" json:"tenant_id"`
+	DoctorID   *uint     `gorm:"index" json:"doctor_id,omitempty"`
+	UserID     *uint     `gorm:"index" json:"user_id,omitempty"`
+	ErrorCode  string    `gorm:"size:80;not null" json:"error_code"`
+	OccurredAt time.Time `gorm:"index;not null" json:"occurred_at"`
+}
+
+// ClientAccount tracks each prospect or onboarded clinic in the platform CRM.
+type ClientAccount struct {
+	ID                 uint       `gorm:"primaryKey" json:"id"`
+	TenantID           *uint      `gorm:"uniqueIndex" json:"tenant_id,omitempty"`
+	Name               string     `gorm:"size:255;index;not null" json:"name"`
+	Stage              string     `gorm:"size:32;index;default:'lead';not null" json:"stage"` // lead|signed_up|onboarding|trial|customer|at_risk|past_due|churned|lost
+	StageOverride      bool       `gorm:"default:false" json:"stage_override"`
+	StageChangedAt     time.Time  `gorm:"index" json:"stage_changed_at"`
+	OwnerUserID        *uint      `gorm:"index" json:"owner_user_id,omitempty"`
+	Source             string     `gorm:"size:64;index;default:'direct'" json:"source"`
+	TagsJSON           string     `gorm:"type:text" json:"tags_json,omitempty"`
+	LostReason         string     `gorm:"size:255" json:"lost_reason,omitempty"`
+	LostReasonCategory string     `gorm:"size:64" json:"lost_reason_category,omitempty"`
+	PilotUntil         *time.Time `json:"pilot_until,omitempty"`
+	PilotNotes         string     `gorm:"size:500" json:"pilot_notes,omitempty"`
+	LastActivityAt     *time.Time `gorm:"index" json:"last_activity_at,omitempty"`
+	CreatedAt          time.Time  `gorm:"index" json:"created_at"`
+	UpdatedAt          time.Time  `json:"updated_at"`
+}
+
+// CRMContact stores clinic staff business contacts (never patient contacts).
+type CRMContact struct {
+	ID        uint      `gorm:"primaryKey" json:"id"`
+	AccountID uint      `gorm:"index;not null" json:"account_id"`
+	Name      string    `gorm:"size:255;not null" json:"name"`
+	Role      string    `gorm:"size:120" json:"role,omitempty"`
+	Phone     string    `gorm:"size:64;index" json:"phone,omitempty"`
+	Email     string    `gorm:"size:255;index" json:"email,omitempty"`
+	IsPrimary bool      `gorm:"default:false" json:"is_primary"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// CRMNote stores platform staff notes on a ClientAccount (max 2000 chars, never patient PII).
+type CRMNote struct {
+	ID        uint      `gorm:"primaryKey" json:"id"`
+	AccountID uint      `gorm:"index;not null" json:"account_id"`
+	AuthorID  uint      `gorm:"index;not null" json:"author_id"`
+	Body      string    `gorm:"type:text;not null" json:"body"`
+	CreatedAt time.Time `gorm:"index" json:"created_at"`
+}
+
+// CRMTask tracks follow-up tasks (manual or auto-created by lifecycle rules).
+type CRMTask struct {
+	ID         uint       `gorm:"primaryKey" json:"id"`
+	AccountID  uint       `gorm:"index;not null" json:"account_id"`
+	AssigneeID *uint      `gorm:"index" json:"assignee_id,omitempty"`
+	Title      string     `gorm:"size:255;not null" json:"title"`
+	DueAt      *time.Time `gorm:"index" json:"due_at,omitempty"`
+	Status     string     `gorm:"size:20;index;default:'open';not null" json:"status"` // open|done|snoozed
+	CreatedBy  string     `gorm:"size:20;default:'manual';not null" json:"created_by"` // auto|manual
+	RuleKey    string     `gorm:"size:80;index" json:"rule_key,omitempty"`
+	DedupeKey  *string    `gorm:"uniqueIndex;size:160" json:"-"`
+	DoneAt     *time.Time `json:"done_at,omitempty"`
+	CreatedAt  time.Time  `json:"created_at"`
+	UpdatedAt  time.Time  `json:"updated_at"`
+}
+
+// CRMActivity stores append-only manual and automated lifecycle events on a ClientAccount.
+type CRMActivity struct {
+	ID        uint      `gorm:"primaryKey" json:"id"`
+	AccountID uint      `gorm:"index;not null" json:"account_id"`
+	Type      string    `gorm:"size:48;index;not null" json:"type"` // call|whatsapp|visit|email|demo|other|system_*
+	IsSystem  bool      `gorm:"default:false;index" json:"is_system"`
+	Outcome   string    `gorm:"size:120" json:"outcome,omitempty"`
+	Summary   string    `gorm:"size:500;not null" json:"summary"`
+	At        time.Time `gorm:"index;not null" json:"at"`
+	ActorID   *uint     `gorm:"index" json:"actor_id,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// PlatformSavedFilter stores saved filter presets per platform admin user.
+type PlatformSavedFilter struct {
+	ID          uint      `gorm:"primaryKey" json:"id"`
+	UserID      uint      `gorm:"index;not null" json:"user_id"`
+	Name        string    `gorm:"size:80;not null" json:"name"`
+	FiltersJSON string    `gorm:"type:text;not null" json:"filters_json"`
+	CreatedAt   time.Time `json:"created_at"`
 }

@@ -81,6 +81,9 @@ type GoogleFreeBusyResponse struct {
 }
 
 type calendarSyncTarget struct {
+	TenantID     uint
+	DoctorID     *uint
+	UserID       *uint
 	Kind         string // "clinic" | "doctor"
 	CalendarID   string
 	ClientID     string
@@ -109,6 +112,14 @@ func resolveGoogleOAuthAppCreds(tenant Tenant) (string, string) {
 		csec = strings.TrimSpace(os.Getenv("GOOGLE_CLIENT_SECRET"))
 	}
 	return cid, csec
+}
+
+func getGoogleAccessTokenForTarget(tgt calendarSyncTarget) (string, error) {
+	tok, err := getGoogleAccessToken(tgt.ClientID, tgt.ClientSecret, tgt.RefreshToken)
+	if err != nil && tgt.TenantID > 0 {
+		RecordGoogleTokenFailure(tgt.TenantID, tgt.DoctorID, tgt.UserID, err.Error())
+	}
+	return tok, err
 }
 
 // getGoogleAccessToken exchanges a refresh token for a fresh short-lived access token
@@ -281,7 +292,14 @@ func resolveCalendarSyncTargets(tenant Tenant, app *Appointment) []calendarSyncT
 
 	// 1. Individual Doctor Calendar target (if connected via individual SSO or doctor CalendarID)
 	if docCalID, docTok, ok := findDoctorCalendarCredentials(tenant, app, docName); ok {
+		var docIDPtr *uint
+		if app != nil && app.DoctorID != nil && *app.DoctorID > 0 {
+			cp := *app.DoctorID
+			docIDPtr = &cp
+		}
 		targets = append(targets, calendarSyncTarget{
+			TenantID:     tenant.ID,
+			DoctorID:     docIDPtr,
 			Kind:         "doctor",
 			CalendarID:   docCalID,
 			ClientID:     cid,
@@ -310,6 +328,7 @@ func resolveCalendarSyncTargets(tenant Tenant, app *Appointment) []calendarSyncT
 			}
 			if !isDuplicate {
 				targets = append(targets, calendarSyncTarget{
+					TenantID:     tenant.ID,
 					Kind:         "clinic",
 					CalendarID:   clinicCalID,
 					ClientID:     cid,
@@ -352,7 +371,7 @@ func resolveCalendarID(tenant Tenant, app *Appointment) string {
 }
 
 func postGoogleCalendarEvent(target calendarSyncTarget, event GoogleCalendarEvent) (string, error) {
-	accessToken, err := getGoogleAccessToken(target.ClientID, target.ClientSecret, target.RefreshToken)
+	accessToken, err := getGoogleAccessTokenForTarget(target)
 	if err != nil {
 		return "", err
 	}
@@ -489,7 +508,7 @@ func buildGoogleCalendarEventPayload(tenant Tenant, app *Appointment) (GoogleCal
 }
 
 func patchGoogleCalendarEvent(target calendarSyncTarget, eventID string, event GoogleCalendarEvent) (int, error) {
-	accessToken, err := getGoogleAccessToken(target.ClientID, target.ClientSecret, target.RefreshToken)
+	accessToken, err := getGoogleAccessTokenForTarget(target)
 	if err != nil {
 		return 0, err
 	}
@@ -696,7 +715,7 @@ func deleteAppointmentGoogleCalendarEvents(tenant Tenant, app *Appointment) erro
 }
 
 func queryFreeBusyForTarget(tgt calendarSyncTarget, timeMin, timeMax string, loc *time.Location) []string {
-	accessToken, err := getGoogleAccessToken(tgt.ClientID, tgt.ClientSecret, tgt.RefreshToken)
+	accessToken, err := getGoogleAccessTokenForTarget(tgt)
 	if err != nil {
 		return nil
 	}
@@ -1043,7 +1062,9 @@ func googleCalendarOAuthCallbackHandler(c *fiber.Ctx) error {
 	switch st.Mode {
 	case "clinic":
 		updates := map[string]interface{}{
-			"google_calendar_enabled": true,
+			"google_calendar_enabled":    true,
+			"google_ever_connected":      true,
+			"google_last_token_error_at": nil,
 		}
 		if encryptedRefresh != "" {
 			updates["google_calendar_token"] = encryptedRefresh
@@ -1109,6 +1130,7 @@ func googleCalendarOAuthCallbackHandler(c *fiber.Ctx) error {
 	}
 
 	recordAuditLog(st.UserID, "user", tenant.ID, "google_calendar_connect", st.Mode, st.UserID, c.IP())
+	RecordSystemCRMActivity(tenant.ID, "system_google_connected", fmt.Sprintf("Google Calendar connected (%s mode)", st.Mode), &st.UserID)
 
 	if c.Query("format") == "json" {
 		return c.JSON(fiber.Map{

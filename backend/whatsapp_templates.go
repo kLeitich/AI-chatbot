@@ -392,6 +392,7 @@ func fetchMetaTemplateStatus(tenant Tenant, tpl *NotificationTemplate) error {
 	if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
 		return err
 	}
+	prevStatus := tpl.WhatsAppStatus
 	if st := normalizeMetaStatus(res.Status); st != "" {
 		tpl.WhatsAppStatus = st
 	}
@@ -401,7 +402,17 @@ func fetchMetaTemplateStatus(tenant Tenant, tpl *NotificationTemplate) error {
 	}
 	tpl.RejectionReason = strings.TrimSpace(res.RejectedReason)
 	tpl.UpdatedAt = time.Now().UTC()
-	return db.Save(tpl).Error
+	if err := db.Save(tpl).Error; err != nil {
+		return err
+	}
+	if tpl.WhatsAppStatus != prevStatus {
+		if tpl.WhatsAppStatus == "APPROVED" {
+			RecordSystemCRMActivity(tenant.ID, "system_template_approved", fmt.Sprintf("WhatsApp template approved (%s/%s)", tpl.EventType, tpl.Language), nil)
+		} else if tpl.WhatsAppStatus == "REJECTED" {
+			RecordSystemCRMActivity(tenant.ID, "system_template_rejected", fmt.Sprintf("WhatsApp template rejected (%s/%s)", tpl.EventType, tpl.Language), nil)
+		}
+	}
+	return nil
 }
 
 func refreshSingleWhatsAppTemplateHandler(c *fiber.Ctx) error {
@@ -447,12 +458,15 @@ func syncNonFinalMetaTemplates() {
 	if db == nil {
 		return
 	}
+	started := time.Now().UTC()
 	var tpls []NotificationTemplate
 	if err := db.Where("COALESCE(whats_app_template_id, '') <> '' AND whats_app_status IN ?", []string{"PENDING", TemplateWAStatusSubmitted}).
 		Find(&tpls).Error; err != nil {
+		RecordJobRun("whatsapp_template_sync", started, time.Now().UTC(), "error", "QUERY_FAILED", 0)
 		return
 	}
 	tenants := make(map[uint]Tenant)
+	synced := 0
 	for i := range tpls {
 		t, ok := tenants[tpls[i].TenantID]
 		if !ok {
@@ -461,8 +475,11 @@ func syncNonFinalMetaTemplates() {
 			}
 			tenants[tpls[i].TenantID] = t
 		}
-		_ = fetchMetaTemplateStatus(t, &tpls[i])
+		if err := fetchMetaTemplateStatus(t, &tpls[i]); err == nil {
+			synced++
+		}
 	}
+	RecordJobRun("whatsapp_template_sync", started, time.Now().UTC(), "ok", "", synced)
 }
 
 func startWhatsAppTemplateSyncWorker() {
@@ -542,7 +559,16 @@ func metaTemplateStatusWebhookHandler(c *fiber.Ctx) error {
 			if strings.TrimSpace(ch.Value.Reason) != "" {
 				updates["rejection_reason"] = strings.TrimSpace(ch.Value.Reason)
 			}
+			var tpls []NotificationTemplate
+			_ = db.Where("whats_app_template_id = ?", tplIDStr).Find(&tpls).Error
 			_ = db.Model(&NotificationTemplate{}).Where("whats_app_template_id = ?", tplIDStr).Updates(updates).Error
+			for _, tp := range tpls {
+				if status == "APPROVED" {
+					RecordSystemCRMActivity(tp.TenantID, "system_template_approved", fmt.Sprintf("WhatsApp template approved (%s/%s)", tp.EventType, tp.Language), nil)
+				} else if status == "REJECTED" {
+					RecordSystemCRMActivity(tp.TenantID, "system_template_rejected", fmt.Sprintf("WhatsApp template rejected (%s/%s)", tp.EventType, tp.Language), nil)
+				}
+			}
 		}
 	}
 	return c.JSON(fiber.Map{"status": "ok"})

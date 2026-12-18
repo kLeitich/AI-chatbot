@@ -191,7 +191,7 @@ func initDatabase(dbPath string, appEnv string) uint {
 		_ = db.Table("tenants").Count(&preExistingTenantCount).Error
 	}
 
-	if err := db.AutoMigrate(&Tenant{}, &Branch{}, &Patient{}, &User{}, &Doctor{}, &ReasonOption{}, &Appointment{}, &ChatSession{}, &ChatMessage{}, &ChatwootProcessedMessage{}, &ChatwootUnsignedWebhookEvent{}, &ConsentRecord{}, &AppMetadata{}, &AuditLog{}, &UserPermission{}, &PasswordResetToken{}, &Subscription{}, &PriceBookVersion{}, &CreditLot{}, &CreditLedger{}, &Payment{}, &Invoice{}, &BillingEvent{}, &BillingAlert{}, &BillingMetricEvent{}, &JobLock{}, &UnallocatedPayment{}, &ProviderPlan{}, &PatientAllergy{}, &PatientPrescription{}, &VisitRecord{}, &DoctorTimeOff{}, &PatientFlow{}, &PatientFlowEvent{}, &RebookWaiverUse{}, &NotificationTemplate{}, &NotificationBatch{}, &Notification{}, &NotificationOptOut{}, &CalendarConflict{}); err != nil {
+	if err := db.AutoMigrate(&Tenant{}, &Branch{}, &Patient{}, &User{}, &Doctor{}, &ReasonOption{}, &Appointment{}, &ChatSession{}, &ChatMessage{}, &ChatwootProcessedMessage{}, &ChatwootUnsignedWebhookEvent{}, &ConsentRecord{}, &AppMetadata{}, &AuditLog{}, &UserPermission{}, &PasswordResetToken{}, &Subscription{}, &PriceBookVersion{}, &CreditLot{}, &CreditLedger{}, &Payment{}, &Invoice{}, &BillingEvent{}, &BillingAlert{}, &BillingMetricEvent{}, &JobLock{}, &UnallocatedPayment{}, &ProviderPlan{}, &PatientAllergy{}, &PatientPrescription{}, &VisitRecord{}, &DoctorTimeOff{}, &PatientFlow{}, &PatientFlowEvent{}, &RebookWaiverUse{}, &NotificationTemplate{}, &NotificationBatch{}, &Notification{}, &NotificationOptOut{}, &CalendarConflict{}, &MetricDaily{}, &LLMUsageDaily{}, &RequestStatDaily{}, &JobRun{}, &WebhookStatDaily{}, &GoogleTokenFailure{}, &ClientAccount{}, &CRMContact{}, &CRMNote{}, &CRMTask{}, &CRMActivity{}, &PlatformSavedFilter{}); err != nil {
 		log.Fatalf("failed to migrate database: %v", err)
 	}
 
@@ -210,6 +210,8 @@ func initDatabase(dbPath string, appEnv string) uint {
 	seedSampleData(defaultTenantID)
 	backfillDoctorIDs()
 	checkDuplicatesAndCreateActiveSlotIndex()
+	BackfillCRMAccounts()
+	_, _ = BackfillMetricsDaily90Days(time.Now().UTC(), 90)
 	return defaultTenantID
 }
 

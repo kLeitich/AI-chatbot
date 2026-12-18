@@ -37,10 +37,18 @@ type authResponse struct {
 }
 
 type companyRegisterRequest struct {
-	CompanyName   string `json:"company_name"`
-	AdminEmail    string `json:"admin_email"`
-	AdminPassword string `json:"admin_password"`
-	Phone         string `json:"phone,omitempty"`
+	CompanyName                 string `json:"company_name"`
+	AdminEmail                  string `json:"admin_email"`
+	AdminPassword               string `json:"admin_password"`
+	Phone                       string `json:"phone,omitempty"`
+	SignupSource                string `json:"signup_source,omitempty"`
+	SignupMedium                string `json:"signup_medium,omitempty"`
+	SignupCampaign              string `json:"signup_campaign,omitempty"`
+	SignupRef                   string `json:"signup_ref,omitempty"`
+	ClinicType                  string `json:"clinic_type,omitempty"`
+	County                      string `json:"county,omitempty"`
+	BranchCount                 *int   `json:"branch_count,omitempty"`
+	ExpectedMonthlyBookingsBand string `json:"expected_monthly_bookings_band,omitempty"`
 }
 
 func canonicalEmailKey(raw string) string {
@@ -190,6 +198,9 @@ func loginHandler(c *fiber.Ctx) error {
 	if err != nil {
 		return fiber.NewError(fiber.StatusInternalServerError, "failed to create token")
 	}
+	nowLogin := time.Now().UTC()
+	_ = db.Model(&User{}).Where("id = ?", user.ID).Update("last_login_at", &nowLogin).Error
+	_ = db.Model(&Tenant{}).Where("id = ?", tenant.ID).Update("last_login_at", &nowLogin).Error
 	recordAuditLog(user.ID, user.Role, user.TenantID, "login_success", "auth", user.ID, c.IP())
 	redirectURL := fmt.Sprintf("/t/%s/admin/dashboard", tenant.Slug)
 	return c.JSON(authResponse{
@@ -262,6 +273,9 @@ func globalLoginHandler(c *fiber.Ctx) error {
 	if err != nil {
 		return fiber.NewError(fiber.StatusInternalServerError, "failed to create token")
 	}
+	nowLogin := time.Now().UTC()
+	_ = db.Model(&User{}).Where("id = ?", matchedUser.ID).Update("last_login_at", &nowLogin).Error
+	_ = db.Model(&Tenant{}).Where("id = ?", tenant.ID).Update("last_login_at", &nowLogin).Error
 	recordAuditLog(matchedUser.ID, matchedUser.Role, matchedUser.TenantID, "login_success", "auth", matchedUser.ID, c.IP())
 
 	redirectURL := fmt.Sprintf("/t/%s/admin/dashboard", tenant.Slug)
@@ -458,6 +472,13 @@ func companyRegisterHandler(c *fiber.Ctx) error {
 		}
 	}
 
+	src, med, camp, ref := resolveAttributionValues(req.SignupSource, req.SignupMedium, req.SignupCampaign, req.SignupRef)
+	branchCnt := 1
+	if req.BranchCount != nil && *req.BranchCount > 0 && *req.BranchCount <= 500 {
+		branchCnt = *req.BranchCount
+	}
+	step1TS := fmt.Sprintf(`{"1":%q}`, time.Now().UTC().Format(time.RFC3339))
+
 	tenant := Tenant{
 		Slug:                           tenantSlug,
 		Name:                           req.CompanyName,
@@ -466,6 +487,16 @@ func companyRegisterHandler(c *fiber.Ctx) error {
 		AllowedEmbedOrigins:            "[]",
 		OnboardingCompleted:            false,
 		OnboardingStep:                 1,
+		HighestOnboardingStep:          1,
+		OnboardingStepTimestampsJSON:   step1TS,
+		SignupSource:                   src,
+		SignupMedium:                   med,
+		SignupCampaign:                 camp,
+		SignupRef:                      ref,
+		ClinicType:                     sanitizeClinicType(req.ClinicType),
+		County:                         stripCRMControlChars(req.County, false),
+		BranchCount:                    branchCnt,
+		ExpectedMonthlyBookingsBand:    stripCRMControlChars(req.ExpectedMonthlyBookingsBand, false),
 		ChatwootWebhookEnforcementMode: "enforce",
 	}
 	if err := db.Create(&tenant).Error; err != nil {
@@ -505,10 +536,15 @@ func companyRegisterHandler(c *fiber.Ctx) error {
 			_ = tx.Model(&Subscription{}).Where("tenant_id = ?", tenant.ID).
 				Update("trial_flag_reason", strings.Join(flagReasons, ",")).Error
 		}
+		_, _ = ProvisionCRMForNewTenant(tx, tenant, adminUser.Email, adminUser.Email, tenant.Phone, &adminUser.ID)
 		return nil
 	}); err != nil {
 		return fiber.NewError(fiber.StatusConflict, "admin email already registered")
 	}
+
+	IncrementMetricDaily(nairobiDateStr(time.Now().UTC()), nil, "signups_total", nil, 1)
+	IncrementMetricDaily(nairobiDateStr(time.Now().UTC()), nil, "signups_by_source", map[string]string{"source": src}, 1)
+	go sendNewSignupPlatformAlert(tenant)
 
 	token, err := createTenantJWTToken(adminUser.ID, adminUser.Email, tenant.ID, adminUser.Role, adminUser.TokenVersion)
 	if err != nil {
@@ -637,6 +673,43 @@ func sendPasswordResetEmail(recipientEmail, resetLink string) error {
 	// Development / Fallback mode: log safely to server logs
 	log.Printf("[AUTH] Password reset requested for '%s'. Reset link: %s", recipientEmail, resetLink)
 	return nil
+}
+
+// sendPlatformAlertEmail sends an internal platform ops email to PLATFORM_ALERT_EMAIL when configured (clinic/ops metadata only, never patient PII).
+func sendPlatformAlertEmail(subjectLine, plainBody string) error {
+	to := getPlatformAlertEmail()
+	if to == "" {
+		return nil
+	}
+	smtpHost := os.Getenv("SMTP_HOST")
+	smtpPort := getEnv("SMTP_PORT", "587")
+	smtpUser := os.Getenv("SMTP_USER")
+	smtpPass := os.Getenv("SMTP_PASS")
+	smtpFrom := getEnv("SMTP_FROM", smtpUser)
+
+	if smtpHost == "" || smtpUser == "" || smtpPass == "" {
+		log.Printf("[PLATFORM EMAIL ALERT] subject=%q (SMTP not configured)", subjectLine)
+		return nil
+	}
+	auth := smtp.PlainAuth("", smtpUser, smtpPass, smtpHost)
+	msg := []byte(fmt.Sprintf("Subject: %s\r\nContent-Type: text/plain; charset=\"UTF-8\"\r\n\r\n%s",
+		stripCRMControlChars(subjectLine, false), plainBody))
+	addr := fmt.Sprintf("%s:%s", smtpHost, smtpPort)
+	return smtp.SendMail(addr, auth, smtpFrom, []string{to}, msg)
+}
+
+func sendNewSignupPlatformAlert(tenant Tenant) {
+	if getPlatformAlertEmail() == "" {
+		return
+	}
+	subj := fmt.Sprintf("Booka New Signup: %s", stripCRMControlChars(tenant.Name, false))
+	body := fmt.Sprintf("Clinic: %s\nSlug: %s\nSource: %s\nTime (EAT): %s\n",
+		stripCRMControlChars(tenant.Name, false),
+		tenant.Slug,
+		choose(tenant.SignupSource, "direct"),
+		tenant.CreatedAt.In(getAppLocation()).Format("2006-01-02 15:04"),
+	)
+	_ = sendPlatformAlertEmail(subj, body)
 }
 
 func forgotPasswordHandler(c *fiber.Ctx) error {

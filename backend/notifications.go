@@ -710,18 +710,29 @@ func startNotificationWorker() {
 
 // processNotificationQueue dispatches due queued notifications with DB-row claim, per-tenant throttling,
 // billing-suspension skipping, exponential backoff (max 3 attempts), and immediate permanent failure handling.
+var notifLastIdleJobRunAt time.Time
+
 func processNotificationQueue(nowUTC time.Time) {
 	if db == nil {
 		return
 	}
+	started := time.Now().UTC()
 	notifWorkerLockMu.Lock()
 	defer notifWorkerLockMu.Unlock()
 
 	var due []Notification
 	if err := db.Where("status = ? AND (next_attempt_at IS NULL OR next_attempt_at <= ?)", NotifStatusQueued, nowUTC).
 		Order("urgent DESC, id ASC").Limit(200).Find(&due).Error; err != nil {
+		RecordJobRun("notification_worker", started, time.Now().UTC(), "error", "QUEUE_QUERY_FAILED", 0)
 		return
 	}
+	processed := 0
+	defer func() {
+		if processed > 0 || len(due) > 0 || notifLastIdleJobRunAt.IsZero() || time.Since(notifLastIdleJobRunAt) >= 5*time.Minute {
+			notifLastIdleJobRunAt = time.Now().UTC()
+			RecordJobRun("notification_worker", started, notifLastIdleJobRunAt, "ok", "", processed)
+		}
+	}()
 
 	for _, item := range due {
 		// Check billing suspension: mark queued items skipped_billing and never retry them.
@@ -789,6 +800,15 @@ func processNotificationQueue(nowUTC time.Time) {
 			}).Error
 			log.Printf("[NOTIFY SENT] tenant_id=%d notif_id=%d appt_id=%d channel=%s to=%s",
 				tenant.ID, claimed.ID, ap.ID, claimed.Channel, claimed.ToMasked)
+			tid := tenant.ID
+			dStr := nairobiDateStr(sentAt)
+			IncrementMetricDaily(dStr, &tid, "notifications_sent", nil, 1)
+			IncrementMetricDaily(dStr, nil, "notifications_sent", nil, 1)
+			if strings.Contains(claimed.EventType, "reminder") {
+				IncrementMetricDaily(dStr, &tid, "funnel_reminder_sent", nil, 1)
+				IncrementMetricDaily(dStr, nil, "funnel_reminder_sent", nil, 1)
+			}
+			processed++
 			continue
 		}
 
@@ -803,6 +823,11 @@ func processNotificationQueue(nowUTC time.Time) {
 			}).Error
 			log.Printf("[NOTIFY FAILED] tenant_id=%d notif_id=%d appt_id=%d code=%s attempts=%d",
 				tenant.ID, claimed.ID, ap.ID, errCode, claimed.Attempts)
+			tid := tenant.ID
+			dStr := nairobiDateStr(nowUTC)
+			IncrementMetricDaily(dStr, &tid, "notifications_failed", nil, 1)
+			IncrementMetricDaily(dStr, nil, "notifications_failed", nil, 1)
+			processed++
 			continue
 		}
 

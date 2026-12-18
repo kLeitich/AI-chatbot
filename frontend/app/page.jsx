@@ -1,4 +1,5 @@
 import Link from 'next/link'
+import AttributionCapture from '../components/AttributionCapture'
 import {
   Activity,
   ArrowRight,
@@ -14,6 +15,7 @@ import {
 export default function Page() {
   return (
     <div className="min-h-screen bg-[#F5F5F0] text-[#171923]">
+      <AttributionCapture />
       {/* Top Navigation */}
       <header className="sticky top-0 z-30 border-b border-[#E6E7EB] bg-white/90 backdrop-blur">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between">
@@ -199,6 +201,9 @@ export default function Page() {
             </Link>
             <Link href="/signup" className="hover:text-[#304BFF] font-medium">
               Create an Account
+            </Link>
+            <Link href="/privacy" className="hover:text-[#304BFF] font-medium">
+              Privacy
             </Link>
             <Link href="/t/default" className="hover:text-[#304BFF] font-medium inline-flex items-center gap-1">
               <CheckCircle2 className="h-3.5 w-3.5 text-[#304BFF]" />
